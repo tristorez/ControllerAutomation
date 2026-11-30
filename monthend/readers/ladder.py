@@ -1,0 +1,256 @@
+"""The reading ladder: who reads each document, and how far the reading is trusted.
+
+1. Text PDFs are read exactly by the pattern reader. If any required field is missing or the
+   arithmetic fails, the AI reads the document instead.
+2. Scans and photos are read by local OCR, and by the AI as an independent second reading
+   whenever a key is present. Where the two agree the reading is accepted; where they
+   differ the difference is reported.
+3. Contracts are read by the AI and, separately, by a plain pattern reader for their price
+   terms. The two must agree on amounts and dates.
+
+AI calls run in parallel, a few at a time, and the whole stage has a time limit. Whatever
+has not come back by then is skipped and the local reading stands, marked as a single
+reading. Every AI answer is saved under the file's hash, so a file is paid for once and a
+re-run gives the same answer in seconds.
+"""
+
+from __future__ import annotations
+
+import time
+from concurrent.futures import ThreadPoolExecutor, wait
+from dataclasses import dataclass, field
+
+from ..cache import ReadingCache
+from ..intake import Inventory, Item
+from ..models import Contract, Finding, InvoiceDoc, SourceRef
+from ..settings import Settings
+from .ai import PROMPT_VERSION, AIReader
+from .contract_text import read_contract_text
+from .invoice_text import read_invoice
+from .statement import looks_like_statement  # noqa: F401  (kept for callers that classify)
+
+
+@dataclass
+class Readings:
+    documents: list[InvoiceDoc] = field(default_factory=list)
+    contracts: list[Contract] = field(default_factory=list)
+    findings: list[Finding] = field(default_factory=list)
+    ai_calls: int = 0
+    ai_from_cache: int = 0
+    ai_cost: float | None = None
+    ai_seconds: float = 0.0
+    ai_failures: list[str] = field(default_factory=list)
+    single_readings: list[str] = field(default_factory=list)   # image documents with no second reading
+
+
+def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache, customer: str = "",
+                   progress=None) -> Readings:
+    out = Readings()
+    reader = AIReader(settings)
+    invoice_items = inventory.of("invoice")
+    contract_items = inventory.of("contract")
+
+    # ---- 1. local readings (fast, free)
+    local: dict[str, InvoiceDoc | None] = {}
+    for item in invoice_items:
+        try:
+            local[item.name] = read_invoice(item.pages, item.name, item.read_by, sha=item.sha) if item.pages else None
+        except Exception:
+            local[item.name] = None
+    local_contracts: dict[str, Contract | None] = {}
+    for item in contract_items:
+        try:
+            local_contracts[item.name] = read_contract_text(item.pages, item.name, sha=item.sha, customer_hint=customer) \
+                if item.pages else None
+        except Exception:
+            local_contracts[item.name] = None
+
+    # ---- 2. which documents get an AI reading
+    wanted: list[tuple[str, Item]] = []
+    for item in invoice_items:
+        reading = local[item.name]
+        image_only = item.read_by != "text"
+        if image_only or reading is None or reading.problems:
+            wanted.append(("invoice", item))
+    wanted += [("contract", item) for item in contract_items]
+
+    ai_invoices: dict[str, InvoiceDoc] = {}
+    ai_contracts: dict[str, Contract] = {}
+    to_call: list[tuple[str, Item]] = []
+    for kind, item in wanted:
+        saved = cache.get(item.sha, f"ai-{kind}-{settings.model}", PROMPT_VERSION) if item.sha else None
+        if saved is not None:
+            out.ai_from_cache += 1
+            if kind == "invoice":
+                ai_invoices[item.name] = InvoiceDoc.model_validate(saved).model_copy(update={"file": item.name})
+            else:
+                ai_contracts[item.name] = Contract.model_validate(saved).model_copy(update={"file": item.name})
+        else:
+            to_call.append((kind, item))
+
+    # ---- 3. AI readings, a few at a time, inside a time limit
+    if to_call and reader.enabled:
+        done_count = 0
+
+        def job(kind: str, item: Item):
+            if kind == "invoice":
+                return kind, item, reader.read_invoice(item.path, item.name, item.sha)
+            return kind, item, reader.read_contract(item.path, item.name, [p.text() for p in item.pages], item.sha)
+
+        pool = ThreadPoolExecutor(max_workers=max(1, settings.max_ai_parallel))
+        futures = [pool.submit(job, kind, item) for kind, item in to_call]
+        deadline = time.time() + settings.ai_stage_seconds
+        pending = set(futures)
+        while pending and time.time() < deadline:
+            finished, pending = wait(pending, timeout=1.0)
+            for future in finished:
+                done_count += 1
+                try:
+                    kind, item, reading = future.result()
+                except Exception:
+                    continue
+                if reading is None:
+                    continue
+                if item.sha:
+                    cache.put(item.sha, f"ai-{kind}-{settings.model}", PROMPT_VERSION, reading.model_dump(mode="json"))
+                if kind == "invoice":
+                    ai_invoices[item.name] = reading
+                else:
+                    ai_contracts[item.name] = reading
+            if progress:
+                progress("Second reading by AI", done_count, len(futures), "")
+        pool.shutdown(wait=False, cancel_futures=True)
+        if pending:
+            reader.failures.append(
+                f"{len(pending)} document(s) were not read by the AI within the time limit; the local reading was used."
+            )
+
+    out.ai_calls, out.ai_cost, out.ai_seconds = reader.calls, reader.cost, round(reader.seconds, 1)
+    out.ai_failures = reader.failures
+
+    # ---- 4. settle each document
+    for item in invoice_items:
+        image_only = item.read_by != "text"
+        document = settle_invoice(local[item.name], ai_invoices.get(item.name), image_only)
+        if document is None:
+            out.findings.append(Finding(
+                rule="document_unreadable", family="inputs", scope="document",
+                identity=f"document_unreadable:{item.sha[:16] or item.name}",
+                title=f"{item.name} could not be read",
+                detail=(item.note or "Neither the local reader nor the AI produced a reading."),
+                suggestion="Open the file and enter the invoice by hand, or add a clearer copy to the folder.",
+                sources=[SourceRef(kind="file", file=item.name)],
+            ))
+            continue
+        if image_only and item.name not in ai_invoices:
+            out.single_readings.append(item.name)
+        out.documents.append(document)
+
+    for item in contract_items:
+        contract = settle_contract(local_contracts[item.name], ai_contracts.get(item.name))
+        if contract is None:
+            out.findings.append(Finding(
+                rule="contract_unreadable", family="inputs", scope="document",
+                identity=f"contract_unreadable:{item.sha[:16] or item.name}",
+                title=f"The contract {item.name} could not be read",
+                suggestion="Check the file opens; the contract tab in the workbook will be used for this vendor.",
+                sources=[SourceRef(kind="file", file=item.name)],
+            ))
+            continue
+        out.contracts.append(contract)
+    return out
+
+
+# --------------------------------------------------------------------------- settling two readings
+
+
+def _same(a, b) -> bool:
+    return a == b or (a is None and b is None)
+
+
+def settle_invoice(local: InvoiceDoc | None, ai: InvoiceDoc | None, image_only: bool) -> InvoiceDoc | None:
+    """Choose between, or combine, the local reading and the AI reading of one document."""
+    if ai is None:
+        if local is None:
+            return None
+        if image_only:
+            local.reading_note = "Read once, by local OCR; there was no second reading."
+        return local
+    if local is None:
+        ai.reading_note = "Read by AI; the local reader could not read this file."
+        return ai
+
+    # A text PDF only reaches the AI when its pattern reading failed, so the AI reading replaces it.
+    if not image_only:
+        ai.reader = "ai"
+        ai.reading_note = "The pattern reader could not read this layout fully; read by AI."
+        return ai
+
+    ai.reader = f"{local.reader}+ai"
+    if local.problems and not ai.problems:
+        ai.reading_note = "The local OCR reading failed its checks; the AI reading passed and was used."
+        return ai
+    if ai.problems and not local.problems:
+        local.annotations = ai.annotations or local.annotations
+        local.reader = f"{local.reader}+ai"
+        local.reading_note = "The AI reading failed its checks; the local OCR reading passed and was used."
+        return local
+
+    differences = []
+    from ..reconcile.payables import norm_number   # local import: avoids a cycle at module load
+
+    if norm_number(local.number) != norm_number(ai.number):
+        differences.append(f"invoice number (OCR {local.number or 'none'}, AI {ai.number or 'none'})")
+    if not _same(local.date, ai.date):
+        differences.append(f"date (OCR {local.date}, AI {ai.date})")
+    for label, left, right in (("subtotal", local.subtotal, ai.subtotal), ("total", local.total, ai.total),
+                               ("tax", local.tax_total, ai.tax_total)):
+        if not _same(left, right):
+            differences.append(f"{label} (OCR {left}, AI {right})")
+    if [l.amount for l in local.lines] != [l.amount for l in ai.lines]:
+        differences.append("line amounts")
+
+    if ai.annotations:
+        pass                                   # the AI's description of handwriting is the fuller one
+    elif local.annotations:
+        ai.annotations = local.annotations
+    if differences:
+        ai.problems = list(ai.problems) + ["The two readings disagree on: " + "; ".join(differences) + "."]
+        ai.reading_note = "Two readings were taken and they differ; check this document by eye."
+    else:
+        ai.reading_note = "Two independent readings (local OCR and AI) agree."
+    return ai
+
+
+def settle_contract(local: Contract | None, ai: Contract | None) -> Contract | None:
+    if ai is None:
+        if local is not None:
+            local.reading_note = "Read by the pattern reader only; there was no AI reading."
+        return local
+    if local is None:
+        ai.reading_note = "Read by AI."
+        return ai
+    local_terms = sorted((term.amount, term.effective) for term in local.terms)
+    ai_terms = sorted((term.amount, term.effective) for term in ai.terms)
+    ai.reader = "text+ai"
+    if local_terms == ai_terms:
+        ai.reading_note = "Two independent readings agree on the price terms."
+        # Page numbers and signing dates come most reliably from the text itself.
+        by_key = {(t.amount, t.effective): t for t in local.terms}
+        for term in ai.terms:
+            twin = by_key.get((term.amount, term.effective))
+            if twin:
+                term.page = twin.page or term.page
+                term.signed_on = term.signed_on or twin.signed_on
+        ai.initial_term_months = ai.initial_term_months or local.initial_term_months
+        ai.renewal_months = ai.renewal_months or local.renewal_months
+        ai.notice_days = ai.notice_days or local.notice_days
+    else:
+        def show(terms):
+            return ", ".join(f"{amount:,.2f} from {effective}" for amount, effective in terms) or "nothing"
+        ai.problems = list(ai.problems) + [
+            f"The two readings of this contract disagree on its price terms: the pattern reader found {show(local_terms)}; "
+            f"the AI found {show(ai_terms)}."
+        ]
+        ai.reading_note = "Two readings were taken and they differ; check this contract by eye."
+    return ai

@@ -1,0 +1,306 @@
+"""Contract vendors: what each contract says the price is, what was invoiced, and the gap.
+
+The price in force is the latest signed term (original agreement or amendment) effective
+for the month the invoice covers. Dana's own contract tab is compared with the contracts,
+not trusted in their place.
+
+Invoiced amounts are remembered by the month they cover, and the running variance is worked
+out from the contract as it stands today. So a catch-up invoice nets an earlier shortfall
+to zero, and a back-dated amendment restates the months it covers.
+"""
+
+from __future__ import annotations
+
+import calendar
+import datetime as dt
+import re
+from decimal import Decimal
+
+from pydantic import BaseModel, Field
+
+from ..dates import month_key
+from ..models import Contract, Finding, SourceRef
+from ..money import ZERO, fmt
+from ..names import same_vendor, vendor_key
+from ..readers.workbook import ContractVendorRow, TrackingWorkbook
+from .payables import InvoiceRecord
+
+KEY_DATE_DAYS = 90      # how far ahead a notice deadline is mentioned
+
+
+class ContractRow(BaseModel):
+    """One line of the contract table on the vendor spend report."""
+
+    vendor: str
+    covers: str = ""
+    term_label: str = ""
+    term_effective: dt.date | None = None
+    contract_amount: Decimal | None = None       # price in force this month, before tax
+    invoiced: Decimal = ZERO                     # this month's invoices, before tax
+    variance: Decimal | None = None              # invoiced less contract
+    running_variance: Decimal | None = None      # since the tool started tracking this vendor
+    months_tracked: int = 0
+    paid: Decimal = ZERO                         # paid this month, including tax
+    invoice_numbers: list[str] = Field(default_factory=list)
+    gl_account: str = ""
+    workbook_amount: Decimal | None = None
+    contract_file: str | None = None
+    sources: list[SourceRef] = Field(default_factory=list)
+    note: str = ""
+
+    def source_text(self) -> str:
+        return "; ".join(ref.label() for ref in self.sources)
+
+
+def _add_months(date: dt.date, months: int) -> dt.date:
+    index = date.month - 1 + months
+    year, month = date.year + index // 12, index % 12 + 1
+    return dt.date(year, month, min(date.day, calendar.monthrange(year, month)[1]))
+
+
+def _first_of(date: dt.date) -> dt.date:
+    return date.replace(day=1)
+
+
+def check_contracts(
+    contracts: list[Contract],
+    records: list[InvoiceRecord],
+    workbook: TrackingWorkbook | None,
+    period_start: dt.date,
+    period_end: dt.date,
+    history: dict[str, dict[str, str]] | None = None,
+) -> tuple[list[ContractRow], list[Finding], dict[str, dict[str, str]]]:
+    """Build the contract table and its findings.
+
+    ``history`` is what earlier months recorded: vendor key -> {service month -> amount invoiced}.
+    The updated history is returned for the month's snapshot.
+    """
+    history = {vendor: dict(months) for vendor, months in (history or {}).items()}
+    findings: list[Finding] = []
+    rows: list[ContractRow] = []
+    this_month = month_key(period_start)
+
+    tab_rows: list[ContractVendorRow] = list(workbook.contract_vendors) if workbook else []
+    order = list(workbook.layout.contract_vendors) if workbook else []
+
+    # Every contract vendor we know of: from the contract files, and from Dana's tab.
+    names: list[str] = []
+    for name in order + [c.vendor for c in contracts] + [r.vendor for r in tab_rows]:
+        if name and not any(same_vendor(name, known) for known in names):
+            names.append(name)
+
+    for name in names:
+        contract = next((c for c in contracts if same_vendor(c.vendor, name)), None)
+        tab = next((r for r in tab_rows if same_vendor(r.vendor, name)), None)
+        mine = [r for r in records if r.counts_this_month and same_vendor(r.vendor, name)]
+        key = vendor_key(contract.vendor if contract else name)
+        row = ContractRow(vendor=name, covers=(contract.covers if contract and contract.covers else (tab.covers if tab else "")),
+                          gl_account=tab.gl_account if tab else (mine[0].gl_accounts[0] if mine and mine[0].gl_accounts else ""),
+                          workbook_amount=_tab_amount(tab), contract_file=contract.file if contract else None)
+
+        term = contract.rate_for(period_start) if contract else None
+        if term is not None:
+            row.contract_amount, row.term_label, row.term_effective = term.amount, term.label, term.effective
+            row.sources.append(contract.ref(term))
+        elif tab is not None and row.workbook_amount is not None:
+            row.contract_amount, row.term_label = row.workbook_amount, "Per the workbook's contract tab"
+            findings.append(Finding(
+                rule="contract_not_on_file", family="contracts", scope="standing", identity=f"contract_not_on_file:{key}",
+                facts={"amount": str(row.workbook_amount)},
+                title=f"{name}: no contract could be read, so the workbook's amount of {fmt(row.workbook_amount)} was used",
+                suggestion="Add the signed contract (and any amendments) to the contracts folder.",
+            ))
+
+        # ---- this month's invoices
+        for record in mine:
+            record.is_contract = True
+            row.invoiced += record.subtotal or ZERO
+            row.paid += sum((a.amount for a in record.payments if period_start <= a.ledger_date <= period_end), ZERO)
+            if record.number:
+                row.invoice_numbers.append(record.number)
+            row.sources.extend(record.sources()[:1])
+            service = month_key(record.service_month or record.date or period_start)
+            months = history.setdefault(key, {})
+            if service == this_month:
+                continue
+            # An invoice for another month (a catch-up or a late bill) is filed under the month it covers.
+            months[service] = str(Decimal(months.get(service, "0")) + (record.subtotal or ZERO))
+        in_month = sum((r.subtotal or ZERO for r in mine
+                        if month_key(r.service_month or r.date or period_start) == this_month), ZERO)
+        history.setdefault(key, {})[this_month] = str(in_month)
+
+        if row.contract_amount is not None:
+            row.variance = row.invoiced - row.contract_amount
+            for record in mine:
+                record.contract_amount = row.contract_amount
+                record.contract_variance = row.variance if len(mine) == 1 else None
+            if contract is not None:
+                running = ZERO
+                for month, amount in history.get(key, {}).items():
+                    year, number = (int(part) for part in month.split("-"))
+                    rate = contract.rate_for(dt.date(year, number, 1))
+                    if rate is not None:
+                        running += Decimal(amount) - rate.amount
+                row.running_variance = running
+                row.months_tracked = len(history.get(key, {}))
+
+        findings.extend(_row_findings(row, contract, tab, mine, period_start, period_end, key))
+        rows.append(row)
+
+    for contract in contracts:
+        for problem in contract.problems:
+            findings.append(Finding(
+                rule="contract_reading", family="contracts", scope="document",
+                identity=f"contract_reading:{vendor_key(contract.vendor) or contract.file}:{problem[:40]}",
+                title=f"{contract.vendor or contract.file}: {problem}",
+                suggestion="Check the contract by eye; its amounts feed the report.",
+                sources=[SourceRef(kind="file", file=contract.file)],
+            ))
+    return rows, findings, history
+
+
+def _tab_amount(tab: ContractVendorRow | None) -> Decimal | None:
+    if tab is None:
+        return None
+    return tab.amended_amount if tab.amended_amount is not None else tab.monthly_amount
+
+
+def _row_findings(row: ContractRow, contract: Contract | None, tab: ContractVendorRow | None, mine: list[InvoiceRecord],
+                  period_start: dt.date, period_end: dt.date, key: str) -> list[Finding]:
+    findings: list[Finding] = []
+    name = row.vendor
+    amendment = row.term_label not in {"", "Original agreement", "Per the workbook's contract tab"}
+
+    # Dana's tab against the contract itself.
+    if contract is not None and tab is not None and row.contract_amount is not None and row.workbook_amount != row.contract_amount:
+        findings.append(Finding(
+            rule="contract_tab_out_of_date", family="contracts", scope="standing", severity="info",
+            identity=f"contract_tab_out_of_date:{key}",
+            facts={"tab": str(row.workbook_amount), "contract": str(row.contract_amount)},
+            title=(f"{name}: the workbook's contract tab shows {fmt(row.workbook_amount)} a month, but {row.term_label} "
+                   f"makes it {fmt(row.contract_amount)} from {row.term_effective:%b %d, %Y}"),
+            detail="The contract tab in the completed workbook has been updated to match the signed document.",
+            sources=row.sources[:1],
+        ))
+
+    if not mine:
+        if row.contract_amount is not None:
+            findings.append(Finding(
+                rule="contract_no_invoice", family="contracts", scope="month", for_marcus=True,
+                identity=f"contract_no_invoice:{key}:{month_key(period_start)}",
+                facts={"contract": str(row.contract_amount)}, amount=row.contract_amount,
+                title=f"{name}: no invoice this month (contract price {fmt(row.contract_amount)})",
+                detail="The service is under contract, so this cost is still to come.",
+                suggestion="Ask the vendor for the invoice, and accrue the contract amount if the month is closing.",
+                sources=row.sources[:1],
+            ))
+        row.note = "No invoice received this month."
+        return findings
+
+    months_billed: dict[str, list[InvoiceRecord]] = {}
+    for record in mine:
+        months_billed.setdefault(month_key(record.service_month or record.date or period_start), []).append(record)
+    doubled = {month: recs for month, recs in months_billed.items() if len(recs) > 1}
+    for month, recs in doubled.items():
+        findings.append(Finding(
+            rule="contract_billed_twice", family="contracts", scope="month", for_marcus=True,
+            identity=f"contract_billed_twice:{key}:{month}",
+            facts={"invoices": ",".join(r.number for r in recs)}, amount=sum((r.subtotal or ZERO for r in recs), ZERO),
+            title=f"{name}: {len(recs)} invoices cover {month} ({', '.join(r.number for r in recs)})",
+            suggestion="Confirm with the vendor which one stands, and ask for a credit for the other.",
+            sources=[ref for r in recs for ref in r.sources()[:1]],
+        ))
+
+    if row.variance is None or row.variance == ZERO:
+        if amendment and row.variance == ZERO:
+            row.note = f"In line with {row.term_label} ({fmt(row.contract_amount)} from {row.term_effective:%b %d, %Y})."
+        return findings
+
+    extras = _extra_lines(mine, row.contract_amount, contract)
+    running = ""
+    if row.running_variance is not None and row.months_tracked > 1:
+        running = f" Running total over {row.months_tracked} months: {fmt(row.running_variance)}."
+    rule = (contract.change_rule if contract and contract.change_rule else "")
+    if row.variance > 0:
+        on_file = (f"No signed amendment for {fmt(row.invoiced)} is on file. The contract says: \"{rule}\""
+                   if rule else "No signed amendment for this price is on file.")
+        row.note = f"Above contract by {fmt(row.variance)}. No signed amendment on file." + (f" {extras}" if extras else "")
+        findings.append(Finding(
+            rule="above_contract", family="contracts", scope="standing", for_marcus=True,
+            identity=f"contract_variance:{key}",
+            facts={"contract": str(row.contract_amount), "invoiced": str(row.invoiced)}, amount=row.variance,
+            title=(f"{name}: invoiced {fmt(row.invoiced)} against a contract price of {fmt(row.contract_amount)} "
+                   f"({fmt(row.variance)} above)"),
+            detail=(on_file + (f" {extras}" if extras else "") + running).strip(),
+            suggestion="Get a signed amendment, or ask the vendor to bill at the contract price and credit the difference.",
+            sources=row.sources,
+        ))
+    else:
+        since = f" in force from {row.term_effective:%b %d, %Y}" if amendment and row.term_effective else ""
+        row.note = (f"Billed {fmt(-row.variance)} below {row.term_label}{since}. Expect a catch-up invoice."
+                    if amendment else f"Below contract by {fmt(-row.variance)}.")
+        findings.append(Finding(
+            rule="below_contract", family="contracts", scope="standing", for_marcus=True,
+            identity=f"contract_variance:{key}",
+            facts={"contract": str(row.contract_amount), "invoiced": str(row.invoiced)}, amount=-row.variance,
+            title=(f"{name}: invoiced {fmt(row.invoiced)} against {fmt(row.contract_amount)}{since} "
+                   f"({fmt(-row.variance)} below)"),
+            detail=((f"{row.term_label} raised the price and the vendor has billed the old amount. " if amendment else "")
+                    + "A catch-up invoice is likely." + running),
+            suggestion=f"Accrue {fmt(-row.variance)} so the month shows the contract cost, and expect the difference on a later invoice.",
+            sources=row.sources,
+        ))
+
+    return findings
+
+
+def _extra_lines(mine: list[InvoiceRecord], contract_amount: Decimal | None, contract: Contract | None) -> str:
+    """Name the invoice lines that take a contract vendor's bill past the contract price."""
+    lines = [line for record in mine for line in record.lines if line.amount]
+    if len(lines) <= 1 or contract_amount is None:
+        return ""
+    base = min(lines, key=lambda line: abs((line.amount or ZERO) - contract_amount))
+    others = [line for line in lines if line is not base]
+    if not others:
+        return ""
+    described = "; ".join(f"{line.description} {fmt(line.amount)}" for line in others[:3])
+    text = f"Extra lines beyond the contract price: {described}."
+    if contract:
+        for item in contract.included_items:
+            words = {w for w in re.findall(r"[a-z]{5,}", item.lower())}
+            if any(words & set(re.findall(r"[a-z]{5,}", line.description.lower())) for line in others):
+                text += f" The contract says: \"{item}\""
+                break
+    return text
+
+
+def key_date_findings(contracts: list[Contract], period_end: dt.date) -> list[Finding]:
+    """Notice deadlines coming up: when a contract renews unless someone says otherwise."""
+    findings: list[Finding] = []
+    for contract in contracts:
+        if not contract.terms or not contract.initial_term_months or not contract.notice_days:
+            continue
+        start = min(term.effective for term in contract.terms)
+        term_end = _add_months(start, contract.initial_term_months) - dt.timedelta(days=1)
+        while term_end < period_end and contract.renewal_months:
+            term_end = _add_months(term_end + dt.timedelta(days=1), contract.renewal_months) - dt.timedelta(days=1)
+        if term_end < period_end:
+            continue
+        deadline = term_end - dt.timedelta(days=contract.notice_days)
+        days = (deadline - period_end).days
+        if not (0 <= days <= KEY_DATE_DAYS):
+            continue
+        current = contract.rate_for(period_end)
+        renewal = (f"renews for {contract.renewal_months} months" if contract.renewal_months else "ends")
+        findings.append(Finding(
+            rule="contract_notice_date", family="contracts", scope="standing", severity="info", for_marcus=True,
+            identity=f"contract_notice_date:{vendor_key(contract.vendor)}:{deadline}",
+            facts={"deadline": str(deadline)}, amount=current.amount if current else None,
+            title=(f"{contract.vendor}: the current term ends {term_end:%b %d, %Y} and {renewal} unless notice is given "
+                   f"by {deadline:%b %d, %Y}"),
+            detail=(f"{contract.notice_days} days' notice is required. "
+                    + (f"The price in force is {fmt(current.amount)} a month." if current else "")),
+            suggestion="Decide before the notice date whether to renew, renegotiate or give notice.",
+            sources=[contract.ref()],
+        ))
+    return findings

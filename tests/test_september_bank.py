@@ -64,7 +64,11 @@ def test_repeated_wordings_are_learned_not_flagged(september):
     operating = _account(september, "operating")
     assert operating.aliases.get("BRANCH DEPOSIT") == "Counter deposit"
     branch = [row for row in operating.rows if row.description == "BRANCH DEPOSIT"]
-    assert branch and all(row.status == "Matched" and row.reason == "" for row in branch)
+    assert branch and all(row.status == "Matched" for row in branch)
+    # Learned from amount-and-date matches, so the rows say that rather than claiming a name match.
+    assert all("remembered as Counter deposit" in row.reason for row in branch)
+    learned = [m for m in operating.matches if "remembered as Counter deposit" in m.note]
+    assert learned and all(m.kind == "amount_date" for m in learned)
 
 
 def test_scanned_payroll_statement_reconciles(september):

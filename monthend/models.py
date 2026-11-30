@@ -13,8 +13,9 @@ import json
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
+from .dates import tidy
 from .money import ZERO
 
 
@@ -223,6 +224,7 @@ class InvoiceDoc(BaseModel):
     annotations: list[str] = Field(default_factory=list)   # handwriting, stamps, sticky notes
     computed: list[str] = Field(default_factory=list)      # fields worked out, not read
     problems: list[str] = Field(default_factory=list)      # failed self-checks, in plain words
+    reading_note: str = ""               # how far to trust the reading: two readings agree, single reading, ...
     pages: int = 1
 
     @property
@@ -282,6 +284,7 @@ class Contract(BaseModel):
     renewal_months: int | None = None
     notice_days: int | None = None
     problems: list[str] = Field(default_factory=list)
+    reading_note: str = ""
 
     def rate_for(self, when: dt.date) -> ContractTerm | None:
         """The term in force on a date: the latest one effective on or before it."""
@@ -345,6 +348,11 @@ class Finding(BaseModel):
     suggestion: str = ""
     entry: SuggestedEntry | None = None
     for_marcus: bool = False     # belongs on the operating partner's one-page report
+
+    @field_validator("title", "detail", "suggestion")
+    @classmethod
+    def _tidy_wording(cls, value: str) -> str:
+        return tidy(value)
 
     @property
     def facts_hash(self) -> str:

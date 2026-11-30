@@ -9,6 +9,7 @@ as not used, with the reason.
 from __future__ import annotations
 
 import re
+import tempfile
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -32,7 +33,7 @@ KIND_LABELS = {
 
 _SYSTEM_NAMES = {".ds_store", "thumbs.db", "desktop.ini"}
 _SPREADSHEETS = {".xlsx", ".xlsm"}
-_OCR_VERSION = "1"
+_OCR_VERSION = "2"
 
 
 @dataclass
@@ -122,8 +123,10 @@ def take_inventory(source: Path, cache: ReadingCache, staging: Path | None = Non
             inventory.skipped.append(str(relative))
             continue
         if path.suffix.lower() == ".zip":
-            # A zip inside the folder: unpack it beside the other files and read its contents too.
-            inner = unzip_safely(path, path.with_suffix(""))
+            # A zip inside the folder: unpack it to a working folder of its own and read its
+            # contents too. Never beside Dana's files: that would change her folder, and the
+            # next run would read the unpacked copy as well as the zip.
+            inner = unzip_safely(path, Path(tempfile.mkdtemp(prefix="monthend-zip-")))
             nested = take_inventory(inner, cache, progress=None)
             for item in nested.items:
                 item.name = f"{relative.with_suffix('')}/{item.name}"
@@ -166,7 +169,18 @@ def _classify(path: Path, name: str, cache: ReadingCache) -> Item:
         note = problem or why
         return Item(path, name, sha, kind, read_by=read_by, pages=pages, note=note)
 
-    if suffix in {".docx", ".doc", ".xls", ".csv", ".eml", ".msg", ".rtf", ".html", ".htm"}:
+    if suffix == ".csv":
+        # Ledger exports often come as CSV. Any other CSV is listed, not used.
+        if looks_like_ledger(path):
+            return Item(path, name, sha, "ledger", read_by="spreadsheet")
+        return Item(path, name, sha, "other", read_by="spreadsheet",
+                    note="A CSV file, but not a ledger export (no Date, Account, Debit and Credit columns).")
+
+    if suffix == ".xls":
+        return Item(path, name, sha, "other",
+                    note="An old-format Excel file (.xls). Open it in Excel, save it as .xlsx, and run the month again.")
+
+    if suffix in {".docx", ".doc", ".eml", ".msg", ".rtf", ".html", ".htm"}:
         return Item(path, name, sha, "other", note=f"{suffix} files are not read yet; open it and enter it by hand if it matters.")
     return Item(path, name, sha, "other", note="Not a kind of file this tool reads.")
 

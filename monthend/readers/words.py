@@ -19,6 +19,7 @@ class Word:
     top: float
     bottom: float
     conf: float = 100.0          # OCR confidence 0-100; text-layer words are 100
+    line: int = -1               # the OCR engine's own text-line number, when it gives one
 
     @property
     def height(self) -> float:
@@ -28,6 +29,10 @@ class Word:
     def mid(self) -> float:
         return (self.top + self.bottom) / 2
 
+    @property
+    def centre(self) -> float:
+        return (self.x0 + self.x1) / 2
+
 
 @dataclass
 class Page:
@@ -35,9 +40,12 @@ class Page:
     width: float
     height: float
     words: list[Word] = field(default_factory=list)
+    _rows: list[list[Word]] | None = field(default=None, repr=False, compare=False)
 
     def rows(self) -> list[list[Word]]:
-        return rows_of(self.words)
+        if self._rows is None:
+            self._rows = rows_of(self.words)
+        return self._rows
 
     def lines(self) -> list[str]:
         return [" ".join(w.text for w in row) for row in self.rows()]
@@ -47,14 +55,17 @@ class Page:
 
 
 def rows_of(words: list[Word]) -> list[list[Word]]:
-    """Group words into rows by vertical position, each row left to right.
+    """Group words into rows, each row left to right.
 
-    Two words share a row when their vertical centres are within about half a text height.
-    That tolerance copes with the slight slope of a scan and with photographed pages where a
-    row drifts by a few pixels across the width.
+    A text PDF is straight, so words share a row when their vertical centres are within
+    about half a text height. A photographed page slopes, and the slope changes down the
+    page, so there the OCR engine's own text lines are used: each is followed along its
+    slope, and lines that sit on the same sloping baseline are joined into one row.
     """
     if not words:
         return []
+    if any(word.line >= 0 for word in words):
+        return _rows_from_text_lines(words)
     typical = statistics.median(w.height for w in words)
     tolerance = max(typical * 0.55, 2.0)
     rows: list[list[Word]] = []
@@ -66,6 +77,66 @@ def rows_of(words: list[Word]) -> list[list[Word]]:
                 last.append(word)
                 continue
         rows.append([word])
+    for row in rows:
+        row.sort(key=lambda w: w.x0)
+    return rows
+
+
+def _slope(words: list[Word]) -> float | None:
+    """Slope of a text line (rise per unit across), by least squares through its word centres."""
+    if len(words) < 3:
+        return None
+    xs = [w.centre for w in words]
+    ys = [w.mid for w in words]
+    width = max(xs) - min(xs)
+    if width < 6 * statistics.median(w.height for w in words):
+        return None
+    mean_x, mean_y = statistics.fmean(xs), statistics.fmean(ys)
+    spread = sum((x - mean_x) ** 2 for x in xs)
+    if spread == 0:
+        return None
+    return sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys)) / spread
+
+
+def _rows_from_text_lines(words: list[Word]) -> list[list[Word]]:
+    segments: dict[int, list[Word]] = {}
+    loose = -2
+    for word in words:
+        if word.line >= 0:
+            segments.setdefault(word.line, []).append(word)
+        else:
+            segments[loose] = [word]
+            loose -= 1
+
+    described = []
+    for segment in segments.values():
+        segment.sort(key=lambda w: w.x0)
+        described.append({
+            "words": segment,
+            "x": statistics.fmean(w.centre for w in segment),
+            "y": statistics.fmean(w.mid for w in segment),
+            "slope": _slope(segment),
+        })
+    long_lines = [s for s in described if s["slope"] is not None]
+    overall = statistics.median(s["slope"] for s in long_lines) if long_lines else 0.0
+    for item in described:
+        if item["slope"] is None:
+            # A short piece (an amount on its own) takes the slope of the nearest full line.
+            nearest = min(long_lines, key=lambda s: abs(s["y"] - item["y"]), default=None)
+            item["slope"] = nearest["slope"] if nearest else overall
+        # Where this line's baseline would cross the left edge of the page.
+        item["y0"] = item["y"] - item["slope"] * item["x"]
+
+    typical = statistics.median(w.height for w in words)
+    tolerance = max(typical * 0.55, 2.0)
+    rows: list[list[Word]] = []
+    anchors: list[float] = []
+    for item in sorted(described, key=lambda s: s["y0"]):
+        if rows and abs(item["y0"] - anchors[-1]) <= tolerance:
+            rows[-1].extend(item["words"])
+        else:
+            rows.append(list(item["words"]))
+            anchors.append(item["y0"])
     for row in rows:
         row.sort(key=lambda w: w.x0)
     return rows

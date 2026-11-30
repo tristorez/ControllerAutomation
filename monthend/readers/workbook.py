@@ -65,6 +65,8 @@ class Category(BaseModel):
 
 class ReportLayout(BaseModel):
     sheet: str = ""
+    title: str = ""                                               # the heading Dana uses for the report
+    subtitle: str = ""
     contract_vendors: list[str] = Field(default_factory=list)     # in Dana's order
     categories: list[Category] = Field(default_factory=list)      # her standard rows, always printed
 
@@ -248,9 +250,18 @@ def _as_of(sheet, month_start: dt.date | None) -> dt.date | None:
 def _layout(sheet) -> ReportLayout:
     layout = ReportLayout(sheet=sheet.title)
     mode = None
+    heading_done = False
     for row in sheet.iter_rows(min_row=1, max_row=80, max_col=1, values_only=True):
         text = str(row[0] or "").strip()
         lowered = text.lower()
+        if lowered == "contract vendor":
+            heading_done = True
+        if text and not heading_done:
+            if not layout.title:
+                layout.title = text
+            elif not layout.subtitle:
+                layout.subtitle = text
+            continue
         if lowered == "contract vendor":
             mode = "vendors"
         elif lowered.startswith("other spend by category"):

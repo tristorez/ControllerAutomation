@@ -7,8 +7,12 @@ import datetime as dt
 from pydantic import BaseModel, Field
 
 from . import __version__
-from .models import Finding
+from .models import Contract, Finding, InvoiceDoc
+from .profile import Profile
 from .reconcile.bank import AccountRec
+from .reconcile.contracts import ContractRow
+from .reconcile.payables import Payables
+from .reconcile.report import ReportData
 
 
 class InventoryRow(BaseModel):
@@ -29,9 +33,21 @@ class MonthResult(BaseModel):
     period_start: dt.date | None = None
     period_end: dt.date | None = None
     ledger_file: str = ""
+    template_path: str = ""              # Dana's workbook on disk, used as the template for the output
     inventory: list[InventoryRow] = Field(default_factory=list)
     skipped_files: list[str] = Field(default_factory=list)
     accounts: list[AccountRec] = Field(default_factory=list)
+    profile: Profile = Field(default_factory=Profile)
+    documents: list[InvoiceDoc] = Field(default_factory=list)     # every invoice-like document as read
+    payables: Payables = Field(default_factory=Payables)
+    contracts: list[Contract] = Field(default_factory=list)
+    contract_history: dict[str, dict[str, str]] = Field(default_factory=dict)   # vendor -> {service month -> invoiced}
+    report: ReportData = Field(default_factory=ReportData)
+    cover_notes: list[tuple[str, str]] = Field(default_factory=list)            # (file, text) shown for reference only
+    ai_calls: int = 0
+    ai_from_saved: int = 0
+    ai_cost: float | None = None
+    ai_notes: list[str] = Field(default_factory=list)
     findings: list[Finding] = Field(default_factory=list)
     seconds: float = 0.0
 

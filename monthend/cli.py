@@ -32,6 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--no-ai", action="store_true", help="Use local reading only.")
     run.add_argument("--refresh", action="store_true", help="Read every file again instead of using saved readings.")
     run.add_argument("--all", action="store_true", help="Print every reconciliation row, not only the exceptions.")
+    run.add_argument("--open", action="store_true", help="Open the workbook and the report when the run finishes.")
     run.add_argument("--workspace", type=Path, default=None)
 
     commands.add_parser("doctor", help="Check that this computer is ready to run a month.")
@@ -89,7 +90,39 @@ def _run(args) -> int:
         print(f"\nCannot run this month: {error}", file=sys.stderr)
         return 1
     print_result(result, show_all=args.all)
+
+    from .names import slug
+    from .outputs import write_outputs
+
+    out_dir = settings.workspace / "outputs" / f"{slug(result.clinic) or 'clinic'}_{result.month}"
+    written = write_outputs(result, out_dir)
+    print(f"\nOutputs in {out_dir}:")
+    for name in ("workbook", "report", "result"):
+        if name in written:
+            print(f"  {written[name].name}")
+    if "errors" in written:
+        print("\n" + written["errors"].read_text(encoding="utf-8"), file=sys.stderr)
+    if args.open:
+        for name in ("report", "workbook"):
+            if name in written:
+                _open_file(written[name])
     return 0
+
+
+def _open_file(path: Path) -> None:
+    """Open a file with whatever the computer uses for it (Excel, a PDF viewer)."""
+    import os
+    import subprocess
+
+    try:
+        if sys.platform.startswith("win"):
+            os.startfile(str(path))                       # noqa: S606 - opening our own output
+        elif sys.platform == "darwin":
+            subprocess.run(["open", str(path)], check=False)
+        else:
+            subprocess.run(["xdg-open", str(path)], check=False)
+    except OSError:
+        pass
 
 
 def _doctor() -> int:

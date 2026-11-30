@@ -171,6 +171,10 @@ def _read_header(statement: BankStatement, pages: list[Page], text: str) -> None
     of_pages = [int(n) for n in re.findall(r"page\s+\d+\s+of\s+(\d+)", text, re.IGNORECASE)]
     if of_pages:
         statement.pages_expected = max(of_pages)
+    # On a scan the bank's name (often light text on a dark band) may not be read at all, and
+    # the first row is then the account holder. Leave the bank blank rather than name the holder.
+    if statement.bank and statement.holder and statement.bank.strip() == statement.holder.strip():
+        statement.bank = None
 
 
 def _labelled_amount(pages: list[Page], text: str, label_pattern: str) -> Decimal | None:

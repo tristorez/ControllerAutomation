@@ -1,0 +1,365 @@
+"""Reads an invoice, bill or credit note from words with positions (a text PDF or OCR output).
+
+This is a pattern reader: it looks for the labels invoices carry ("Invoice number", "Bill
+to", "Subtotal", "HST 13%", "Total due") wherever they sit on the page. It is deliberately
+strict about what counts as a complete reading. If any required field is missing, or the
+arithmetic does not hold, the document is passed up to the AI reader, so a layout it has
+never seen cannot slip through on totals alone.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+from decimal import Decimal
+
+from ..dates import in_month_of, parse_date
+from ..models import InvoiceDoc, InvoiceLine, TaxLine
+from ..money import ZERO, is_printed_amount, parse_money, percent_of
+from .words import Page, Word
+
+# Rows that are headings, not a vendor's name.
+_NOT_A_NAME = re.compile(r"^(tax\s+)?invoice$|^your bill$|^amount due|^credit (note|memo)$|^statement|^page \d", re.IGNORECASE)
+
+_NUMBER = re.compile(
+    r"(?:invoice|bill|credit\s*(?:note|memo)|reference|document)\s*(?:number|no\.?|num\.?|#)\s*[:#]?\s*([A-Za-z0-9][A-Za-z0-9\-/]*\d[A-Za-z0-9\-/]*)",
+    re.IGNORECASE,
+)
+_TAX_NUMBER = re.compile(r"\b(\d{5})\s?(\d{4})\s?R\s?T\s?([0-9O]{4})\b", re.IGNORECASE)
+_BILL_TO = re.compile(r"\b(bill(?:ed)?\s+to|invoice\s+to|sold\s+to|customer|service\s+address|client)\b", re.IGNORECASE)
+
+_SUBTOTAL = re.compile(r"^\s*(sub\s*-?\s*total|net amount|current charges|total before tax|amount before tax)\b", re.IGNORECASE)
+_TOTAL = re.compile(r"^\s*(total amount due|total due|balance due|amount due|invoice total|grand total|total payable|total)\b", re.IGNORECASE)
+_TAX = re.compile(r"\b(hst|gst|pst|qst|rst|tvq|tps|vat|sales tax|tax)\b", re.IGNORECASE)
+_RATE = re.compile(r"(\d{1,2}(?:\.\d{1,3})?)\s*%")
+_TABLE_HEADER = {"description", "item", "items", "details", "qty", "quantity", "rate", "price", "amount", "total"}
+
+_KINDS = (
+    ("credit_note", re.compile(r"\bcredit\s+(note|memo)\b", re.IGNORECASE)),
+    ("statement_of_account", re.compile(r"\bstatement of account\b|\baccount statement\b", re.IGNORECASE)),
+    ("reminder", re.compile(r"\b(past due|overdue|final notice|payment reminder|reminder notice)\b", re.IGNORECASE)),
+    ("quote", re.compile(r"\b(quotation|quote|estimate|pro\s*-?forma)\b", re.IGNORECASE)),
+    ("receipt", re.compile(r"\b(receipt|paid in full)\b", re.IGNORECASE)),
+)
+
+
+def read_invoice(pages: list[Page], file: str, reader: str, sha: str = "") -> InvoiceDoc:
+    """Read one document. Whatever could not be read is listed in ``problems``."""
+    doc = InvoiceDoc(file=file, sha=sha, reader=reader, pages=len(pages))
+    rows: list[list[Word]] = [row for page in pages for row in page.rows()]
+    texts = [_text(row) for row in rows]
+    everything = "\n".join(texts)
+
+    doc.kind = _kind(texts)
+    doc.vendor = _vendor(rows)
+    doc.currency = "USD" if re.search(r"\bUSD\b|US\$|U\.S\. dollars", everything) else "CAD"
+    if m := _NUMBER.search(everything):
+        doc.number = m.group(1).upper().rstrip("-/")
+    if m := _TAX_NUMBER.search(everything):
+        doc.vendor_tax_number = f"{m.group(1)} {m.group(2)} RT{m.group(3).upper().replace('O', '0')}"
+    doc.date = _labelled_date(texts, r"invoice date|billing date|bill date|date of issue|issue date|date issued")
+    if doc.date is None:
+        doc.date = _labelled_date(texts, r"(?<!due )(?<!pay by )\bdate")
+    doc.due_date = _labelled_date(texts, r"due date|pay by|payment due|\bdue\b", near=doc.date)
+    doc.bill_to = _bill_to(pages)
+    if m := re.search(r"previous balance:?\s*(nil|none|\$?\s*[\d,]+\.\d{2})", everything, re.IGNORECASE):
+        doc.previous_balance = ZERO if m.group(1).lower() in {"nil", "none"} else parse_money(m.group(1))
+
+    _table_and_totals(doc, rows, texts)
+    for line in doc.lines:
+        if doc.service_month is None:
+            doc.service_month = _service_month(line.description, doc.date)
+
+    if doc.kind == "credit_note":
+        _negate(doc)
+    _self_checks(doc)
+    return doc
+
+
+# --------------------------------------------------------------------------- pieces
+
+
+def _text(row: list[Word]) -> str:
+    return " ".join(word.text for word in row)
+
+
+def _kind(texts: list[str]) -> str:
+    head = "\n".join(texts[:8])
+    for kind, pattern in _KINDS:
+        if pattern.search(head):
+            return kind
+    return "invoice"
+
+
+def _vendor(rows: list[list[Word]]) -> str:
+    """The vendor's name: the left-hand block of the first row that is not a generic heading."""
+    for row in rows[:5]:
+        block = [row[0]]
+        for word in row[1:]:
+            if word.x0 - block[-1].x1 > 4 * word.height:
+                break
+            block.append(word)
+        name = _text(block).strip()
+        if name and not _NOT_A_NAME.match(name) and re.search(r"[A-Za-z]{2}", name):
+            return name
+    return ""
+
+
+def _labelled_date(texts: list[str], label_pattern: str, near: dt.date | None = None) -> dt.date | None:
+    pattern = re.compile(rf"(?:{label_pattern})\s*:?\s*(.{{0,40}})", re.IGNORECASE)
+    for text in texts:
+        for m in pattern.finditer(text):
+            date = parse_date(m.group(1), near=near)
+            if date:
+                return date
+    return None
+
+
+def _bill_to(pages: list[Page]) -> str:
+    """The block under 'Bill to' / 'Customer' / 'Service address': the words in that column on the rows below."""
+    if not pages:
+        return ""
+    page = pages[0]
+    rows = page.rows()
+    for index, row in enumerate(rows):
+        text = _text(row)
+        m = _BILL_TO.search(text)
+        if not m:
+            continue
+        # Which word starts the label, and so where the column begins.
+        offset, label_word = 0, None
+        for word in row:
+            if offset <= m.start() < offset + len(word.text) + 1:
+                label_word = word
+                break
+            offset += len(word.text) + 1
+        if label_word is None:
+            continue
+        left_edge = label_word.x0 - page.width * 0.03
+        collected: list[str] = []
+        same_row_rest = [w.text for w in row if w.x0 > label_word.x1 and w.x0 >= left_edge][len(m.group(0).split()) - 1:]
+        if same_row_rest and not _BILL_TO.fullmatch(" ".join(same_row_rest)):
+            collected.append(" ".join(same_row_rest))
+        for below in rows[index + 1: index + 8]:
+            if _is_table_header(below):
+                break
+            in_column = [w.text for w in below if w.x0 >= left_edge]
+            if not in_column:
+                if collected:
+                    break
+                continue
+            collected.append(" ".join(in_column))
+        block = ", ".join(piece.strip(" ,") for piece in collected if piece.strip(" ,"))
+        if block:
+            return block
+    return ""
+
+
+def _is_table_header(row: list[Word]) -> bool:
+    labels = {word.text.strip(":").lower() for word in row}
+    return len(labels & _TABLE_HEADER) >= 2
+
+
+def _amounts(row: list[Word]) -> list[Word]:
+    return [word for word in row if is_printed_amount(word.text)]
+
+
+def _table_and_totals(doc: InvoiceDoc, rows: list[list[Word]], texts: list[str]) -> None:
+    """Find the totals block, the line items directly above it, and the amounts in it."""
+
+    def is_noise(row: list[Word]) -> bool:
+        """An OCR artefact: a short row of low-confidence scraps with no amount in it (a ruled line read as letters)."""
+        return bool(row) and not _amounts(row) and sum(w.conf for w in row) / len(row) < 70 and len(row) <= 8
+
+    kept = [(row, text) for row, text in zip(rows, texts) if not is_noise(row)]
+    rows, texts = [row for row, _ in kept], [text for _, text in kept]
+
+    def ends_with_amount(row: list[Word]) -> bool:
+        return bool(row) and is_printed_amount(row[-1].text)
+
+    def is_totals_row(text: str) -> bool:
+        return bool(_SUBTOTAL.match(text) or _TOTAL.match(text) or (_TAX.search(text) and (_RATE.search(text) or "exempt" in text.lower())))
+
+    # The totals block starts at the first subtotal-like row that has line items directly above it.
+    anchor = None
+    for wanted in (_SUBTOTAL.match, is_totals_row):
+        for index, text in enumerate(texts):
+            if wanted(text) and index > 0 and ends_with_amount(rows[index - 1]) and not is_totals_row(texts[index - 1]):
+                anchor = index
+                break
+        if anchor is not None:
+            break
+    if anchor is None:
+        return
+
+    # Line items: the unbroken run of rows ending in an amount, directly above the totals block.
+    first = anchor
+    while first - 1 >= 0 and ends_with_amount(rows[first - 1]) and not is_totals_row(texts[first - 1]) \
+            and not _is_table_header(rows[first - 1]):
+        first -= 1
+    for row in rows[first:anchor]:
+        doc.lines.append(_line_item(row))
+
+    # The totals block itself.
+    leftovers: list[str] = []
+    for row, text in zip(rows[anchor:], texts[anchor:]):
+        amounts = _amounts(row)
+        value = parse_money(amounts[-1].text) if amounts else None
+        if _SUBTOTAL.match(text):
+            if doc.subtotal is None:
+                doc.subtotal = value
+            leftovers.append(_extra_words(row, _SUBTOTAL.match(text).end()))
+        elif _TAX.search(text) and not _TOTAL.match(text):
+            if "exempt" in text.lower() and value is None:
+                continue
+            doc.taxes.append(_tax_line(text, value))
+            leftovers.append(_extra_words(row, None))
+        elif _TOTAL.match(text):
+            if doc.total is None or value is not None:
+                doc.total = value if value is not None else doc.total
+            leftovers.append(_extra_words(row, _TOTAL.match(text).end()))
+    note = " ".join(piece for piece in leftovers if piece).strip()
+    if re.search(r"[A-Za-z]{2}", note):
+        doc.annotations.append(f"Words written or stuck over the totals: \"{note}\"")
+
+    # A total printed in a box at the top of the page should agree with the one at the bottom.
+    for index, text in enumerate(texts[:first]):
+        if re.match(r"^\s*(total amount due|amount due)\b", text, re.IGNORECASE) or "amount due" in text.lower():
+            for row in rows[index: index + 3]:
+                boxed = _amounts(row)
+                if boxed:
+                    box_total = parse_money(boxed[-1].text if row is rows[index] else boxed[0].text)
+                    if doc.total is not None and box_total is not None and box_total != doc.total:
+                        doc.problems.append(
+                            f"The amount due at the top ({box_total:,.2f}) differs from the total at the bottom ({doc.total:,.2f})."
+                        )
+                    break
+            break
+
+
+def _line_item(row: list[Word]) -> InvoiceLine:
+    amounts = _amounts(row)
+    amount_word = amounts[-1]
+    line = InvoiceLine(amount=parse_money(amount_word.text))
+    end = row.index(amount_word)
+    if len(amounts) >= 2 and row.index(amounts[-2]) == end - 1:
+        line.unit_price = parse_money(amounts[-2].text)
+        end -= 1
+        if end >= 1 and re.fullmatch(r"\d{1,6}(?:\.\d{1,3})?", row[end - 1].text):
+            line.quantity = Decimal(row[end - 1].text)
+            end -= 1
+    line.description = " ".join(word.text for word in row[:end]).strip()
+    return line
+
+
+def _tax_line(text: str, amount: Decimal | None) -> TaxLine:
+    lowered = text.lower()
+    kind = "other"
+    for name in ("hst", "gst", "pst", "qst", "rst"):
+        if re.search(rf"\b{name}\b", lowered):
+            kind = name.upper()
+            break
+    if kind == "other" and "tvq" in lowered:
+        kind = "QST"
+    if kind == "other" and "tps" in lowered:
+        kind = "GST"
+    rate_match = _RATE.search(text)
+    rate = Decimal(rate_match.group(1)) if rate_match else None
+    if rate_match:
+        label = text[: rate_match.end()].strip() + (")" if text[rate_match.end(): rate_match.end() + 1] == ")" else "")
+    else:
+        label = re.sub(r"\s+\$?[\d,]+\.\d{2}\s*$", "", text).strip()
+    return TaxLine(label=label, kind=kind, rate=rate, amount=amount)
+
+
+def _extra_words(row: list[Word], label_end: int | None) -> str:
+    """Words on a totals row that are neither its label nor an amount: usually a stamp or a note stuck over it."""
+    text = _text(row)
+    rest = text[label_end:] if label_end is not None else re.sub(r"^.*?%\)?", "", text, count=1)
+    if re.search(r"\bcad\b|\breg\b|registration|\bdue\b|exempt", rest, re.IGNORECASE):
+        return ""     # ordinary wording on a totals row, not a note
+    words = [w for w in rest.split() if not is_printed_amount(w) and not re.fullmatch(r"[\$\(\)%:,.\-]*", w)]
+    return " ".join(words).strip()
+
+
+def _service_month(description: str, invoice_date: dt.date | None) -> dt.date | None:
+    """The month a line says it covers: '..., September 2026', or 'August usage' on a September bill."""
+    named = in_month_of(description)
+    if named:
+        return named
+    m = re.search(r"\b(january|february|march|april|may|june|july|august|september|october|november|december)\s+(usage|service|rent|period)\b",
+                  description, re.IGNORECASE)
+    if m and invoice_date:
+        month = parse_date(f"{m.group(1)} 1, {invoice_date.year}")
+        if month and month > invoice_date:
+            month = month.replace(year=month.year - 1)
+        return month
+    return None
+
+
+def _negate(doc: InvoiceDoc) -> None:
+    """A credit note reduces what is owed: store every amount as negative, however it was printed."""
+    def negative(value: Decimal | None) -> Decimal | None:
+        return None if value is None else -abs(value)
+
+    doc.subtotal, doc.total = negative(doc.subtotal), negative(doc.total)
+    for line in doc.lines:
+        line.amount = negative(line.amount)
+    for tax in doc.taxes:
+        tax.amount = negative(tax.amount)
+
+
+# --------------------------------------------------------------------------- checks
+
+
+def complete_from_lines(doc: InvoiceDoc) -> None:
+    """Work out totals that could not be read (a note stuck over them, a photo cut off) from what could.
+
+    Only arithmetic on the document's own printed figures: line amounts, and the tax rate
+    printed beside the hidden tax. Anything worked out is listed in ``doc.computed``.
+    """
+    if doc.subtotal is None and doc.lines_total is not None:
+        doc.subtotal = doc.lines_total
+        doc.computed.append("subtotal (sum of the line items)")
+    if doc.subtotal is not None:
+        for tax in doc.taxes:
+            if tax.amount is None and tax.rate is not None:
+                tax.amount = percent_of(doc.subtotal, tax.rate)
+                doc.computed.append(f"{tax.label or tax.kind} ({tax.rate}% of the subtotal)")
+    if doc.total is None and doc.subtotal is not None and all(tax.amount is not None for tax in doc.taxes):
+        doc.total = doc.subtotal + doc.tax_total
+        doc.computed.append("total (subtotal plus tax)")
+
+
+def _self_checks(doc: InvoiceDoc) -> None:
+    complete_from_lines(doc)
+    doc.problems.extend(check_invoice(doc))
+
+
+def check_invoice(doc: InvoiceDoc) -> list[str]:
+    """Everything that stops this reading from being trusted as it stands. An empty list means it is complete and adds up."""
+    problems: list[str] = []
+    for label, value in (("vendor name", doc.vendor), ("invoice number", doc.number), ("invoice date", doc.date),
+                         ("bill-to block", doc.bill_to), ("total", doc.total), ("subtotal", doc.subtotal)):
+        if value in (None, ""):
+            problems.append(f"Could not read the {label}.")
+    if not doc.lines:
+        problems.append("Could not read any line items.")
+
+    for line in doc.lines:
+        if line.quantity is not None and line.unit_price is not None and line.amount is not None:
+            expected = (line.quantity * line.unit_price).quantize(Decimal("0.01"))
+            if abs(abs(expected) - abs(line.amount)) > Decimal("0.01"):
+                problems.append(
+                    f"Line '{line.description}': {line.quantity} x {line.unit_price:,.2f} is {expected:,.2f}, not {line.amount:,.2f}."
+                )
+    if doc.lines_total is not None and doc.subtotal is not None and doc.lines_total != doc.subtotal:
+        problems.append(f"The line items add up to {doc.lines_total:,.2f} but the subtotal reads {doc.subtotal:,.2f}.")
+    if doc.subtotal is not None and doc.total is not None and doc.subtotal + doc.tax_total != doc.total:
+        problems.append(
+            f"Subtotal {doc.subtotal:,.2f} plus tax {doc.tax_total:,.2f} is {doc.subtotal + doc.tax_total:,.2f}, "
+            f"but the total reads {doc.total:,.2f}."
+        )
+    if doc.date and doc.due_date and not (-10 <= (doc.due_date - doc.date).days <= 200):
+        problems.append(f"The due date ({doc.due_date}) is implausible for an invoice dated {doc.date}; one of them may be misread.")
+    return problems

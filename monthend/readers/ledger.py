@@ -1,4 +1,4 @@
-"""Reads a general ledger export (Excel) into a ``Ledger``.
+"""Reads a general ledger export (Excel or CSV) into a ``Ledger``.
 
 Nothing is assumed about where things sit in the file. The header row is found by its
 column names, columns are mapped by name, and the clinic, period and opening balances are
@@ -7,8 +7,11 @@ read from the lines above the header.
 
 from __future__ import annotations
 
+import csv
 import datetime as dt
+import io
 import re
+from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 
@@ -63,6 +66,13 @@ def read_ledger(path: Path, relative_name: str | None = None) -> Ledger:
         if date is None or not account:
             problems.append(f"Row {row_number}: could not read the date or account, so the row was skipped.")
             continue
+        try:
+            debit, credit = _amount(cell("debit")), _amount(cell("credit"))
+        except ValueError as error:
+            # Never read an amount we cannot understand as zero: say so, and the entry's
+            # balance check will point at it too.
+            problems.append(f"Row {row_number}: {error}, so the row was skipped.")
+            continue
         lines.append(
             LedgerLine(
                 row=row_number,
@@ -73,8 +83,8 @@ def read_ledger(path: Path, relative_name: str | None = None) -> Ledger:
                 account_name=str(cell("account_name") or "").strip(),
                 payee=str(cell("payee") or "").strip(),
                 memo=str(cell("memo") or "").strip(),
-                debit=_amount(cell("debit")),
-                credit=_amount(cell("credit")),
+                debit=debit,
+                credit=credit,
             )
         )
     if not lines:
@@ -83,12 +93,14 @@ def read_ledger(path: Path, relative_name: str | None = None) -> Ledger:
     info = _read_preamble(preamble)
     period = info.get("period")
     if period is None:
-        # No period sentence: take the calendar month most of the entries fall in.
-        first = min(line.date for line in lines)
-        month_start = first.replace(day=1)
+        # No period sentence: take the calendar month most of the entries fall in, so one
+        # entry back-dated into last month does not move the whole month.
+        counts = Counter((line.date.year, line.date.month) for line in lines)
+        year, month = max(counts, key=lambda year_month: (counts[year_month], year_month))
+        month_start = dt.date(year, month, 1)
         next_month = (month_start + dt.timedelta(days=32)).replace(day=1)
         period = (month_start, next_month - dt.timedelta(days=1))
-        problems.append("The export does not state its period, so I used the month of its entries.")
+        problems.append("The export does not state its period, so I used the month most of its entries fall in.")
 
     account_names = {line.account: line.account_name for line in lines if line.account_name}
     for account, name in info.get("opening_names", {}).items():
@@ -114,9 +126,47 @@ def read_ledger(path: Path, relative_name: str | None = None) -> Ledger:
 
 
 def _open(path: Path):
+    if path.suffix.lower() == ".csv":
+        return _CsvBook(_csv_rows(path))
     import openpyxl
 
     return openpyxl.load_workbook(str(path), data_only=True)
+
+
+class _CsvSheet:
+    """Just enough of an openpyxl worksheet for the reader: rows of values, numbered from 1."""
+
+    title = "CSV"
+
+    def __init__(self, rows: list[list]):
+        self.rows = rows
+
+    def iter_rows(self, min_row: int = 1, max_row: int | None = None, values_only: bool = True):
+        end = len(self.rows) if max_row is None else min(max_row, len(self.rows))
+        for row in self.rows[max(min_row, 1) - 1:end]:
+            yield tuple(row)
+
+
+class _CsvBook:
+    def __init__(self, rows: list[list]):
+        self.worksheets = [_CsvSheet(rows)]
+
+
+def _csv_rows(path: Path) -> list[list]:
+    """A CSV export as rows of text (blank cells as None). Handles Excel's UTF-8 and Windows encodings
+    and comma, semicolon or tab separators."""
+    raw = path.read_bytes()
+    for encoding in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            text = raw.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    try:
+        dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t")
+    except csv.Error:
+        dialect = csv.excel
+    return [[(cell.strip() or None) for cell in row] for row in csv.reader(io.StringIO(text), dialect)]
 
 
 def _norm(value) -> str:
@@ -207,12 +257,14 @@ def _account(value) -> str:
 
 
 def _amount(value) -> Decimal:
-    if value in (None, ""):
+    """A debit or credit cell as an amount. Blank (or a lone dash) is zero; anything else that is
+    not an amount raises ValueError, so it is reported rather than read as zero."""
+    if value in (None, "") or str(value).strip() in {"-", "–", "—"}:
         return ZERO
     try:
         return money(value)
     except (ValueError, TypeError):
-        return ZERO
+        raise ValueError(f"the amount '{value}' could not be read") from None
 
 
 def _self_checks(ledger: Ledger) -> list[str]:

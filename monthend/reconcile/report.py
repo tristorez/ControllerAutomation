@@ -1,0 +1,255 @@
+"""The vendor spend report: contract vendors against their contracts, everything else by category,
+and a bridge from the ledger's figures to the report's.
+
+The report is built from the invoices. The ledger is the cross-check, and the bridge shows
+every difference between the two on its own line, so a reader comparing the report with
+the ledger can see exactly why they differ.
+"""
+
+from __future__ import annotations
+
+import re
+from decimal import Decimal
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from ..models import Finding, Ledger
+from ..money import ZERO, fmt
+from ..profile import Profile
+from ..readers.workbook import Category, ReportLayout
+from .contracts import ContractRow
+from .payables import InvoiceRecord, Payables
+
+_MONTH_YEAR = re.compile(
+    r"(January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{4}", re.IGNORECASE
+)
+_EXPENSE_WORDS = re.compile(
+    r"fee|charge|expense|interest|wage|salar|payroll cost|supplies|rent|insurance|utilit|repair|marketing|software|lease|"
+    r"courier|linen|cleaning|waste|telephone|merchant|professional|travel|training|advertis|subscription",
+    re.IGNORECASE,
+)
+_NOT_EXPENSE = re.compile(r"payable|receivable|clearing|undeposited|bank account|due from|due to|recoverable|deductions", re.IGNORECASE)
+_FAMILY_ORDER = ["inputs", "bank", "contracts", "ledger", "invoices", "payments", "payroll", "review"]
+
+
+class CategoryRow(BaseModel):
+    code: str = ""
+    name: str = ""
+    invoiced: Decimal = ZERO                 # before recoverable tax
+    count: int = 0                           # invoices on file
+    without_document: int = 0                # ledger entries with no invoice on file
+    largest_vendor: str = ""
+    largest_amount: Decimal = ZERO
+    numbers: list[str] = Field(default_factory=list)
+    entries: list[str] = Field(default_factory=list)
+    standard: bool = True                    # one of the rows in Dana's layout
+    note: str = ""
+
+    @property
+    def label(self) -> str:
+        return f"{self.code} {self.name}".strip()
+
+    def source_text(self) -> str:
+        parts = []
+        if self.numbers:
+            shown = ", ".join(self.numbers[:4]) + (f" and {len(self.numbers) - 4} more" if len(self.numbers) > 4 else "")
+            parts.append(f"Invoices {shown} (Invoice log)")
+        if self.entries:
+            parts.append("Ledger " + ", ".join(self.entries))
+        return "; ".join(parts)
+
+
+class BridgeLine(BaseModel):
+    kind: Literal["start", "adjust", "end", "info"]
+    label: str
+    amount: Decimal
+    note: str = ""
+
+
+class ReportData(BaseModel):
+    title: str = ""
+    subtitle: str = ""
+    contract_rows: list[ContractRow] = Field(default_factory=list)
+    category_rows: list[CategoryRow] = Field(default_factory=list)
+    bridge: list[BridgeLine] = Field(default_factory=list)
+    ledger_spend: Decimal = ZERO
+    report_spend: Decimal = ZERO
+    exceptions: list[Finding] = Field(default_factory=list)     # for the controller, most important first
+    notes: list[Finding] = Field(default_factory=list)          # for information
+    findings: list[Finding] = Field(default_factory=list)       # raised while building the report
+
+
+def build_report(
+    entity: str,
+    clinic: str,
+    month_label: str,
+    layout: ReportLayout | None,
+    contract_rows: list[ContractRow],
+    payables: Payables,
+    ledger: Ledger,
+    profile: Profile,
+    all_findings: list[Finding],
+) -> ReportData:
+    report = ReportData(contract_rows=contract_rows)
+    template_title = layout.title if layout and layout.title else ""
+    if template_title and _MONTH_YEAR.search(template_title):
+        report.title = _MONTH_YEAR.sub(month_label, template_title)
+    else:
+        report.title = f"{entity}, {clinic}: vendor spend report, {month_label}".strip(", ")
+    report.subtitle = (layout.subtitle if layout and layout.subtitle else
+                       "All amounts before HST unless the column says otherwise. Every number needs a source.")
+
+    report.category_rows = _categories(layout.categories if layout else [], payables, all_findings)
+    report.report_spend = (sum((row.invoiced for row in report.category_rows), ZERO)
+                           + sum((r.spend or ZERO for r in payables.records if r.counts_this_month and r.is_contract), ZERO))
+    report.bridge, report.ledger_spend = _bridge(payables, ledger, profile, report.report_spend)
+
+    explained = sum((line.amount for line in report.bridge if line.kind in {"start", "adjust"}), ZERO)
+    if explained != report.report_spend:
+        report.findings.append(Finding(
+            rule="bridge_does_not_tie", family="ledger", scope="month",
+            identity=f"bridge_does_not_tie:{ledger.period_end}",
+            facts={"difference": str(explained - report.report_spend)}, amount=abs(explained - report.report_spend),
+            title=f"The ledger and the report differ by {fmt(abs(explained - report.report_spend))} that the bridge does not explain",
+            detail=f"Ledger vendor spend with the known differences comes to {fmt(explained)}; the report shows {fmt(report.report_spend)}.",
+            suggestion="Look for an entry through payables that is not a vendor invoice.",
+        ))
+
+    everything = all_findings + report.findings
+    report.exceptions = sorted(
+        (f for f in everything if f.severity == "action"),
+        key=lambda f: (not f.for_marcus, _FAMILY_ORDER.index(f.family) if f.family in _FAMILY_ORDER else 99, -(f.amount or ZERO)),
+    )
+    report.notes = [f for f in everything if f.severity == "info"]
+    return report
+
+
+# --------------------------------------------------------------------------- categories
+
+
+def _code_of(label: str) -> str:
+    m = re.match(r"^\s*(\d{3,6})\b", label or "")
+    return m.group(1) if m else ""
+
+
+def _categories(standard: list[Category], payables: Payables, findings: list[Finding]) -> list[CategoryRow]:
+    rows: dict[str, CategoryRow] = {}
+    order: list[str] = []
+    for category in standard:
+        key = category.code or category.name
+        rows[key] = CategoryRow(code=category.code, name=category.name, standard=True)
+        order.append(key)
+
+    members: dict[str, list[InvoiceRecord]] = {}
+    for record in payables.records:
+        if not record.counts_this_month or record.is_contract:
+            continue
+        label = record.gl_accounts[0] if record.gl_accounts else "Not yet categorised"
+        key = _code_of(label) or label
+        if key not in rows:
+            name = label[len(_code_of(label)):].strip() if _code_of(label) else label
+            rows[key] = CategoryRow(code=_code_of(label), name=name, standard=False, note="New category this month.")
+            order.append(key)
+        members.setdefault(key, []).append(record)
+
+    booked = {p.entry: p for p in payables.postings + payables.adjustments}
+    duplicates = [f for f in findings if f.rule == "likely_duplicate"]
+    for key, records in members.items():
+        row = rows[key]
+        by_vendor: dict[str, Decimal] = {}
+        notes: list[str] = []
+        for record in records:
+            row.invoiced += record.spend or ZERO
+            by_vendor[record.vendor] = by_vendor.get(record.vendor, ZERO) + (record.spend or ZERO)
+            if record.doc_file:
+                row.count += 1
+                if record.number:
+                    row.numbers.append(record.number)
+            else:
+                row.without_document += 1
+                row.entries.append(record.posting_entry or "")
+                notes.append(f"No invoice on file for {record.vendor}; amount from ledger entry {record.posting_entry}.")
+            if record.other_tax:
+                notes.append(f"Includes {fmt(record.other_tax)} of sales tax that is not recoverable.")
+            if len(record.gl_accounts) > 1:
+                notes.append(f"{record.number} is split across accounts in the ledger; shown here in full.")
+            posting = booked.get(record.posting_entry or "")
+            if posting is not None and record.amounts_from == "document" and posting.spend != (record.spend or ZERO):
+                over = posting.spend - (record.spend or ZERO)
+                notes.append(f"{record.number} is entered {fmt(abs(over))} {'too high' if over > 0 else 'too low'} in the "
+                             f"ledger ({posting.entry}); this figure is from the invoice.")
+            if record.service_month and record.date and (record.service_month.year, record.service_month.month) != (
+                    record.date.year, record.date.month):
+                notes.append(f"{record.vendor}'s bill covers {record.service_month:%B} usage.")
+            if record.amounts_from == "ledger" and record.doc_file:
+                notes.append(f"{record.number or record.doc_file} could not be read reliably; amount from the ledger.")
+        for finding in duplicates:
+            both = [record.number for record in records if record.key in finding.identity]
+            if len(both) >= 2:
+                notes.append(f"{both[0]} and {both[1]} look like the same invoice billed twice.")
+        if by_vendor:
+            row.largest_vendor = max(by_vendor, key=by_vendor.get)
+            row.largest_amount = by_vendor[row.largest_vendor]
+        row.note = " ".join(dict.fromkeys([row.note] + notes)).strip()
+
+    # Dana's standard rows first, in her order; anything new below them.
+    ordered = [rows[key] for key in order if rows[key].standard]
+    ordered += sorted((rows[key] for key in order if not rows[key].standard), key=lambda r: (r.code or "zzzz", r.name))
+    return ordered
+
+
+# --------------------------------------------------------------------------- bridge
+
+
+def _bridge(payables: Payables, ledger: Ledger, profile: Profile, report_spend: Decimal) -> tuple[list[BridgeLine], Decimal]:
+    lines: list[BridgeLine] = []
+    ledger_spend = sum((p.spend for p in payables.postings), ZERO) + sum((a.spend for a in payables.adjustments), ZERO)
+    lines.append(BridgeLine(kind="start", label="Vendor spend booked in the ledger through accounts payable", amount=ledger_spend))
+
+    postings = {p.entry: p for p in payables.postings + payables.adjustments}
+    for record in payables.records:
+        posting = postings.get(record.posting_entry or "")
+        if posting is None:
+            if record.counts_this_month and record.doc_file:
+                lines.append(BridgeLine(kind="adjust", amount=record.spend or ZERO,
+                                        label=f"{record.vendor} {record.number}: invoice on file, not yet in the ledger"))
+            continue
+        difference = (record.spend or ZERO) - posting.spend
+        if difference != ZERO:
+            lines.append(BridgeLine(
+                kind="adjust", amount=difference,
+                label=(f"{record.vendor} {record.number}: entered {fmt(abs(difference))} "
+                       f"{'too high' if difference < 0 else 'too low'} in the ledger ({posting.entry})"),
+            ))
+    counted = {record.posting_entry for record in payables.records}
+    for adjustment in payables.adjustments:
+        if adjustment.entry in counted:
+            continue
+        lines.append(BridgeLine(
+            kind="adjust", amount=-adjustment.spend,
+            label=f"{adjustment.payee}: {adjustment.entry} corrects or credits an earlier entry, so it is not this month's spend",
+            note=adjustment.memo,
+        ))
+    lines.append(BridgeLine(kind="end", label="Vendor spend on this report (from the invoices)", amount=report_spend))
+
+    # For information: expense booked by journal, never through a vendor invoice.
+    payables_entries = {p.entry for p in payables.postings + payables.adjustments + payables.payments}
+    known_expense = {leg.account for p in payables.postings for leg in p.expense}
+    special = set(profile.bank_accounts) | set(profile.tax_accounts) | {profile.payables_account}
+    outside: dict[str, Decimal] = {}
+    for line in ledger.lines:
+        if line.entry in payables_entries or line.account in special:
+            continue
+        name = ledger.account_names.get(line.account, "")
+        if _NOT_EXPENSE.search(name):
+            continue
+        if line.account in known_expense or _EXPENSE_WORDS.search(name):
+            outside[line.account] = outside.get(line.account, ZERO) + line.amount
+    for account, amount in sorted(outside.items()):
+        if amount != ZERO:
+            lines.append(BridgeLine(
+                kind="info", amount=amount,
+                label=f"{account} {ledger.account_names.get(account, '')}: booked by journal, not a vendor invoice".strip(),
+            ))
+    return lines, ledger_spend

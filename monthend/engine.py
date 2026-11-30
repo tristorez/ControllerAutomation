@@ -18,10 +18,18 @@ from .cache import ReadingCache
 from .dates import month_key, month_label
 from .intake import Inventory, Item, take_inventory
 from .models import BankStatement, Finding, Ledger, SourceRef
+from .names import vendor_key
+from .profile import Profile, VendorInfo, build_profile
+from .readers.ladder import read_documents
 from .readers.ledger import read_ledger
 from .readers.statement import read_statement
+from .readers.workbook import TrackingWorkbook, read_workbook
 from .reconcile.bank import AccountRec, pair_accounts, reconcile_account
+from .reconcile.contracts import check_contracts, key_date_findings
+from .reconcile.payables import OpenItem, build_payables
+from .reconcile.report import build_report
 from .results import InventoryRow, MonthResult
+from .rules.invoices import invoice_findings, split_duplicates
 from .settings import Settings
 
 Progress = Callable[[str, int, int, str], None]
@@ -52,11 +60,53 @@ def run_month(source: Path | str, settings: Settings, progress: Progress | None 
     result.month, result.month_label = month_key(ledger.period_end), month_label(ledger.period_end)
     result.ledger_file = ledger.file
 
+    profile = build_profile(ledger)
+    result.profile = profile
+    for problem in profile.problems:
+        result.findings.append(Finding(
+            rule="ledger_accounts", family="inputs", scope="month", identity=f"ledger_accounts:{problem[:60]}",
+            title=problem, sources=[SourceRef(kind="file", file=ledger.file)],
+        ))
+
     progress("Reconciling the bank accounts", 0, 1, "")
     statements = _read_statements(inventory, ledger, result)
-    result.accounts = _reconcile(statements, ledger, result)
+    result.accounts = _reconcile(statements, ledger, profile, result)
     for account in result.accounts:
         result.findings.extend(account.findings)
+
+    progress("Reading invoices and contracts", 0, 1, "")
+    workbook = _read_workbook(inventory, ledger, result)
+    readings = read_documents(inventory, settings, cache, customer=ledger.entity, progress=progress)
+    result.findings.extend(readings.findings)
+    result.ai_calls, result.ai_from_saved, result.ai_cost = readings.ai_calls, readings.ai_from_cache, readings.ai_cost
+    result.ai_notes = readings.ai_failures
+    result.documents, duplicate_findings = split_duplicates(readings.documents)
+    result.findings.extend(duplicate_findings)
+    result.contracts = readings.contracts
+    # Cover emails are shown beside the results for reference. Nothing in them changes a figure.
+    result.cover_notes = [(item.name, item.text) for item in inventory.of("cover_note")]
+
+    progress("Tying invoices to the ledger and to payments", 0, 1, "")
+    opening = [
+        OpenItem(vendor=p.vendor, number=p.number, invoice_date=p.invoice_date, total=p.total, due=p.due,
+                 origin="workbook", notes=p.notes)
+        for p in (workbook.open_payables if workbook else [])
+    ]
+    result.payables = build_payables(ledger, profile, result.documents, result.accounts, opening)
+    result.findings.extend(result.payables.findings)
+
+    progress("Checking contracts and building the report", 0, 1, "")
+    contract_rows, contract_findings, result.contract_history = check_contracts(
+        result.contracts, result.payables.records, workbook, ledger.period_start, ledger.period_end)
+    result.findings.extend(contract_findings)
+    result.findings.extend(key_date_findings(result.contracts, ledger.period_end))
+    texts = {item.name: item.text for item in inventory.of("invoice")}
+    result.findings.extend(invoice_findings(result.documents, result.payables, profile, ledger, texts,
+                                            readings.single_readings, workbook))
+    _learn_vendors(profile, result)
+    result.report = build_report(ledger.entity, ledger.clinic, result.month_label, workbook.layout if workbook else None,
+                                 contract_rows, result.payables, ledger, profile, result.findings)
+    result.findings.extend(result.report.findings)
 
     result.seconds = round(time.time() - started, 1)
     progress("Done", 1, 1, "")
@@ -129,10 +179,11 @@ def _read_statements(inventory: Inventory, ledger: Ledger, result: MonthResult) 
     return statements
 
 
-def _reconcile(statements: list[BankStatement], ledger: Ledger, result: MonthResult) -> list[AccountRec]:
+def _reconcile(statements: list[BankStatement], ledger: Ledger, profile: Profile, result: MonthResult) -> list[AccountRec]:
     accounts: list[AccountRec] = []
     paired_ledger_accounts: set[str] = set()
-    for statement, ledger_account in pair_accounts(statements, ledger):
+    pairs = pair_accounts(statements, ledger, known=profile.statement_accounts, bank_accounts=list(profile.bank_accounts))
+    for statement, ledger_account in pairs:
         if ledger_account is None:
             result.findings.append(Finding(
                 rule="statement_without_ledger_account", family="inputs", scope="month",
@@ -143,11 +194,26 @@ def _reconcile(statements: list[BankStatement], ledger: Ledger, result: MonthRes
             ))
             continue
         paired_ledger_accounts.add(ledger_account)
-        accounts.append(reconcile_account(statement, ledger, ledger_account))
+        if statement.account:
+            profile.statement_accounts[statement.account] = ledger_account
+        try:
+            rec = reconcile_account(statement, ledger, ledger_account, aliases=profile.aliases)
+        except Exception as error:   # one account failing must not stop the month
+            result.findings.append(Finding(
+                rule="account_not_reconciled", family="bank", scope="month",
+                identity=f"account_not_reconciled:{statement.account}:{result.month}",
+                title=f"{statement.label} {statement.account}: the reconciliation stopped with an error, "
+                      "so this account was not reconciled",
+                detail=f"{type(error).__name__}: {error}",
+                suggestion="Everything else in the month ran. Reconcile this account by hand and report the error.",
+                sources=[SourceRef(kind="file", file=statement.file)],
+            ))
+            continue
+        profile.aliases.update(rec.aliases)
+        accounts.append(rec)
 
-    for account in ledger.opening_balances:
-        if account not in paired_ledger_accounts:
-            name = ledger.account_names.get(account, "")
+    for account, name in profile.bank_accounts.items():
+        if account not in paired_ledger_accounts and ledger.on_account(account):
             result.findings.append(Finding(
                 rule="ledger_account_without_statement", family="inputs", scope="month",
                 identity=f"ledger_account_without_statement:{account}:{result.month}",
@@ -157,3 +223,40 @@ def _reconcile(statements: list[BankStatement], ledger: Ledger, result: MonthRes
                 sources=[SourceRef(kind="ledger", locator=f"account {account}")],
             ))
     return accounts
+
+
+def _read_workbook(inventory: Inventory, ledger: Ledger, result: MonthResult) -> TrackingWorkbook | None:
+    for item in inventory.of("workbook"):
+        try:
+            workbook = read_workbook(item.path, item.name, month_start=ledger.period_start)
+        except Exception as error:
+            result.findings.append(Finding(
+                rule="workbook_unreadable", family="inputs", scope="month", identity=f"workbook_unreadable:{item.name}",
+                title=f"The tracking workbook could not be read: {item.name}", detail=str(error),
+                sources=[SourceRef(kind="file", file=item.name)],
+            ))
+            continue
+        for problem in workbook.problems:
+            result.findings.append(Finding(
+                rule="workbook_reading", family="inputs", scope="month", severity="info",
+                identity=f"workbook_reading:{problem[:60]}", title=f"Tracking workbook: {problem}",
+                sources=[SourceRef(kind="file", file=item.name)],
+            ))
+        result.template_path = str(item.path)
+        return workbook
+    return None
+
+
+def _learn_vendors(profile: Profile, result: MonthResult) -> None:
+    """Remember each vendor's usual ledger account and tax number, for next month's checks and suggestions."""
+    by_file = {doc.file: doc for doc in result.documents}
+    for record in result.payables.records:
+        if not record.vendor:
+            continue
+        info = profile.vendors.setdefault(vendor_key(record.vendor), VendorInfo(name=record.vendor, first_seen=result.month))
+        if record.posting_entry:
+            for label in record.gl_accounts:
+                info.accounts[label] = info.accounts.get(label, 0) + 1
+        doc = by_file.get(record.doc_file or "")
+        if doc and doc.vendor_tax_number and not info.tax_number:
+            info.tax_number = doc.vendor_tax_number

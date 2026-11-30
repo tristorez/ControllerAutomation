@@ -53,6 +53,20 @@ class RecRow(BaseModel):
     carried_from: str | None = None
 
 
+class Cleared(BaseModel):
+    """How a ledger entry on a bank account was confirmed against the statement."""
+
+    how: Literal["bank", "total_only"]       # ticked to a bank line, or proven only in total (missing page)
+    date: dt.date | None = None              # the bank's date
+    page: int | None = None
+    description: str = ""
+    file: str = ""
+
+    def ref(self) -> SourceRef:
+        return SourceRef(kind="bank", file=self.file, page=self.page,
+                         locator=f"{self.date:%b %d} {self.description}" if self.date else self.description)
+
+
 class AccountRec(BaseModel):
     statement_file: str
     reader: str
@@ -72,6 +86,7 @@ class AccountRec(BaseModel):
     open_ledger_from: dict[str, str] = Field(default_factory=dict)  # ledger line id -> month it was first open
     gap_confirmed: list[str] = Field(default_factory=list)        # ledger line ids proven in total only
     aliases: dict[str, str] = Field(default_factory=dict)         # bank wordings learned to mean a ledger payee
+    cleared: dict[str, Cleared] = Field(default_factory=dict)     # ledger line id -> how it cleared the bank
     adjusted_ledger: Decimal | None = None
     adjusted_bank: Decimal | None = None
     difference: Decimal | None = None
@@ -184,6 +199,16 @@ def reconcile_account(
 
     rec.matches = state.matches
     rec.aliases = state.aliases
+    for match in state.matches:
+        bank_lines = [state.bank[i] for i in match.bank_ids]
+        for ledger_id in match.ledger_ids:
+            if match.kind == "gap_total":
+                rec.cleared[ledger_id] = Cleared(how="total_only", file=statement.file,
+                                                 description="statement page missing; confirmed in total")
+            elif bank_lines:
+                last = max(bank_lines, key=lambda line: line.date)
+                rec.cleared[ledger_id] = Cleared(how="bank", date=last.date, page=last.page,
+                                                 description=last.description, file=statement.file)
     _leftovers(state, statement, ledger, rec, near_misses)
     _statement_findings(statement, rec, state)
     _proof(rec)
@@ -367,8 +392,9 @@ def _learn_aliases(state: _State) -> None:
     """A bank wording that matched the same ledger payee on amount and date twice or more is that payee.
 
     'BRANCH DEPOSIT' never names 'Counter deposit', but five exact amount-and-date matches in
-    a month settle what it means. Those matches lose their caution note, and the wording is
-    remembered for later months.
+    a month settle what it means. The wording is remembered for later months, where it counts
+    as the payee's name. This month's matches stay recorded as amount-and-date matches, with a
+    short note, because that is the evidence they rest on.
     """
     seen: dict[tuple[str, str], list[Match]] = {}
     for match in state.matches:
@@ -380,8 +406,8 @@ def _learn_aliases(state: _State) -> None:
         if wording and payee and len(matches) >= 2:
             state.aliases[wording] = payee
             for match in matches:
-                match.kind = "exact"
-                match.note = ""
+                match.note = (f"Matched on amount and date. '{wording}' matched {payee} {len(matches)} times "
+                              f"this month, so it is remembered as {payee}.")
 
 
 def _pass_wide_window(state: _State) -> None:
@@ -407,10 +433,15 @@ def _pass_wide_window(state: _State) -> None:
                                note=f"Same amount and payee, {abs(days)} days apart."))
 
 
-def _subsets_summing_to(target: Decimal, pool: list[tuple[str, Decimal]], limit: int = 2) -> list[list[str]]:
-    """Every combination of 2 to MAX_GROUP pool items that adds up to target (stops after ``limit``)."""
+def _subsets_summing_to(target: Decimal, pool: list[tuple[str, Decimal]], limit: int = 2) -> list[list[str]] | None:
+    """Every combination of 2 to MAX_GROUP pool items that adds up to target (stops after ``limit``).
+
+    Returns None for a pool larger than MAX_POOL: searching only part of it could find one
+    combination without proving it is the only one, so nothing is matched from that pool.
+    """
+    if len(pool) > MAX_POOL:
+        return None
     found: list[list[str]] = []
-    pool = pool[:MAX_POOL]
     for size in range(2, min(MAX_GROUP, len(pool)) + 1):
         for combo in combinations(pool, size):
             if sum((amount for _, amount in combo), ZERO) == target:
@@ -435,6 +466,8 @@ def _pass_groups(state: _State, rec: AccountRec) -> None:
                     if state.books[i].date == line.date and same_sign(state.books[i].amount, line.amount)]
         for pool, note in ((named, ""), (same_day, "Matched on amounts and date; the names did not confirm it.")):
             solutions = _subsets_summing_to(line.amount, pool)
+            if solutions is None:
+                continue
             if len(solutions) == 1:
                 ids = solutions[0]
                 parts = " + ".join(f"{state.books[i].entry} {fmt(abs(state.books[i].amount))}" for i in ids)
@@ -465,6 +498,8 @@ def _pass_groups(state: _State, rec: AccountRec) -> None:
             (same_day, "Matched on amounts and date; the names did not confirm it."),
         ):
             solutions = _subsets_summing_to(entry.amount, pool)
+            if solutions is None:
+                continue
             if len(solutions) == 1:
                 ids = solutions[0]
                 parts = " + ".join(f"{state.bank[i].description} {fmt(state.bank[i].amount)}" for i in ids)
@@ -515,7 +550,14 @@ def _pass_near_misses(state: _State) -> list[tuple[str, str]]:
 
 
 def _confirm_gaps(state: _State, statement: BankStatement, rec: AccountRec) -> None:
-    """Ledger entries that fall where statement lines are missing: confirm them in total if the sums agree."""
+    """Ledger entries that fall where statement lines are missing: confirm them in total if the sums agree.
+
+    Each gap's entries must add up to the jump in the running balance. When the statement
+    prints its own total withdrawals and deposits, those must be met as well, each on its own:
+    a net figure alone could hide a missing deposit and a missing payment of the same size.
+    If they are not met, nothing is confirmed and the entries stay open as exceptions.
+    """
+    candidates: list[list[str]] = []
     for gap in statement.gaps:
         if gap.from_date is None or gap.to_date is None:
             continue
@@ -525,9 +567,20 @@ def _confirm_gaps(state: _State, statement: BankStatement, rec: AccountRec) -> N
         ]
         total_inside = sum((state.books[i].amount for i in inside), ZERO)
         if inside and total_inside == gap.net:
-            state.record(Match(kind="gap_total", ledger_ids=inside,
-                               note="Falls in the missing part of the statement; confirmed in total only."))
-            rec.gap_confirmed.extend(inside)
+            candidates.append(inside)
+    if not candidates:
+        return
+    if statement.stated_withdrawals is not None and statement.stated_deposits is not None:
+        chosen = [i for inside in candidates for i in inside]
+        deposits = sum((state.books[i].amount for i in chosen if state.books[i].amount > 0), ZERO)
+        withdrawals = -sum((state.books[i].amount for i in chosen if state.books[i].amount < 0), ZERO)
+        if (statement.deposits + deposits != statement.stated_deposits
+                or statement.withdrawals + withdrawals != statement.stated_withdrawals):
+            return
+    for inside in candidates:
+        state.record(Match(kind="gap_total", ledger_ids=inside,
+                           note="Falls in the missing part of the statement; confirmed in total only."))
+        rec.gap_confirmed.extend(inside)
 
 
 # --------------------------------------------------------------------------- results
@@ -704,7 +757,8 @@ def _statement_findings(statement: BankStatement, rec: AccountRec, state: _State
                     detail.append("The statement's own totals are not fully met, so something else may also be missing.")
             detail.append("These entries are confirmed in total but cannot be ticked line by line.")
         else:
-            detail.append("No set of ledger entries explains the missing amount.")
+            detail.append("The ledger entries in that period do not account for the missing lines (their total, or the "
+                          "statement's own withdrawal and deposit totals, do not agree), so none of them is confirmed.")
         rec.findings.append(Finding(
             rule="statement_incomplete", family="inputs", scope="month",
             identity=f"statement_incomplete:{rec.bank_account}:{month_key(rec.period_end) if rec.period_end else ''}",

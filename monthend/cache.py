@@ -54,7 +54,7 @@ def pages_to_json(pages: list[Page]) -> list[dict]:
     return [
         {
             "number": page.number, "width": page.width, "height": page.height,
-            "words": [[w.text, round(w.x0, 1), round(w.x1, 1), round(w.top, 1), round(w.bottom, 1), round(w.conf, 1)]
+            "words": [[w.text, round(w.x0, 1), round(w.x1, 1), round(w.top, 1), round(w.bottom, 1), round(w.conf, 1), w.line]
                       for w in page.words],
         }
         for page in pages
@@ -65,7 +65,8 @@ def pages_from_json(payload: list[dict]) -> list[Page]:
     return [
         Page(
             number=item["number"], width=item["width"], height=item["height"],
-            words=[Word(text=w[0], x0=w[1], x1=w[2], top=w[3], bottom=w[4], conf=w[5]) for w in item["words"]],
+            words=[Word(text=w[0], x0=w[1], x1=w[2], top=w[3], bottom=w[4], conf=w[5], line=w[6] if len(w) > 6 else -1)
+                   for w in item["words"]],
         )
         for item in payload
     ]

@@ -119,3 +119,12 @@ def in_month_of(text: str) -> dt.date | None:
     if not m:
         return None
     return _safe(int(m.group(2)), _MONTHS[m.group(1).lower().rstrip(".")], 1)
+
+
+_PADDED_DAY = re.compile(r"\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)([a-z]*) 0(\d)\b")
+
+
+def tidy(text: str) -> str:
+    """'Sep 01, 2026' -> 'Sep 1, 2026'. Dates are formatted with a padded day everywhere (the only
+    form that works the same on Windows and macOS) and tidied here before a person reads them."""
+    return _PADDED_DAY.sub(r"\1\2 \3", text) if text else text

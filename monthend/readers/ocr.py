@@ -63,16 +63,22 @@ def rapidocr_available() -> bool:
 
 
 def available_engines() -> list[str]:
+    """Engines installed here, best first.
+
+    RapidOCR leads: on September's tilted phone photos it read vendor names, quantities and
+    dates that Tesseract got wrong, and it is the same engine on every computer because it
+    installs with the tool. Tesseract is the stand-in when RapidOCR cannot load.
+    """
     engines = []
-    if tesseract_path():
-        engines.append("tesseract")
     if rapidocr_available():
         engines.append("rapidocr")
+    if tesseract_path():
+        engines.append("tesseract")
     return engines
 
 
 def default_engine() -> str | None:
-    """The engine to use: MONTHEND_OCR if set, otherwise Tesseract, otherwise RapidOCR."""
+    """The engine to use: MONTHEND_OCR if set and installed, otherwise the best one installed."""
     wanted = os.environ.get("MONTHEND_OCR", "").strip().lower()
     engines = available_engines()
     if wanted in engines:
@@ -148,6 +154,7 @@ def _tesseract_words(image) -> list[Word]:
     if done.returncode != 0:
         raise RuntimeError(f"Tesseract failed: {done.stderr.strip()[:200]}")
     words: list[Word] = []
+    line_numbers: dict[tuple, int] = {}
     reader = csv.DictReader(io.StringIO(done.stdout), delimiter="\t", quoting=csv.QUOTE_NONE)
     for row in reader:
         text = (row.get("text") or "").strip()
@@ -159,7 +166,10 @@ def _tesseract_words(image) -> list[Word]:
             conf = float(row.get("conf") or 0)
         except (TypeError, ValueError):
             continue
-        words.append(Word(text=text, x0=left, x1=left + width, top=top, bottom=top + height, conf=conf))
+        # Tesseract follows each text line along its slope; keep its line number so rows survive a tilted photo.
+        key = (row.get("block_num"), row.get("par_num"), row.get("line_num"))
+        line = line_numbers.setdefault(key, len(line_numbers))
+        words.append(Word(text=text, x0=left, x1=left + width, top=top, bottom=top + height, conf=conf, line=line))
     return words
 
 
@@ -187,14 +197,14 @@ def _rapidocr_words(image) -> list[Word]:
     # Preferred: word-level boxes.
     word_results = getattr(result, "word_results", None)
     if word_results:
-        for line in word_results:
+        for line_number, line in enumerate(word_results):
             for item in line:
                 text, score, box = item[0], item[1], item[2]
                 xs = [float(p[0]) for p in box]
                 ys = [float(p[1]) for p in box]
                 if str(text).strip():
                     words.append(Word(text=str(text).strip(), x0=min(xs), x1=max(xs), top=min(ys), bottom=max(ys),
-                                      conf=float(score) * 100))
+                                      conf=float(score) * 100, line=line_number))
         if words:
             return words
 
@@ -204,7 +214,7 @@ def _rapidocr_words(image) -> list[Word]:
     scores = getattr(result, "scores", None) or ()
     if boxes is None:
         return words
-    for box, text, score in zip(boxes, texts, scores):
+    for line_number, (box, text, score) in enumerate(zip(boxes, texts, scores)):
         xs = [float(p[0]) for p in box]
         ys = [float(p[1]) for p in box]
         x0, x1, top, bottom = min(xs), max(xs), min(ys), max(ys)
@@ -215,6 +225,7 @@ def _rapidocr_words(image) -> list[Word]:
         cursor = x0
         for piece in pieces:
             width = per_char * len(piece)
-            words.append(Word(text=piece, x0=cursor, x1=cursor + width, top=top, bottom=bottom, conf=float(score) * 100))
+            words.append(Word(text=piece, x0=cursor, x1=cursor + width, top=top, bottom=bottom,
+                              conf=float(score) * 100, line=line_number))
             cursor += width + per_char
     return words
