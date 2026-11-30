@@ -1,0 +1,25 @@
+# macOS
+.DS_Store
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# Secrets / local config
+.env
+.env.*
+.claude/settings.local.json
+
+# Office lock/temp files
+~$*
+*.tmp
+
+# Scratch
+scratch/
+
+# Hiring brief (not part of the client handover)
+READ_FIRST_Case_Study_Brief.pdf
