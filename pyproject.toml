@@ -3,7 +3,9 @@ name = "monthend"
 version = "0.1.0"
 description = "Month-end close for a clinic: bank reconciliation, invoice log and contract checks, vendor spend report"
 readme = "README.md"
-requires-python = ">=3.11"
+# One Python for everyone: uv installs 3.13 itself (see .python-version), and every
+# dependency has a ready-built package for it on Windows and macOS.
+requires-python = ">=3.11,<3.14"
 dependencies = [
     "pydantic>=2.9,<3",
     "openpyxl>=3.1,<4",

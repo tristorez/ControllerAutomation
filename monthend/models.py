@@ -175,6 +175,124 @@ class BankStatement(BaseModel):
         return [p for p in range(1, self.pages_expected + 1) if p not in self.pages_seen]
 
 
+# --------------------------------------------------------------------------- invoices
+
+
+class InvoiceLine(BaseModel):
+    description: str = ""
+    quantity: Decimal | None = None
+    unit_price: Decimal | None = None
+    amount: Decimal | None = None
+
+
+class TaxLine(BaseModel):
+    label: str = ""                      # as printed: "HST 13%", "Ontario RST 8%"
+    kind: Literal["HST", "GST", "PST", "RST", "QST", "other"] = "other"
+    rate: Decimal | None = None          # percent
+    amount: Decimal | None = None
+
+    @property
+    def recoverable(self) -> bool:
+        """HST and GST come back as input tax credits. Retail sales tax (as on insurance) is a cost."""
+        return self.kind in {"HST", "GST"}
+
+
+DocKind = Literal["invoice", "credit_note", "statement_of_account", "reminder", "quote", "receipt", "other"]
+
+
+class InvoiceDoc(BaseModel):
+    """A vendor document as read. Amounts are signed: a credit note is negative throughout."""
+
+    file: str
+    sha: str = ""
+    reader: str = ""                     # "text", "ocr:tesseract", "ai", "ocr:tesseract+ai", ...
+    kind: DocKind = "invoice"
+    vendor: str = ""
+    vendor_tax_number: str = ""
+    number: str = ""
+    date: dt.date | None = None
+    due_date: dt.date | None = None
+    bill_to: str = ""                    # the bill-to block as printed
+    currency: str = "CAD"
+    lines: list[InvoiceLine] = Field(default_factory=list)
+    subtotal: Decimal | None = None
+    taxes: list[TaxLine] = Field(default_factory=list)
+    total: Decimal | None = None
+    previous_balance: Decimal | None = None
+    service_month: dt.date | None = None      # first day of the month the lines say they cover
+    annotations: list[str] = Field(default_factory=list)   # handwriting, stamps, sticky notes
+    computed: list[str] = Field(default_factory=list)      # fields worked out, not read
+    problems: list[str] = Field(default_factory=list)      # failed self-checks, in plain words
+    pages: int = 1
+
+    @property
+    def lines_total(self) -> Decimal | None:
+        amounts = [line.amount for line in self.lines if line.amount is not None]
+        return sum(amounts, ZERO) if amounts and len(amounts) == len(self.lines) else None
+
+    @property
+    def tax_total(self) -> Decimal:
+        return sum((tax.amount for tax in self.taxes if tax.amount is not None), ZERO)
+
+    @property
+    def recoverable_tax(self) -> Decimal:
+        return sum((tax.amount for tax in self.taxes if tax.amount is not None and tax.recoverable), ZERO)
+
+    @property
+    def other_tax(self) -> Decimal:
+        return self.tax_total - self.recoverable_tax
+
+    @property
+    def spend(self) -> Decimal | None:
+        """What the invoice costs the clinic: the total less tax that comes back. Ties to the ledger's expense posting."""
+        if self.total is None:
+            return None
+        return self.total - self.recoverable_tax
+
+    def ref(self, locator: str | None = None) -> SourceRef:
+        return SourceRef(kind="file", file=self.file, page=1, locator=locator or self.number or None)
+
+
+# --------------------------------------------------------------------------- contracts
+
+
+class ContractTerm(BaseModel):
+    """A price in force from a date: the original agreement or a signed amendment to it."""
+
+    amount: Decimal                      # per month, before tax
+    effective: dt.date
+    label: str = "Original agreement"    # or "Amendment No. 1"
+    signed_on: dt.date | None = None
+    page: int | None = None
+
+
+class Contract(BaseModel):
+    file: str
+    sha: str = ""
+    reader: str = ""
+    vendor: str = ""
+    customer: str = ""
+    covers: str = ""                     # what the contract is for, in a line
+    terms: list[ContractTerm] = Field(default_factory=list)
+    change_rule: str = ""                # how the price may change, as the contract puts it
+    needs_written_amendment: bool = False
+    included_items: list[str] = Field(default_factory=list)   # things included at no extra charge
+    invoice_timing: str = ""
+    initial_term_months: int | None = None
+    renewal_months: int | None = None
+    notice_days: int | None = None
+    problems: list[str] = Field(default_factory=list)
+
+    def rate_for(self, when: dt.date) -> ContractTerm | None:
+        """The term in force on a date: the latest one effective on or before it."""
+        in_force = [term for term in self.terms if term.effective <= when]
+        return max(in_force, key=lambda term: term.effective) if in_force else None
+
+    def ref(self, term: ContractTerm | None = None) -> SourceRef:
+        return SourceRef(kind="file", file=self.file, page=term.page if term else 1,
+                         locator=term.label if term else None)
+
+
 # --------------------------------------------------------------------------- matching
 
 
