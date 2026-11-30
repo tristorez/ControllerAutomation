@@ -1,0 +1,315 @@
+"""Reads a bank statement from words with positions (a text PDF or an OCR'd scan).
+
+Two independent signals give the direction of each line:
+
+* which column the amount sits under (found from the page's own header row), and
+* whether the running balance went up or down.
+
+When the balance does not follow from the previous line at all, lines are missing in
+between. That is recorded as a gap rather than guessed at.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+from decimal import Decimal
+
+from ..dates import parse_date, parse_period
+from ..models import BalanceGap, BankLine, BankStatement
+from ..money import ZERO, is_printed_amount, parse_money
+from .words import Page, Word
+
+_WITHDRAWAL_LABELS = {"withdrawals", "withdrawal", "debits", "debit", "payments", "paid"}
+_DEPOSIT_LABELS = {"deposits", "deposit", "credits", "credit", "received"}
+_BALANCE_LABELS = {"balance"}
+
+_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
+_LINE_DATE = re.compile(
+    rf"^(?:(?P<mon>{_MONTH})\s+(?P<day>\d{{1,2}})|(?P<day2>\d{{1,2}})\s+(?P<mon2>{_MONTH})|(?P<iso>\d{{4}}-\d{{2}}-\d{{2}})|(?P<slash>\d{{1,2}}/\d{{1,2}}(?:/\d{{2,4}})?))\b",
+    re.IGNORECASE,
+)
+
+_ACCOUNT = re.compile(r"\b([A-Z][A-Za-z ]{2,30}?)\s+account\s+(?:no\.?|number|#)?\s*:?\s*(\d[\d-]{5,})", re.IGNORECASE)
+_ACCOUNT_BARE = re.compile(r"\baccount\s+(?:no\.?|number|#)?\s*:?\s*(\d[\d-]{5,})", re.IGNORECASE)
+_AMOUNT = r"\$?\s*([\d,]+\.\d{2})"
+
+
+def looks_like_statement(text: str) -> bool:
+    lowered = text.lower()
+    signals = sum(
+        phrase in lowered
+        for phrase in ("statement period", "opening balance", "closing balance", "account statement", "total withdrawals")
+    )
+    return signals >= 2
+
+
+def read_statement(pages: list[Page], file: str, reader: str, default_year: int | None = None) -> BankStatement:
+    statement = BankStatement(file=file, reader=reader)
+    all_text = "\n".join(page.text() for page in pages)
+    _read_header(statement, pages, all_text)
+
+    year_hint = statement.period_end.year if statement.period_end else default_year
+    columns: dict[str, float] | None = None
+    previous_balance = statement.opening
+    previous_line: BankLine | None = None
+    seq = 0
+
+    for page in pages:
+        printed_page = _printed_page_number(page) or page.number
+        if printed_page not in statement.pages_seen:
+            statement.pages_seen.append(printed_page)
+        rows = page.rows()
+        page_columns = _find_columns(rows)
+        if page_columns:
+            columns = page_columns
+
+        for row in rows:
+            parsed = _transaction(row)
+            if parsed is None:
+                continue
+            date_text, description, amount_word, balance_word = parsed
+            date = _line_date(date_text, statement, year_hint)
+            amount = parse_money(amount_word.text)
+            balance = parse_money(balance_word.text) if balance_word else None
+            if date is None or amount is None:
+                statement.problems.append(f"Page {printed_page}: could not read the line '{' '.join(w.text for w in row)}'.")
+                continue
+
+            by_column = _direction_by_column(amount_word, columns)
+            by_balance = _direction_by_balance(previous_balance, amount, balance)
+            direction = by_balance or by_column or _direction_by_words(description)
+            if by_balance and by_column and by_balance != by_column:
+                statement.problems.append(
+                    f"Page {printed_page}, {date:%b %d} {description}: the amount sits in the {by_column} column "
+                    f"but the balance moved as a {by_balance}. I followed the balance."
+                )
+            if direction is None:
+                direction = "withdrawal"
+                statement.problems.append(
+                    f"Page {printed_page}, {date:%b %d} {description}: could not tell withdrawal from deposit; "
+                    "treated as a withdrawal."
+                )
+
+            seq += 1
+            line = BankLine(
+                account=statement.account, seq=seq, date=date, description=description,
+                withdrawal=amount if direction == "withdrawal" else ZERO,
+                deposit=amount if direction == "deposit" else ZERO,
+                balance=balance, page=printed_page,
+            )
+
+            # The balance did not follow from the line before: something is missing in between.
+            if by_balance is None and previous_balance is not None and balance is not None:
+                expected = previous_balance + line.amount
+                if expected != balance:
+                    between = [
+                        p for p in range((previous_line.page or printed_page) + 1, printed_page)
+                    ] if previous_line else []
+                    statement.gaps.append(BalanceGap(
+                        before_seq=previous_line.seq if previous_line else None,
+                        after_seq=seq,
+                        net=balance - expected,
+                        from_date=previous_line.date if previous_line else statement.period_start,
+                        to_date=date,
+                        missing_pages=between,
+                    ))
+
+            if amount_word.conf < 60 or (balance_word is not None and balance_word.conf < 60):
+                statement.problems.append(
+                    f"Page {printed_page}, {date:%b %d} {description}: the amount was hard to read; check it against the scan."
+                )
+
+            statement.lines.append(line)
+            previous_line = line
+            if balance is not None:
+                previous_balance = balance
+            elif previous_balance is not None:
+                previous_balance = previous_balance + line.amount
+
+    _closing_checks(statement, previous_balance, previous_line)
+    return statement
+
+
+# --------------------------------------------------------------------------- header
+
+
+def _read_header(statement: BankStatement, pages: list[Page], text: str) -> None:
+    first_rows = pages[0].rows() if pages else []
+    if first_rows:
+        # The bank's name is the left-hand block of the first row; a wide gap ends it.
+        name_words = [first_rows[0][0]]
+        for word in first_rows[0][1:]:
+            if word.x0 - name_words[-1].x1 > 4 * word.height:
+                break
+            name_words.append(word)
+        statement.bank = " ".join(w.text for w in name_words).strip()
+
+    for line in text.splitlines():
+        if m := _ACCOUNT.search(line):
+            statement.label = f"{m.group(1).strip().split()[-1].capitalize()} account"
+            statement.account = m.group(2)
+            holder = line[: m.start()].strip(" ,;:-")
+            if holder:
+                statement.holder = holder
+            break
+    if not statement.account:
+        if m := _ACCOUNT_BARE.search(text):
+            statement.account = m.group(1)
+
+    period_line = re.search(r"statement period:?\s*(.+)", text, re.IGNORECASE)
+    period = parse_period(period_line.group(1) if period_line else text)
+    if period:
+        statement.period_start, statement.period_end = period
+
+    statement.opening = _labelled_amount(pages, text, r"opening balance|balance forward|previous balance")
+    statement.closing = _labelled_amount(pages, text, r"closing balance|ending balance")
+    statement.stated_withdrawals = _labelled_amount(pages, text, r"total withdrawals|total debits")
+    statement.stated_deposits = _labelled_amount(pages, text, r"total deposits|total credits")
+    if m := re.search(r"number of items:?\s*(\d+)", text, re.IGNORECASE):
+        statement.stated_count = int(m.group(1))
+    of_pages = [int(n) for n in re.findall(r"page\s+\d+\s+of\s+(\d+)", text, re.IGNORECASE)]
+    if of_pages:
+        statement.pages_expected = max(of_pages)
+
+
+def _labelled_amount(pages: list[Page], text: str, label_pattern: str) -> Decimal | None:
+    """The amount printed beside a label such as 'Opening balance'.
+
+    Found by position: the nearest amount to the right of the label, on its row or just
+    above or below it. Right-aligned figures on a scan often sit a few pixels off the
+    label's row, so reading the text line by line is not enough.
+    """
+    for page in pages:
+        amounts = [w for w in page.words if is_printed_amount(w.text)]
+        for row in page.rows():
+            offsets, cursor = [], 0
+            for word in row:
+                offsets.append((cursor, cursor + len(word.text)))
+                cursor += len(word.text) + 1
+            row_text = " ".join(w.text for w in row)
+            m = re.search(label_pattern, row_text, re.IGNORECASE)
+            if not m:
+                continue
+            label_words = [w for w, (start, end) in zip(row, offsets) if start < m.end() and end > m.start()]
+            if not label_words:
+                continue
+            label_end = max(w.x1 for w in label_words)
+            label_mid = sum(w.mid for w in label_words) / len(label_words)
+            height = max(w.height for w in label_words)
+            candidates = [
+                w for w in amounts
+                if w.x0 >= label_end - 1 and abs(w.mid - label_mid) <= 2.2 * height
+            ]
+            if candidates:
+                best = min(candidates, key=lambda w: (round(abs(w.mid - label_mid) / height), w.x0 - label_end))
+                return parse_money(best.text)
+    # Fall back to the text as read: label, then amount, possibly on the next line.
+    m = re.search(rf"(?:{label_pattern})\s*:?\s*\n?\s*{_AMOUNT}", text, re.IGNORECASE)
+    return parse_money(m.group(1)) if m else None
+
+
+def _printed_page_number(page: Page) -> int | None:
+    m = re.search(r"page\s+(\d+)\s+of\s+\d+", page.text(), re.IGNORECASE)
+    return int(m.group(1)) if m else None
+
+
+# --------------------------------------------------------------------------- lines
+
+
+def _find_columns(rows: list[list[Word]]) -> dict[str, float] | None:
+    """Right edges of the Withdrawals, Deposits and Balance columns, from the page's header row."""
+    for row in rows:
+        found: dict[str, float] = {}
+        for word in row:
+            label = word.text.strip(" :").lower()
+            if label in _WITHDRAWAL_LABELS:
+                found["withdrawal"] = word.x1
+            elif label in _DEPOSIT_LABELS:
+                found["deposit"] = word.x1
+            elif label in _BALANCE_LABELS:
+                found["balance"] = word.x1
+        if "withdrawal" in found and "deposit" in found:
+            return found
+    return None
+
+
+def _transaction(row: list[Word]):
+    """If the row is a statement line, return (date text, description, amount word, balance word or None)."""
+    text = " ".join(w.text for w in row)
+    m = _LINE_DATE.match(text)
+    if not m:
+        return None
+    amounts = [w for w in row if is_printed_amount(w.text)]
+    if not amounts:
+        return None
+    # The last amounts on the row are the transaction amount and the running balance.
+    if len(amounts) >= 2:
+        amount_word, balance_word = amounts[-2], amounts[-1]
+    else:
+        amount_word, balance_word = amounts[-1], None
+    date_text = m.group(0)
+    consumed = len(date_text.split())
+    description_words = [w.text for w in row[consumed:] if w is not amount_word and w is not balance_word]
+    return date_text, " ".join(description_words).strip(), amount_word, balance_word
+
+
+def _line_date(date_text: str, statement: BankStatement, year_hint: int | None) -> dt.date | None:
+    date = parse_date(date_text, default_year=year_hint, near=statement.period_end)
+    if date is None:
+        return None
+    # A statement that runs over a year end: December lines belong to the earlier year.
+    if statement.period_start and statement.period_end and statement.period_start.year != statement.period_end.year:
+        if date.month >= statement.period_start.month and date > statement.period_end:
+            date = date.replace(year=statement.period_start.year)
+    return date
+
+
+def _direction_by_column(amount_word: Word, columns: dict[str, float] | None) -> str | None:
+    if not columns:
+        return None
+    to_withdrawal = abs(amount_word.x1 - columns["withdrawal"])
+    to_deposit = abs(amount_word.x1 - columns["deposit"])
+    if to_withdrawal == to_deposit:
+        return None
+    return "withdrawal" if to_withdrawal < to_deposit else "deposit"
+
+
+def _direction_by_balance(previous: Decimal | None, amount: Decimal, balance: Decimal | None) -> str | None:
+    if previous is None or balance is None or amount == ZERO:
+        return None
+    if previous + amount == balance:
+        return "deposit"
+    if previous - amount == balance:
+        return "withdrawal"
+    return None
+
+
+def _direction_by_words(description: str) -> str | None:
+    lowered = description.lower()
+    if any(word in lowered for word in ("deposit", "credit", "settlement", "interest", "refund from")):
+        return "deposit"
+    if any(word in lowered for word in ("payment", "fee", "withdrawal", "debit", "transfer to", "cheque")):
+        return "withdrawal"
+    return None
+
+
+# --------------------------------------------------------------------------- checks
+
+
+def _closing_checks(statement: BankStatement, last_balance: Decimal | None, last_line: BankLine | None) -> None:
+    if statement.closing is not None and last_balance is not None and last_balance != statement.closing:
+        statement.gaps.append(BalanceGap(
+            before_seq=last_line.seq if last_line else None,
+            after_seq=None,
+            net=statement.closing - last_balance,
+            from_date=last_line.date if last_line else statement.period_start,
+            to_date=statement.period_end,
+        ))
+    if not statement.lines:
+        statement.problems.append("No transaction lines could be read from this statement.")
+    if statement.opening is None:
+        statement.problems.append("The opening balance could not be read.")
+    if statement.closing is None:
+        statement.problems.append("The closing balance could not be read.")
+    statement.pages_seen.sort()

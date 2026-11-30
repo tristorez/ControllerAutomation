@@ -1,0 +1,27 @@
+# Runs the test suite on Windows and macOS, so the tool is checked on both.
+# The tests use saved readings and local OCR only: no API key and no network calls to the AI service.
+name: tests
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install (prebuilt packages only)
+        run: uv sync --frozen --extra ocr
+      - name: Check the environment
+        run: uv run --frozen monthend doctor
+      - name: Run the tests
+        run: uv run --frozen pytest
+        env:
+          MONTHEND_OCR: rapidocr
+          PYTHONUTF8: "1"

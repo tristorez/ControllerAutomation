@@ -1,0 +1,239 @@
+"""Reads a general ledger export (Excel) into a ``Ledger``.
+
+Nothing is assumed about where things sit in the file. The header row is found by its
+column names, columns are mapped by name, and the clinic, period and opening balances are
+read from the lines above the header.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+from decimal import Decimal
+from pathlib import Path
+
+from ..dates import parse_date, parse_period
+from ..models import Ledger, LedgerLine
+from ..money import ZERO, money, parse_money
+
+# Column names we recognise, most specific first. Compared after lower-casing and trimming.
+_COLUMNS: dict[str, tuple[str, ...]] = {
+    "date": ("date", "entry date", "posting date", "transaction date"),
+    "entry": ("entry", "entry no", "entry no.", "entry number", "journal", "journal no", "je", "reference", "ref"),
+    "source": ("source", "source code", "type", "journal type"),
+    "account": ("account", "account no", "account no.", "account number", "gl account", "account code"),
+    "account_name": ("account name", "account description", "gl account name"),
+    "payee": ("payee / payer", "payee/payer", "payee", "payer", "name", "vendor", "vendor / customer"),
+    "memo": ("memo", "description", "details", "narration", "comment"),
+    "debit": ("debit", "debits", "dr"),
+    "credit": ("credit", "credits", "cr"),
+}
+_REQUIRED = ("date", "account", "debit", "credit")
+
+
+def looks_like_ledger(path: Path) -> bool:
+    """Cheap test used when classifying files: does any sheet have a ledger header row?"""
+    try:
+        return _find_header(_open(path)) is not None
+    except Exception:
+        return False
+
+
+def read_ledger(path: Path, relative_name: str | None = None) -> Ledger:
+    workbook = _open(path)
+    found = _find_header(workbook)
+    if found is None:
+        raise ValueError(
+            f"{path.name}: no ledger table found. I look for a header row with Date, Account, Debit and Credit columns."
+        )
+    sheet, header_row, columns = found
+    preamble = _preamble(sheet, header_row)
+
+    lines: list[LedgerLine] = []
+    problems: list[str] = []
+    for row_number, row in enumerate(sheet.iter_rows(min_row=header_row + 1, values_only=True), header_row + 1):
+        def cell(name: str):
+            index = columns.get(name)
+            return row[index] if index is not None and index < len(row) else None
+
+        if cell("date") is None and cell("account") is None:
+            continue
+        date = parse_date(cell("date"))
+        account = _account(cell("account"))
+        if date is None or not account:
+            problems.append(f"Row {row_number}: could not read the date or account, so the row was skipped.")
+            continue
+        lines.append(
+            LedgerLine(
+                row=row_number,
+                date=date,
+                entry=str(cell("entry") or f"row-{row_number}").strip(),
+                source=str(cell("source") or "").strip(),
+                account=account,
+                account_name=str(cell("account_name") or "").strip(),
+                payee=str(cell("payee") or "").strip(),
+                memo=str(cell("memo") or "").strip(),
+                debit=_amount(cell("debit")),
+                credit=_amount(cell("credit")),
+            )
+        )
+    if not lines:
+        raise ValueError(f"{path.name}: the ledger table has a header row but no entries under it.")
+
+    info = _read_preamble(preamble)
+    period = info.get("period")
+    if period is None:
+        # No period sentence: take the calendar month most of the entries fall in.
+        first = min(line.date for line in lines)
+        month_start = first.replace(day=1)
+        next_month = (month_start + dt.timedelta(days=32)).replace(day=1)
+        period = (month_start, next_month - dt.timedelta(days=1))
+        problems.append("The export does not state its period, so I used the month of its entries.")
+
+    account_names = {line.account: line.account_name for line in lines if line.account_name}
+    for account, name in info.get("opening_names", {}).items():
+        account_names.setdefault(account, name)
+
+    ledger = Ledger(
+        file=relative_name or path.name,
+        system=info.get("system"),
+        entity=info.get("entity", ""),
+        clinic=info.get("clinic", ""),
+        period_start=period[0],
+        period_end=period[1],
+        opening_balances=info.get("opening_balances", {}),
+        account_names=account_names,
+        lines=lines,
+        problems=problems,
+    )
+    ledger.problems.extend(_self_checks(ledger))
+    return ledger
+
+
+# --------------------------------------------------------------------------- internals
+
+
+def _open(path: Path):
+    import openpyxl
+
+    return openpyxl.load_workbook(str(path), data_only=True)
+
+
+def _norm(value) -> str:
+    return re.sub(r"\s+", " ", str(value or "").strip().lower())
+
+
+def _find_header(workbook):
+    """Return (sheet, header row number, {field: column index}) for the first sheet with a ledger header."""
+    for sheet in workbook.worksheets:
+        for row_number, row in enumerate(sheet.iter_rows(min_row=1, max_row=60, values_only=True), 1):
+            labels = [_norm(v) for v in row]
+            columns: dict[str, int] = {}
+            for field_name, aliases in _COLUMNS.items():
+                for alias in aliases:
+                    if alias in labels:
+                        index = labels.index(alias)
+                        if index not in columns.values():
+                            columns[field_name] = index
+                            break
+            if all(name in columns for name in _REQUIRED):
+                return sheet, row_number, columns
+    return None
+
+
+def _preamble(sheet, header_row: int) -> list[str]:
+    lines = []
+    for row in sheet.iter_rows(min_row=1, max_row=header_row - 1, values_only=True):
+        text = " ".join(str(v).strip() for v in row if v not in (None, ""))
+        if text:
+            lines.append(text)
+    return lines
+
+
+_LEGAL_TAIL = re.compile(r"^(inc|ltd|limited|corp|llc|llp|co)\.?$", re.IGNORECASE)
+
+
+def _read_preamble(lines: list[str]) -> dict:
+    """Pull the system name, entity, clinic, period and opening balances out of the lines above the table."""
+    info: dict = {}
+    joined = " ".join(lines)
+
+    period = parse_period(joined)
+    if period:
+        info["period"] = period
+
+    opening_balances: dict[str, Decimal] = {}
+    opening_names: dict[str, str] = {}
+    opening_text = re.search(r"opening balances?[^:]*:(.*)", joined, re.IGNORECASE)
+    if opening_text:
+        for account, name, amount in re.findall(
+            r"account\s+(\d+)\s+(.+?)\s+(-?\(?\$?[\d,]+\.\d{2}\)?)(?=[;.,]|\s|$)", opening_text.group(1), re.IGNORECASE
+        ):
+            value = parse_money(amount)
+            if value is not None:
+                opening_balances[account] = value
+                opening_names[account] = name.strip()
+    info["opening_balances"] = opening_balances
+    info["opening_names"] = opening_names
+
+    # The identity lines are the ones that are neither the period sentence nor the balances.
+    identity = [
+        line for line in lines
+        if not re.search(r"opening balance|activity for|exported|period", line, re.IGNORECASE)
+    ]
+    for line in identity:
+        if ":" in line and "system" not in info and len(identity) > 1:
+            info["system"] = line.split(":")[0].strip()
+            continue
+        parts = [p.strip() for p in line.split(",") if p.strip()]
+        merged: list[str] = []
+        for part in parts:
+            if merged and _LEGAL_TAIL.match(part):
+                merged[-1] = f"{merged[-1]}, {part}"
+            else:
+                merged.append(part)
+        if merged and "entity" not in info:
+            info["entity"] = merged[0]
+            info["clinic"] = merged[-1]
+    return info
+
+
+def _account(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return str(value).strip()
+
+
+def _amount(value) -> Decimal:
+    if value in (None, ""):
+        return ZERO
+    try:
+        return money(value)
+    except (ValueError, TypeError):
+        return ZERO
+
+
+def _self_checks(ledger: Ledger) -> list[str]:
+    problems: list[str] = []
+    for entry, lines in ledger.by_entry().items():
+        difference = sum((line.amount for line in lines), ZERO)
+        if difference != ZERO:
+            problems.append(f"Entry {entry} does not balance: debits and credits differ by {abs(difference):,.2f}.")
+    outside = [l for l in ledger.lines if not (ledger.period_start <= l.date <= ledger.period_end)]
+    if outside:
+        entries = sorted({l.entry for l in outside})
+        problems.append(
+            f"{len(entries)} entr{'y is' if len(entries) == 1 else 'ies are'} dated outside the export's period: "
+            + ", ".join(entries[:6]) + ("..." if len(entries) > 6 else "")
+        )
+    numbered = sorted({int(m.group(2)) for e in ledger.by_entry() if (m := re.fullmatch(r"(\D*)(\d+)", e))})
+    if len(numbered) >= 3:
+        missing = sorted(set(range(numbered[0], numbered[-1] + 1)) - set(numbered))
+        if missing:
+            problems.append(
+                f"Entry numbers skip {len(missing)} value(s) between {numbered[0]} and {numbered[-1]} "
+                f"(first missing: {missing[0]}). An entry may have been deleted or left out of the export."
+            )
+    return problems

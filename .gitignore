@@ -9,9 +9,10 @@ venv/
 .pytest_cache/
 *.egg-info/
 
-# Secrets / local config
+# Secrets / local config (.env.example is the shareable template)
 .env
 .env.*
+!.env.example
 .claude/settings.local.json
 
 # Office lock/temp files
@@ -20,6 +21,9 @@ venv/
 
 # Scratch
 scratch/
+
+# The tool's working memory, run folders and cached readings
+workspace/
 
 # Hiring brief (not part of the client handover)
 READ_FIRST_Case_Study_Brief.pdf
