@@ -12,6 +12,7 @@ import hashlib
 import io
 import shutil
 import zipfile
+from decimal import Decimal
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 
@@ -562,6 +563,8 @@ CASES = {
         source, "GL_Oct2026.xlsx", _without_entry("JE-4220"))), "MONTHLY ACCOUNT FEE",
         lambda source, kept, result, finding, tmp: ([("GL_Oct2026 again.xlsx", (kept / "GL_Oct2026.xlsx").read_bytes())],
                                                     result.ledger_file)),
+    "ledger_amount_differs": ("2026-09", _NO_CHANGE, "CDL-06120", _ledger_fix(lambda f: _book(
+        f.entry, "Clearwater Diagnostics Lab"))),
     "entered_twice": ("2026-10", _NO_CHANGE, "QS-09010", _ledger_fix(lambda f: _book(f.entry, "QuickShip Courier"))),
     "invoice_not_in_ledger": ("2026-10", _NO_CHANGE, "AAH-05019", _ledger_fix(lambda f: _book(
         f.entry, "Atlas Animal Health Distribution"))),
@@ -599,3 +602,52 @@ def test_every_fix_in_the_table_is_shown_to_clear_its_exception():
     from monthend.fixes import FIXES
 
     assert set(FIXES) == set(CASES)
+
+
+
+def _correction(finding, memo: str = "", sign: int = 1, share: Decimal = Decimal(1)):
+    """The suggested correcting entry, or a variant of it: another invoice's number, the other way round, a part."""
+    lines = [(label, (credit if sign < 0 else debit) * share, (debit if sign < 0 else credit) * share)
+             for label, debit, credit in finding.entry.lines]
+    return finding.entry.model_copy(update={"memo": memo or finding.entry.memo, "lines": lines})
+
+
+@pytest.mark.parametrize("case, clears", [
+    ("the suggested entry", True),
+    ("the suggested entry booked twice", True),
+    ("an entry naming another of the vendor's invoices", False),
+    ("an entry the wrong way round", False),
+    ("the difference in two halves", False),
+])
+def test_a_keying_error_clears_in_its_own_month_only_on_one_exact_correction(processed, month, case, clears):
+    before = month.result
+    keyed = next(f for f in before.findings if f.rule == "ledger_amount_differs")
+    payee = "Clearwater Diagnostics Lab"
+    entries = {
+        "the suggested entry": [keyed.entry],
+        "the suggested entry booked twice": [keyed.entry, keyed.entry],
+        "an entry naming another of the vendor's invoices": [_correction(keyed, memo="Correct CDL-06999 to the invoice amount")],
+        "an entry the wrong way round": [_correction(keyed, sign=-1)],
+        "the difference in two halves": [_correction(keyed, share=Decimal("0.5"))] * 2,
+    }[case]
+
+    def edit(sheet) -> None:
+        for entry in entries:
+            _book(entry, payee)(sheet)
+
+    after = _added(month, [("Ledger exported again.xlsx", _ledger_bytes(processed.source, before.ledger_file, edit))],
+                   replaces=before.ledger_file)
+    rules = [f.rule for f in after.findings]
+    assert (keyed.identity in {f.identity for f in after.findings}) is not clears
+    assert "bridge_does_not_tie" not in rules
+    booked = [f for f in after.findings if f.rule == "correction_booked"]
+    if clears:
+        [said] = booked
+        assert "CDL-06120" in said.title and "into line with the invoice this month" in said.detail
+        record = next(r for r in after.payables.records if r.number == "CDL-06120")
+        assert any(note.startswith("Corrected to the invoice amount by ledger entry") for note in record.notes)
+    else:
+        assert not booked
+    # Any entry that settles nothing is an exception of its own, so nothing booked goes unseen.
+    unsettled = len(entries) - len(booked)
+    assert rules.count("payables_reduced_without_document") == (unsettled if case != "an entry the wrong way round" else 0)

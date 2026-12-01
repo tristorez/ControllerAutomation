@@ -479,10 +479,14 @@ def _pass_one_to_one(state: _State, need_name: bool, window: tuple[int, int], ki
             score = state.name(bank_id, ledger_id)
             if need_name and score < NAME_OK:
                 continue
-            carried = state.bank_is_carried(bank_id) or state.ledger_is_carried(ledger_id)
+            outstanding = state.ledger_is_carried(ledger_id)
             entry = state.books[ledger_id]
-            # Oldest open items settle first; then the closest dates; then statement and entry order.
-            pairs.append((0 if carried else 1, 0 if carried else abs(state.days(bank_id, ledger_id)), -score,
+            # Entries left outstanding last month settle first, oldest first: cheques clear in the order
+            # they were written. Every other pair goes by the closest dates, a bank line left unbooked
+            # last month included: an entry booked this month is for the line nearest its date, so this
+            # month's fee booked on Oct 30 is Oct 30's, not September's identical one, which stays for
+            # the entry that books it. Then the better name; then statement and entry order.
+            pairs.append((0 if outstanding else 1, 0 if outstanding else abs(state.days(bank_id, ledger_id)), -score,
                           line.date, line.seq, entry.date, entry.row, bank_id, ledger_id, score))
     pairs.sort()
     for *_, bank_id, ledger_id, score in pairs:

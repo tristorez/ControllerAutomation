@@ -408,6 +408,12 @@ def build_payables(
         if adjustment.entry in used_postings:
             continue
         _apply_adjustment(adjustment, result, carried_corrections)
+    # A keying error corrected in the month itself is no longer an exception: the ledger agrees with
+    # the invoice, as it does from the next month for a correction booked then. Only one entry for
+    # exactly the difference, naming the invoice, settles it (``_apply_adjustment``).
+    corrected = {c.key.split(":", 1)[1] for c in result.corrections if c.key.startswith("keying:") and c.amount == ZERO}
+    result.findings = [f for f in result.findings
+                       if not (f.rule == "ledger_amount_differs" and f.identity.split(":", 1)[1] in corrected)]
 
     result.records.sort(key=lambda r: (r.date or dt.date.max, r.vendor, r.number))
     _duplicate_postings(postings, result, ledger, profile)
@@ -902,13 +908,21 @@ def _apply_adjustment(adjustment: Posting, result: Payables, carried: list[OpenC
     targets = {norm_number(n) for n in adjustment.numbers}
     for correction in list(carried) + result.corrections:
         number = correction.key.rsplit(":", 1)[-1]
-        if number in targets and correction.amount == -adjustment.total:
+        if number in targets and correction.amount != ZERO and correction.amount == -adjustment.total:
             correction.amount = ZERO
+            this_month = any(correction is mine for mine in result.corrections)
+            if this_month:
+                record = next((r for r in result.records if f"keying:{r.key}" == correction.key), None)
+                if record is not None:
+                    record.notes.append(f"Corrected to the invoice amount by ledger entry {adjustment.entry}.")
             result.findings.append(Finding(
                 rule="correction_booked", family="ledger", scope="document", severity="info",
                 identity=f"correction_booked:{correction.key}",
                 title=f"The correction for {correction.description.split(':')[0]} has been booked (ledger entry {adjustment.entry})",
-                detail=f"Entry {adjustment.entry}, {fmt(-adjustment.total)}: \"{adjustment.memo}\". It belongs to an earlier month and is not this month's spend.",
+                detail=(f"Entry {adjustment.entry}, {fmt(-adjustment.total)}: \"{adjustment.memo}\". "
+                        + ("It brings the ledger into line with the invoice this month, so the difference is no longer "
+                           "an exception." if this_month else
+                           "It belongs to an earlier month and is not this month's spend.")),
                 sources=[adjustment.ref()],
             ))
             return

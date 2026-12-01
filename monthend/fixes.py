@@ -33,9 +33,8 @@ _LEDGER = Fix("ledger", "Add the updated ledger export", "the updated ledger exp
 
 # Only what a file is shown to clear (tests/test_add_documents.py, CASES). Left out on purpose, so a
 # decision settles them: a price below contract and a bill covering several months (a booking does
-# not change the invoice they are read from); a ledger amount that differs from the invoice (a
-# correcting entry clears it from the next month, not in the month itself); a bank amount that
-# differs (the bank may be the one that is wrong); and readings that are only doubtful.
+# not change the invoice they are read from); a bank amount that differs (the bank may be the one
+# that is wrong); and readings that are only doubtful.
 FIXES: dict[str, Fix] = {
     # A document that is missing.
     "no_invoice_on_file": _INVOICE,
@@ -57,6 +56,7 @@ FIXES: dict[str, Fix] = {
     # Fixed in the books: booked in the accounting system, then the ledger exported again.
     "bank_only": _LEDGER,
     "bank_item_still_unbooked": _LEDGER,
+    "ledger_amount_differs": _LEDGER,
     "entered_twice": _LEDGER,
     "invoice_not_in_ledger": _LEDGER,
     "booked_to_other_account": _LEDGER,

@@ -189,3 +189,50 @@ def test_several_ways_to_make_an_amount_is_not_guessed():
     rec = reconcile_account(statement, ledger, "1000")
     assert rec.matched_count == 0
     assert "ambiguous_group" in [f.rule for f in rec.findings]
+
+
+def test_this_months_fee_booked_on_its_date_pairs_with_this_months_line():
+    """September's fee, interest and charges booked as one entry, and October's own fee booked on its date.
+
+    October's 42.50 entry is October's fee, not September's identical one: that one belongs to the
+    entry booking September's three items together.
+    """
+    ledger = _ledger("49084.28", [
+        ("2026-10-02", "JE-4300", "Kestrel Commercial Bank", "September bank charges and interest", "-1918.33"),
+        ("2026-10-30", "JE-4301", "Kestrel Commercial Bank", "Monthly Account Fee per bank statement, Oct 30", "-42.50"),
+    ])
+    statement = _statement("47165.95", [("2026-10-30", "MONTHLY ACCOUNT FEE", "-42.50")])
+    rec = reconcile_account(statement, ledger, "1000", carry_bank=list(SEPTEMBER_BANK_ITEMS))
+    together = next(m for m in rec.matches if m.ledger_ids == ["JE-4300/10"])
+    assert together.kind == "carry_in" and len(together.bank_ids) == 3
+    october = next(m for m in rec.matches if m.ledger_ids == ["JE-4301/11"])
+    assert october.bank_ids == [statement.lines[0].id]
+    assert rec.open_bank == [] and rec.open_ledger == [] and rec.reconciled
+
+
+def test_last_months_items_and_this_months_fee_booked_one_by_one_each_find_their_own_line():
+    ledger = _ledger("49084.28", [
+        ("2026-10-02", "JE-4300", "Kestrel Commercial Bank", "September account fee", "-42.50"),
+        ("2026-10-02", "JE-4301", "Kestrel Commercial Bank", "September interest", "18.44"),
+        ("2026-10-02", "JE-4302", "Kestrel Commercial Bank", "September merchant fees", "-1894.27"),
+        ("2026-10-30", "JE-4303", "Kestrel Commercial Bank", "October account fee", "-42.50"),
+    ])
+    statement = _statement("47165.95", [("2026-10-30", "MONTHLY ACCOUNT FEE", "-42.50")])
+    rec = reconcile_account(statement, ledger, "1000", carry_bank=list(SEPTEMBER_BANK_ITEMS))
+    paired = {m.ledger_ids[0]: m.bank_ids for m in rec.matches}
+    assert paired["JE-4300/10"] == [SEPTEMBER_BANK_ITEMS[0].id]
+    assert paired["JE-4303/13"] == [statement.lines[0].id]
+    assert rec.open_bank == [] and rec.open_ledger == [] and rec.reconciled
+
+
+def test_a_payment_left_outstanding_last_month_still_clears_before_a_new_one_of_the_same_amount():
+    """Cheques clear in the order they were written: last month's outstanding payment takes the bank line."""
+    september = LedgerLine(row=5, date=dt.date(2026, 9, 28), entry="JE-4190", account="1000",
+                           account_name="Operating bank account", payee="Northside HVAC", memo="Payment, invoice HV-2200",
+                           debit=D(0), credit=D("500.00"))
+    ledger = _ledger("10000.00", [("2026-10-03", "JE-4300", "Northside HVAC", "Payment, invoice HV-2231", "-500.00")])
+    statement = _statement("10500.00", [("2026-10-04", "EFT PAYMENT NORTHSIDE HVAC", "-500.00")])
+    rec = reconcile_account(statement, ledger, "1000", carry_ledger=[("2026-09", september)])
+    match = next(m for m in rec.matches if m.bank_ids == [statement.lines[0].id])
+    assert match.ledger_ids == [f"2026-09:{september.id}"]
+    assert [line.entry for line in rec.open_ledger] == ["JE-4300"]
