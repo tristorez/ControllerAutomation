@@ -18,8 +18,8 @@ from monthend import service  # noqa: E402
 from monthend.settings import get_settings  # noqa: E402
 
 UI = Path(__file__).resolve().parent.parent / "app" / "ui.py"
-SCREENS = ["run_page", "summary_page", "exceptions_page", "report_page", "bank_page", "invoices_page", "contracts_page",
-           "setup_page"]
+SEPTEMBER = Path(__file__).resolve().parent.parent / "September_2026_Lakeshore"
+SCREENS = ["run_page", "exceptions_page", "review_page", "bank_page", "invoices_page", "contracts_page", "setup_page"]
 
 
 def _screen(name: str, ui: str, month: tuple[str, str] | None) -> None:
@@ -70,39 +70,48 @@ def test_every_screen_draws_before_any_month_has_been_run(tmp_path, monkeypatch,
 def test_the_whole_app_starts(app_workspace):
     at = AppTest.from_file(str(UI), default_timeout=60).run()
     assert not at.exception, [str(e.value) for e in at.exception]
-    assert at.title[0].value == "Run a month"
+    assert at.title[0].value == "Add the month's files"
     assert at.sidebar.selectbox[0].value == ("lakeshore-clinic", "2026-10")      # the latest month is chosen
 
 
-def test_summary_shows_the_cover_note_for_reference_only(app_workspace):
-    at = _open("summary_page", "2026-10")
+def test_the_cover_note_is_beside_the_exceptions_for_reference_only(app_workspace):
+    at = _open("exceptions_page", "2026-10")
+    assert any("Cover note that came with the files" in expander.label for expander in at.expander)
     text = " ".join(str(element.value) for element in list(at.caption) + list(at.markdown))
     assert "Nothing in it changes a figure" in text
-    assert "Billed above contract" in text and "110.00" in text
 
 
 def _decide(at: AppTest, status: str, note: str) -> AppTest:
     """Fill in the decision for the exception on screen and save it."""
     next(radio for radio in at.radio if radio.label == "Status").set_value(status)
     at.text_area[0].input(note)
-    next(button for button in at.button if button.label == "Save and update the month").click().run()
+    at.button(key="save-decision").click().run()
     assert not at.exception, [str(e.value) for e in at.exception]
     return at
 
 
+def _on_show(at: AppTest) -> str:
+    """The title of the exception on show."""
+    return next(str(element.value)[4:].replace("\\", "") for element in at.markdown if str(element.value).startswith("### "))
+
+
+def _to_look_at(workspace: Path, month: str) -> list[str]:
+    result = service.load_result(get_settings(workspace=workspace), "lakeshore-clinic", month)
+    return [f.title for f in result.report.exceptions if f.status in {"New", "Changed", "Review due"}]
+
+
 def test_saving_a_decision_updates_the_month(app_workspace):
     at = _open("exceptions_page", "2026-10")
-    table = at.dataframe[0].value
-    title = table["Exception"][0]
-    assert table["Status"][0] == "New"
+    title = _on_show(at)
+    assert title == _to_look_at(app_workspace, "2026-10")[0]
     _decide(at, "Accepted", "Agreed with the vendor for this quarter.")
 
     settings = get_settings(workspace=app_workspace)
     result = service.load_result(settings, "lakeshore-clinic", "2026-10")
     finding = next(f for f in result.report.exceptions if f.title == title)
     assert finding.status == "Accepted" and finding.note == "Agreed with the vendor for this quarter."
-    # It stays on the list (accepting never hides it), and the screen says what was saved.
-    assert any("Saved as Accepted" in str(element.value) for element in at.success)
+    # The screen says what was saved.
+    assert any("Saved as Accepted" in str(toast.value) for toast in at.toast)
     # The month's workbook was rewritten with the decision in it.
     import io
 
@@ -132,23 +141,30 @@ def test_a_finished_run_leaves_the_run_page_free(app_workspace, rehearsal):
     assert not at.exception, [str(e.value) for e in at.exception]
     assert "run" not in at.session_state
     assert run_id in at.session_state["finished_runs"]
-    assert at.title[0].value == "Summary"          # it went on to the month's summary
+    assert at.title[0].value == "Exceptions"       # it went straight on to the month's exceptions,
+    assert any("October 2026's files are processed" in str(element.value) for element in at.success)    # and how it went
 
 
-def test_working_through_the_list_moves_on_to_the_next(app_workspace):
-    """The Exceptions screen opens on what is still to look at; a saved item leaves that list and the next one opens."""
+def test_exceptions_are_worked_through_one_at_a_time(app_workspace):
+    """The page opens on the first one still to look at; Next and Previous step along; saving moves on to the next."""
+    waiting = _to_look_at(app_workspace, "2026-10")
     at = _open("exceptions_page", "2026-10")
-    table = at.dataframe[0].value
-    assert set(table["Status"]) <= {"New", "Changed", "Review due"}
-    saved, following = table["Exception"][0], table["Exception"][1]
+    assert _on_show(at) == waiting[0]
+    at.button(key="next").click().run()
+    assert _on_show(at) == waiting[1]
+    at.button(key="previous").click().run()
+    assert _on_show(at) == waiting[0]
+    assert at.button(key="save-decision").label == "Save and next"
     _decide(at, "Open", "Asked the vendor for a credit note.")
-    table = at.dataframe[0].value
-    assert saved not in list(table["Exception"])
-    assert table["Exception"][0] == following
-    assert any(f"Saved as Open. Next up: {following[:40]}" in str(toast.value) for toast in at.toast)
+    assert _on_show(at) == waiting[1]
+    assert waiting[0] not in _to_look_at(app_workspace, "2026-10")
+    assert any(f"Saved as Open. Next: {waiting[1][:40]}" in str(toast.value) for toast in at.toast)
+    # The whole list is a summary under the exception on show, marking which one that is.
+    summary = next(element.value for element in at.dataframe if "Exception" in element.value.columns)
+    assert list(summary[summary[""] == "\u25b6"]["Exception"]) == [waiting[1]]
 
 
-def test_when_every_exception_is_looked_at_the_next_step_is_download(app_workspace):
+def test_when_every_exception_is_looked_at_the_next_step_is_review(app_workspace):
     settings = get_settings(workspace=app_workspace)
     result = service.load_result(settings, "lakeshore-clinic", "2026-10")
     for finding in result.report.exceptions:
@@ -158,24 +174,18 @@ def test_when_every_exception_is_looked_at_the_next_step_is_download(app_workspa
     at = _open("exceptions_page", "2026-10")
     assert not at.exception, [str(e.value) for e in at.exception]
     assert any("Every exception has been looked at" in str(element.value) for element in at.markdown)
-    assert at.button(key="next-exceptions").label == "Download and send"
-    at = _open("report_page", "2026-10")
+    assert at.button(key="next-exceptions").label == "Review and send"
+    at = _open("review_page", "2026-10")
     assert any("Every exception has been looked at" in str(element.value) for element in at.markdown)
 
 
-def test_open_on_the_summary_shows_that_exception(app_workspace):
-    at = AppTest.from_file(str(UI), default_timeout=60)
-    at.session_state["just_ran"] = "a finished run"          # a finished run hands over to the month's Summary
-    at.run()
-    assert at.title[0].value == "Summary"
-    settings = get_settings(workspace=app_workspace)
-    result = service.load_result(settings, "lakeshore-clinic", "2026-10")
-    waiting = [f for f in result.report.exceptions if f.status in {"New", "Changed", "Review due"}]
-    at.button(key=f"open-{waiting[2].identity}").click().run()
+def test_an_unfinished_month_is_offered_before_the_next_is_run(app_workspace):
+    at = AppTest.from_file(str(UI), default_timeout=60).run()
+    assert at.title[0].value == "Add the month's files"
+    assert any("October 2026** still has" in str(element.value) for element in at.markdown)
+    at.button(key="continue").click().run()
     assert not at.exception, [str(e.value) for e in at.exception]
     assert at.title[0].value == "Exceptions"
-    headings = [str(element.value).replace("\\", "") for element in at.markdown if str(element.value).startswith("#### ")]
-    assert headings == [f"#### {waiting[2].title}"]
 
 
 def test_the_run_screen_checks_a_folder_before_running(app_workspace, tmp_path):
@@ -197,6 +207,27 @@ def test_the_run_screen_checks_a_folder_before_running(app_workspace, tmp_path):
     assert any("is a single file" in error.value for error in at.error)
     assert at.button(key="run-month").proto.disabled
 
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    at.text_input(key="folder-path").input(str(empty)).run()
+    assert any("has no files in it" in error.value for error in at.error)
+    assert at.button(key="run-month").proto.disabled
+
+    broken = tmp_path / "October.zip"
+    broken.write_bytes(b"not a zip at all")
+    at.text_input(key="folder-path").input(str(broken)).run()
+    assert any("zip file cannot be opened" in error.value for error in at.error)
+    assert at.button(key="run-month").proto.disabled
+
+    # A spreadsheet that is not a ledger export (the tracking workbook) is not taken for one...
+    shutil.copy(SEPTEMBER / "Tracking_Workbook_Lakeshore.xlsx", folder)
+    at.text_input(key="folder-path").input(str(folder)).run()
+    assert any("None of them is a ledger export" in warning.value for warning in at.warning)
+    # ...and the ledger export is named once it is there.
+    shutil.copy(SEPTEMBER / "GL_Export_Sep2026.xlsx", folder)
+    at.text_input(key="folder-path").input(str(folder)).run()
+    assert any("The ledger export is GL_Export_Sep2026.xlsx" in success.value.replace("\\", "") for success in at.success)
+
 
 def test_files_and_readings_are_described_in_words():
     import importlib.util
@@ -209,6 +240,110 @@ def test_files_and_readings_are_described_in_words():
     assert ui.how_read("text+ocr:tesseract") == "Typed text and text recognition"
     assert ui.how_read("") == "Not read"
     assert ui.read_phrase("ai") == "read by AI"
-    assert ui.file_mix(["GL.xlsx", "bank/a.pdf", "b.pdf", "IMG_1.jpg"]) == ("4 files: 1 spreadsheet, 2 PDFs, 1 photo", True)
-    assert ui.file_mix(["a.pdf"]) == ("1 file: 1 PDF", False)
+    assert ui.file_mix(["GL.xlsx", "bank/a.pdf", "b.pdf", "IMG_1.jpg"]) == "4 files: 1 spreadsheet, 2 PDFs, 1 photo"
+    assert ui.file_mix(["a.pdf"]) == "1 file: 1 PDF"
     assert ui.md("Fees_2026 [draft] $5") == "Fees\\_2026 \\[draft\\] \\$5"
+
+
+def _ui():
+    """The app's module, loaded for its plain functions."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("monthend_ui_parts", UI)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_month_folders_beside_the_tool_are_offered_earliest_first(tmp_path):
+    ui = _ui()
+    ledger = SEPTEMBER / "GL_Export_Sep2026.xlsx"
+    for name in ("October_2026_Lakeshore", "September_2026_Lakeshore", "2026-11 Lakeshore", "Dec-2026", "Spare copy",
+                 "app", "workspace"):
+        (tmp_path / name).mkdir()
+        shutil.copy(ledger, tmp_path / name)
+    (tmp_path / "Backups").mkdir()                 # a spreadsheet, but not a ledger export
+    shutil.copy(SEPTEMBER / "Tracking_Workbook_Lakeshore.xlsx", tmp_path / "Backups")
+    (tmp_path / "Empty").mkdir()
+    found = [Path(folder).name for folder in ui._month_folders(str(tmp_path))]
+    assert found == ["September_2026_Lakeshore", "October_2026_Lakeshore", "2026-11 Lakeshore", "Dec-2026", "Spare copy"]
+
+
+def test_the_first_run_offers_the_month_folder_beside_the_tool(tmp_path, monkeypatch):
+    monkeypatch.setenv("MONTHEND_WORKSPACE", str(tmp_path / "empty"))
+    monkeypatch.setenv("MONTHEND_USE_AI", "0")
+    started = []
+    monkeypatch.setattr(service, "start_run", lambda settings, source, run_id=None, refresh=False: started.append(
+        (Path(source), settings.use_ai, refresh)) or "a-run")
+    at = _open("run_page", None)
+    assert any("Getting started on this computer" in str(element.value) for element in at.markdown)
+    at.button(key=f"starter-{SEPTEMBER.name}").click().run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    assert [(source, refresh) for source, _, refresh in started] == [(SEPTEMBER, False)]
+    assert at.session_state["run"] == "a-run"
+
+
+def test_leaving_a_document_out_keeps_it_on_screen(app_workspace):
+    """Leaving a document out moves its row; the screen must still show that document, not the one now in its row."""
+    at = _open("invoices_page", "2026-10")
+    heading = next(str(element.value) for element in at.markdown if str(element.value).startswith("#### "))
+    next(box for box in at.text_input if box.label == "Reason").input("Sent twice by the vendor.")
+    next(button for button in at.button if button.label == "Leave it out and update the month").click().run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    assert next(str(element.value) for element in at.markdown if str(element.value).startswith("#### ")) == heading
+    assert any(button.label == "Put it back" for button in at.button)
+
+
+def test_decisions_wait_while_the_month_files_are_missing(app_workspace):
+    import json
+
+    stored = app_workspace / "clinics" / "lakeshore-clinic" / "months" / "2026-10" / "result.json"
+    data = json.loads(stored.read_text(encoding="utf-8"))
+    data["source"] = str(app_workspace / "moved-away")
+    stored.write_text(json.dumps(data), encoding="utf-8")
+    at = _open("exceptions_page", "2026-10")
+    assert not at.exception, [str(e.value) for e in at.exception]
+    assert any("files are no longer where they were read from" in str(element.value) for element in at.markdown)
+    assert at.button(key="save-decision").proto.disabled
+
+
+def test_a_status_waiting_on_a_fresh_look_keeps_the_earlier_decision():
+    from monthend.models import Finding
+
+    ui = _ui()
+    options = service.ALLOWED_STATUSES
+
+    def offered(status: str, note: str = "") -> str | None:
+        index = ui.status_choice(Finding(rule="r", family="review", identity="i", title="t", status=status, note=note))
+        return None if index is None else options[index]
+
+    assert offered("Review due") == "Accepted"
+    assert offered("Changed", "Was disputed; the figures have changed since. Earlier note: x") == "Disputed"
+    assert offered("Changed", "") is None              # unknown: she chooses
+    assert offered("New") == "Open"
+    assert offered("Resolved") == "Resolved"
+
+
+def test_a_run_finishing_shows_every_stage_ticked():
+    ui = _ui()
+    last = len(ui.RUN_STAGES) - 1
+    assert ui.stage_position("Starting") == 0
+    assert ui.stage_position("Second reading by AI") == ui.RUN_STAGES.index("Reading invoices and contracts")
+    assert ui.stage_position("Done") == last
+    assert ui.stage_position("Something new") is None
+
+
+def test_the_report_is_shown_as_a_spreadsheet_with_septembers_figures(app_workspace):
+    at = _open("review_page", "2026-09")
+    assert not at.exception, [str(e.value) for e in at.exception]
+    grids = [element.value for element in at.dataframe]
+    contracts = next(grid for grid in grids if "Contract vendor" in grid.columns)
+    above = dict(zip(contracts["Contract vendor"], contracts["Above / (below) contract"]))
+    assert above["PawPrint Practice Software Ltd."] == "(170.00)"
+    assert above["MedWaste Solutions Canada"] == "25.00"
+    spend = next(grid for grid in grids if "Other spend by category" in grid.columns)
+    total = spend[spend["Other spend by category"] == "Total vendor spend this month (before HST)"]
+    assert list(total["Invoiced this month"]) == ["42,240.34"]
+    exceptions = next(grid for grid in grids if "Exception" in grid.columns)
+    assert len(exceptions) == 9
+    assert any("The report as it prints" in expander.label for expander in at.expander)
