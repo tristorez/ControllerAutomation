@@ -127,7 +127,9 @@ uv run --extra ocr pytest
 ```
 
 The tests run on Windows and on macOS on every push (`.github/workflows/tests.yml`). They need
-no key and no network: the AI readings of September's scans are saved with the tests.
+no key and no network: the AI readings of September's scans are saved with the tests. The
+same run then starts the tool with each system's own launcher (`Start.cmd` on Windows,
+`Start.command` on a Mac) and waits for it to answer in the browser's place.
 GitHub's Mac runner is Apple Silicon. Intel Macs get older builds of two packages
 (cryptography and onnxruntime, through `required-environments` in `pyproject.toml`); the
 tests and `Start.command` were run on that build under Rosetta on 30 November 2026.
@@ -147,7 +149,8 @@ from the bank, a payment whose memo names no invoice, and a covering email saved
 
 ## What it does not do yet
 
-- It has been run on Windows only by automated tests, not on Dana's own computer.
+- On Windows it has been run only by the automated runs (the tests, and `Start.cmd` itself),
+  not on Dana's own computer.
 - It has seen one clinic, one bank's statement layout and one ledger export format. The
   first month for each new clinic should be treated as a pilot.
 - An invoice that covers several clinics, a part-month contract charge, an invoice in another

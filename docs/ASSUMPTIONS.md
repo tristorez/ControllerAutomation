@@ -56,7 +56,8 @@ Each one says what would change it. Questions marked **Ask Dana** are the ones t
 
 15. **Dana uses a Windows PC.** Her read-me writes folders with backslashes. The tool, and
     every screen of the web app, is tested on Windows and macOS by automated runs on each
-    change. It has not been run on her own machine. **Ask Dana.**
+    change, and those runs start the tool with `Start.cmd` and `Start.command` themselves. It
+    has not been run on her own machine. **Ask Dana.**
 16. **The other five clinics are set up the same way**, as Dana says: same bank, same ledger
     system, same workbook. The tool reads all of that from the files rather than assuming it,
     but only Lakeshore's files have been seen. The first month for each new clinic is a pilot.
