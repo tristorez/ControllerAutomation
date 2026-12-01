@@ -318,7 +318,10 @@ def test_a_month_uploaded_as_a_zip_or_as_loose_files_gives_the_same_answer(rehea
     # 2. Loose files with Windows-style folder names, two of them sharing a file name.
     settings = fresh_copy("loose")
     uploads = [(str(path.relative_to(folder)).replace("/", "\\"), path.read_bytes()) for path in files]
-    uploads.append(("copy\\" + files[0].name, files[0].read_bytes()))      # the same file twice, in another folder
+    statement = next(path for path in files if "Operating" in path.name)
+    uploads.append(("copy\\" + statement.name, statement.read_bytes()))    # the same statement twice, in another folder
+    invoice = next(path for path in files if "HV-2231" in path.name)
+    uploads.append(("copy\\" + invoice.name, invoice.read_bytes()))        # and the same invoice twice
     uploads.append(("..\\..\\outside.txt", b"a name that tries to leave the folder"))
     run_id, source = service.stash_uploads(settings, uploads)
     assert source.is_dir() and (source / "bills").is_dir()
@@ -327,7 +330,44 @@ def test_a_month_uploaded_as_a_zip_or_as_loose_files_gives_the_same_answer(rehea
     assert all(account.reconciled for account in loose.accounts)
     assert loose.report.report_spend == rehearsal.october.report.report_spend
     assert [f.identity for f in loose.report.exceptions] == [f.identity for f in rehearsal.october.report.exceptions]
-    assert len(loose.payables.records) == len(rehearsal.october.payables.records)     # the repeated file is not counted twice
+    assert len(loose.payables.records) == len(rehearsal.october.payables.records)     # the repeated invoice is counted once
+    assert len(loose.accounts) == 2                                                   # and the repeated statement reconciled once
+    twice = _finding(loose, "statement_supplied_twice")
+    assert twice.severity == "info" and "They read the same" in twice.detail
+
+
+def test_of_two_copies_of_a_statement_the_complete_one_is_used(rehearsal, figures):
+    """Dana is asked for the full statement. If she adds it beside the one with a page missing, the full one wins."""
+    from monthend.engine import _completeness, _one_statement_per_account
+    from monthend.models import BalanceGap
+    from monthend.results import MonthResult
+
+    whole = next(s for s in _statements_of(figures) if "Operating" in s.file)
+    partial = whole.model_copy(deep=True)
+    partial.file = "bank/first_download.pdf"
+    partial.lines = partial.lines[:20] + partial.lines[30:]
+    partial.pages_seen = [1]
+    partial.gaps = [BalanceGap(before_seq=20, after_seq=31, net=D("1234.56"), missing_pages=[2])]
+    assert not whole.gaps and _completeness(whole) > _completeness(partial)
+    for order in ([partial, whole], [whole, partial]):
+        result = MonthResult(run_at=rehearsal.october.run_at, source="")
+        kept = _one_statement_per_account(order, result)
+        assert kept == [whole]
+        note = result.findings[0]
+        assert note.rule == "statement_supplied_twice" and "first_download.pdf" in note.detail and "more complete" in note.detail
+
+
+def _statements_of(figures):
+    from monthend.intake import read_words
+    from monthend.cache import ReadingCache, file_hash
+    from monthend.readers.statement import read_statement
+
+    folder, _ = figures
+    found = []
+    for path in sorted((folder / "bank").glob("*.pdf")):
+        read_by, pages, _ = read_words(path, file_hash(path), ReadingCache(folder / ".cache"))
+        found.append(read_statement(pages, f"bank/{path.name}", read_by, default_year=2026))
+    return found
 
 
 def dataclasses_replace(settings, **changes):

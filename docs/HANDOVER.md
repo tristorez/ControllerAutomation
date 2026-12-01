@@ -92,6 +92,8 @@ changes a figure. You can put a document back the same way.
 | No ledger export | Stops and says so. Nothing else can be checked without it. |
 | A bank statement is missing | Skips that account, says so, and does everything else. |
 | A statement is missing a page | Reconciles what it has, checks that the ledger entries on the missing page add up to the statement's totals, and asks for the full statement. |
+| The same statement is in the folder twice | Uses the more complete copy once and names the one it left out. |
+| A statement for a different month is in the folder | Sets it aside and says which month it belongs to. To replace an incomplete statement from an earlier month, add the full one to that month's files and run that month again. |
 | An invoice is in the ledger but not in the folder | Logs it from the ledger entry and asks for the invoice. When it arrives, even months later, it is matched and not counted twice. |
 | An invoice is in the folder but not in the ledger | Logs it, counts it, and tells you it has not been entered. |
 | An invoice for another clinic, or dated before this month | Sets it aside, does not count it, and tells you. |

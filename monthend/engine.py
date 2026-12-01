@@ -275,7 +275,8 @@ def _read_the_ledger(inventory: Inventory, result: MonthResult) -> Ledger:
 
 
 def _read_statements(inventory: Inventory, ledger: Ledger, result: MonthResult) -> list[BankStatement]:
-    statements: list[BankStatement] = []
+    read: list[BankStatement] = []
+    other_month: list[tuple[BankStatement, str]] = []
     for item in inventory.of("statement"):
         try:
             statement = read_statement(item.pages, item.name, item.read_by, default_year=ledger.period_end.year)
@@ -289,18 +290,63 @@ def _read_statements(inventory: Inventory, ledger: Ledger, result: MonthResult) 
             continue
         # A statement for another month is set aside, not reconciled against this month's ledger.
         if statement.period_end and month_key(statement.period_end) != month_key(ledger.period_end):
-            result.findings.append(Finding(
-                rule="statement_wrong_month", family="inputs", scope="month",
-                identity=f"statement_wrong_month:{statement.account}:{statement.period_end}",
-                title=(f"{statement.label} {statement.account}: the statement is for "
-                       f"{month_label(statement.period_end)}, not {month_label(ledger.period_end)}"),
-                detail="It was set aside and that account was not reconciled.",
-                suggestion=f"Add the {month_label(ledger.period_end)} statement and run the month again.",
-                sources=[SourceRef(kind="file", file=item.name)],
-            ))
+            other_month.append((statement, item.name))
             continue
-        statements.append(statement)
+        read.append(statement)
+
+    statements = _one_statement_per_account(read, result)
+    have = {statement.account for statement in statements}
+    for statement, name in other_month:
+        theirs = month_label(statement.period_end)
+        result.findings.append(Finding(
+            rule="statement_wrong_month", family="inputs", scope="month",
+            identity=f"statement_wrong_month:{statement.account}:{statement.period_end}",
+            title=(f"{statement.label} {statement.account}: a statement for {theirs} is in the folder, "
+                   f"not {month_label(ledger.period_end)}"),
+            detail="It was set aside." + ("" if statement.account in have else
+                                          f" No {month_label(ledger.period_end)} statement was found for that account, "
+                                          "so it was not reconciled."),
+            suggestion=(f"If it belongs to the {theirs} close (a full statement to replace an incomplete one, say), "
+                        f"add it to {theirs}'s files and run {theirs} again."
+                        if statement.account in have else
+                        f"Add the {month_label(ledger.period_end)} statement and run the month again."),
+            sources=[SourceRef(kind="file", file=name)],
+        ))
     return statements
+
+
+def _completeness(statement: BankStatement) -> tuple:
+    """How good a copy of a statement is: no breaks in the running balance, every page present, then the most lines."""
+    all_pages = not statement.pages_expected or len(set(statement.pages_seen)) >= statement.pages_expected
+    return (not statement.gaps, all_pages, len(statement.lines))
+
+
+def _one_statement_per_account(statements: list[BankStatement], result: MonthResult) -> list[BankStatement]:
+    """The same account's statement may be in the folder twice: saved twice, or once with a page missing and once whole.
+
+    Reconciling both would raise every open item twice. The most complete copy is used and the
+    others are named, so nothing is left out without a word.
+    """
+    by_account: dict[str, list[BankStatement]] = {}
+    for statement in statements:
+        by_account.setdefault(statement.account or statement.file, []).append(statement)
+    kept: list[BankStatement] = []
+    for copies in by_account.values():
+        best = max(copies, key=_completeness)       # the first of equals, so the choice does not depend on chance
+        kept.append(best)
+        unused = [copy for copy in copies if copy is not best]
+        if unused:
+            fuller = any(_completeness(copy) != _completeness(best) for copy in unused)
+            result.findings.append(Finding(
+                rule="statement_supplied_twice", family="inputs", scope="month", severity="info",
+                identity=f"statement_supplied_twice:{best.account}:{best.period_end}",
+                title=(f"{best.label} {best.account}: {len(copies)} statements for this month were in the folder; "
+                       f"{best.file} was used"),
+                detail=("Not used: " + ", ".join(copy.file for copy in unused) + ". "
+                        + ("The one used is the more complete." if fuller else "They read the same.")),
+                sources=[SourceRef(kind="file", file=best.file)],
+            ))
+    return [statement for statement in statements if statement in kept]
 
 
 def _reconcile(statements: list[BankStatement], ledger: Ledger, profile: Profile, result: MonthResult,
