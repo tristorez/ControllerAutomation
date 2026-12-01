@@ -491,6 +491,11 @@ def _run_notes_tab(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -
     ]
     for note in result.ai_notes:
         rows.append(("AI note", note))
+    for change in result.changes:      # files added, or put in place of others, after the month was first processed
+        added = ", ".join(change.added)
+        rows.append(("File replaced", f"{change.replaced} was replaced by {added} on {change.at}, by {change.by}. "
+                                      "The earlier run keeps the old file.") if change.replaced else
+                    ("File added", f"{added}, added on {change.at} by {change.by}, after the month was first processed."))
     row_number = 1
     for label, value in rows:
         _put(sheet, row_number, 1, label, font=Font(bold=True))

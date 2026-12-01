@@ -97,19 +97,21 @@ def find_clinic_memory(settings: Settings, ledger: Ledger, inventory: Inventory,
 
 
 def run_month(source: Path | str, settings: Settings, progress: Progress | None = None,
-              refresh: bool = False, staging: Path | None = None, remember: bool = True) -> MonthResult:
+              refresh: bool = False, staging: Path | None = None, remember: bool = True,
+              changes: list | None = None) -> MonthResult:
     """Run one month for one clinic and return everything found.
 
     The month starts from the clinic's latest earlier snapshot (unpaid invoices, open bank
     items, the controller's decisions) and, unless ``remember`` is False, ends by writing its
-    own snapshot for next month.
+    own snapshot for next month. ``changes``: files added to the month, or put in place of
+    others, since it was first processed (see ``service.add_files``), kept with the month.
     """
     progress = progress or _quiet
     started = time.time()
     cache = ReadingCache(settings.workspace / "readings", refresh=refresh)
 
     inventory = take_inventory(Path(source), cache, staging=staging, progress=progress, use_ocr=settings.ocr_enabled)
-    result = MonthResult(run_at=dt.datetime.now().replace(microsecond=0), source=str(source))
+    result = MonthResult(run_at=dt.datetime.now().replace(microsecond=0), source=str(source), changes=changes or [])
     result.inventory = [InventoryRow(name=i.name, kind=i.kind, read_by=i.read_by, note=i.note, path=str(i.path))
                         for i in inventory.items]
     result.skipped_files = inventory.skipped

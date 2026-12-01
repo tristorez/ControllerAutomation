@@ -13,25 +13,31 @@ from __future__ import annotations
 
 import datetime as dt
 import getpass
+import hashlib
 import json
+import posixpath
 import re
 import shutil
 import threading
 import time
 import traceback
 import uuid
+import zipfile
 from dataclasses import asdict, dataclass, field
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from . import files
+from .cache import file_hash
 from .engine import NoLedgerError, clinic_memory, memory_of, remember_outputs, run_month
+from .intake import is_system_file
 from .memory import Decision, LocalStore, clinics_in
 from .outputs import write_outputs
-from .results import MonthResult
+from .results import FileChange, MonthResult
 from .settings import Settings
 
-# Open: seen, still to fix. Accepted: known and agreed, stays visible. Disputed: being argued with the
-# vendor. Resolved: dealt with outside the tool (a credit received, say), so stop reminding.
+# Open: still to fix, back every month. Accepted: left as it is on purpose, lower down the list. Disputed:
+# taken up with the vendor, back every month. Resolved: dealt with outside the tool (a credit received,
+# say), so stop reminding. None of them changes a figure.
 ALLOWED_STATUSES = ["Open", "Accepted", "Disputed", "Resolved"]
 
 
@@ -97,7 +103,8 @@ def save_review(settings: Settings, result: MonthResult, identity: str, status: 
 
 
 def exclude_document(settings: Settings, result: MonthResult, file: str, reason: str, user: str = "") -> Decision:
-    """Leave a document out of the month, with a reason that prints on the report. The one action that changes a figure."""
+    """Leave a document out of the month, with a reason that prints on the report. Apart from a new file, the one
+    action that changes a figure."""
     if not reason.strip():
         raise ValueError("A reason is needed to exclude a document.")
     document = next((d for d in result.documents if d.file == file or Path(d.file).name == file), None)
@@ -229,7 +236,8 @@ def run_now(settings: Settings, source: Path, run_id: str | None = None, refresh
     if run_id is None:
         run_id, _ = new_run_folder(settings)
     folder = _run_dir(settings, run_id)
-    result = run_month(source, settings, progress=progress, refresh=refresh, staging=folder / "unpacked")
+    result = run_month(source, settings, progress=progress, refresh=refresh, staging=folder / "unpacked",
+                       changes=file_changes(Path(source)))
     written = write_outputs(result, folder / "outputs")
     remember_outputs(settings, result, written)
     return result, written
@@ -319,6 +327,161 @@ def stash_folder(settings: Settings, source: Path) -> tuple[str, Path]:
     else:
         shutil.copy2(source, target)
     return run_id, target
+
+
+# --------------------------------------------------------------------------- a file added or replaced later
+
+ADDED_FOLDER = "Added later"        # where files added after the month was processed sit in its copy
+CHANGES_FILE = "changes.json"       # in a run's folder: the files added or replaced to make it
+
+
+def _name_in_zip(member: zipfile.ZipInfo) -> str:
+    """The name a zip's file is read by once the zip is unpacked, or "" for one the month never reads: a folder, a
+    system file, or a name that would land outside the folder (``intake.unzip_safely`` skips those too)."""
+    name = posixpath.normpath(member.filename.replace("\\", "/"))
+    if (member.is_dir() or name in {".", ".."} or name.startswith(("/", "../")) or PureWindowsPath(name).drive
+            or is_system_file(PurePosixPath(name))):
+        return ""
+    return name
+
+
+def _month_hashes(source: Path) -> dict[str, str]:
+    """Every file in a month's own copy, as {sha256: the name the month reads it by}, a zip's contents included."""
+    found: dict[str, str] = {}
+
+    def from_zip(archive: Path, prefix: str) -> None:
+        with zipfile.ZipFile(archive) as bundle:
+            for member in bundle.infolist():
+                name = _name_in_zip(member)
+                if name:
+                    found.setdefault(hashlib.sha256(bundle.read(member)).hexdigest(), f"{prefix}{name}")
+
+    if source.is_file():
+        from_zip(source, "")
+        return found
+    for path in sorted(source.rglob("*")):
+        relative = PurePosixPath(path.relative_to(source).as_posix())
+        if not path.is_file() or is_system_file(relative):
+            continue
+        found.setdefault(file_hash(path), str(relative))
+        if path.suffix.lower() == ".zip":
+            try:
+                from_zip(path, f"{relative.with_suffix('')}/")
+            except zipfile.BadZipFile:
+                pass
+    return found
+
+
+def _holds(source: Path, name: str) -> bool:
+    """True when ``name`` is one of the month's own files, inside its folder: not inside a zip within it."""
+    if source.is_file():
+        with zipfile.ZipFile(source) as bundle:
+            return any(_name_in_zip(member) == name for member in bundle.infolist())
+    target = (source / name).resolve()
+    return target.is_file() and source.resolve() in target.parents
+
+
+def _unzip_except(archive: Path, destination: Path, leave_out: str) -> Path:
+    """Unpack a month given as a zip into a new run's copy, as ``intake.unzip_safely`` does, without ``leave_out``.
+
+    The file being replaced is simply not copied: nothing is deleted, here or anywhere else.
+    """
+    destination.mkdir(parents=True, exist_ok=True)
+    root = destination.resolve()
+    with zipfile.ZipFile(archive) as bundle:
+        for member in bundle.infolist():
+            name = _name_in_zip(member)
+            if not name or name == leave_out:
+                continue
+            target = (destination / Path(*PurePosixPath(name).parts)).resolve()
+            if root not in target.parents:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with bundle.open(member) as data, open(target, "wb") as sink:
+                shutil.copyfileobj(data, sink)
+    return destination
+
+
+def _run_folder_of(source: Path) -> Path | None:
+    """The run folder whose ``inputs`` hold this month's copy of its files, if the tool keeps them."""
+    for folder in [source, *source.parents]:
+        if folder.parent.name == "runs" and RUN_ID.fullmatch(folder.name):
+            return folder
+    return None
+
+
+def file_changes(source: Path) -> list[FileChange]:
+    """The files added to a month, or put in place of others, since it was first processed: none for most months."""
+    folder = _run_folder_of(source)
+    path = folder / CHANGES_FILE if folder else None
+    if path is None or not path.exists():
+        return []
+    return [FileChange(**change) for change in json.loads(path.read_text(encoding="utf-8"))]
+
+
+def add_files(settings: Settings, result: MonthResult, chosen: list[tuple[str, bytes]], replaces: str = "",
+              user: str = "") -> tuple[str, Path]:
+    """Copy a month's files into a new run with files added, or one put in place of another; return (run id, what to run).
+
+    The run it starts from is not touched: its files are copied, never changed, so the month can go
+    back to them (see ``earlier_files``). A replaced file is left out of the copy, and the change is
+    recorded with who made it and when; the workbook's Run notes tab prints it. Nothing is deleted.
+    A file that is already in the month, byte for byte, is refused rather than counted twice. Every
+    refusal comes before anything is made.
+    """
+    source = where_now(settings, result.source)
+    if not source.exists():
+        raise FileNotFoundError(f"{result.month_label}'s files are no longer at {source}. Add them again on the "
+                                "Add files page.")
+    chosen = [(name, data) for name, data in chosen if data]
+    if not chosen:
+        raise ValueError("Choose a file to add.")
+    if replaces and len(chosen) != 1:
+        raise ValueError("Put one file in place of another at a time.")
+    have = _month_hashes(source)
+    for name, data in chosen:
+        already = have.get(hashlib.sha256(data).hexdigest())
+        if already:
+            raise ValueError(f"{PurePosixPath(name).name} is already in {result.month_label}'s files, as {already}. "
+                             "Nothing was added.")
+    if replaces and replaces not in have.values():
+        raise ValueError(f"{replaces} is not one of {result.month_label}'s files.")
+    if replaces and not _holds(source, replaces):
+        raise ValueError(f"{replaces} came inside a zip, so it cannot be replaced on its own. Add the month's files "
+                         "again on the Add files page, with the new copy in place of the old.")
+
+    run_id, folder = new_run_folder(settings)
+    inputs = folder / "inputs"
+    if source.is_dir():
+        left_out = (source / replaces).resolve() if replaces else None
+        root = inputs / source.name
+        shutil.copytree(source, root, ignore=lambda where, names: [
+            name for name in names if left_out is not None and (Path(where) / name).resolve() == left_out])
+    else:
+        root = _unzip_except(source, inputs / source.stem, leave_out=replaces)
+    added = []
+    for name, data in chosen:
+        target = root / ADDED_FOLDER / (PurePosixPath(name.replace("\\", "/")).name or "file")
+        counter = 1
+        while target.exists():
+            target = target.with_name(f"{target.stem}_{counter}{target.suffix}")
+            counter += 1
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        added.append(target.relative_to(root).as_posix())
+    change = FileChange(at=f"{dt.datetime.now():%Y-%m-%d %H:%M}", by=user or current_user(), added=added,
+                        replaced=replaces, based_on=str(source))
+    history = file_changes(source) + [change]
+    files.write_text(folder / CHANGES_FILE, json.dumps([c.model_dump() for c in history], indent=1))
+    return run_id, root
+
+
+def earlier_files(settings: Settings, result: MonthResult) -> Path | None:
+    """The month's files as they were before the last file was added or replaced, if they are still kept."""
+    if not result.changes:
+        return None
+    path = where_now(settings, result.changes[-1].based_on)
+    return path if path.exists() else None
 
 
 # --------------------------------------------------------------------------- a month's files

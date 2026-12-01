@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # so `monthend
 
 from monthend import __version__, service  # noqa: E402
 from monthend.dates import month_key, month_label  # noqa: E402
+from monthend.fixes import Fix, file_to_replace, fix_for  # noqa: E402
 from monthend.intake import KIND_LABELS, is_system_file  # noqa: E402
 from monthend.models import SourceRef  # noqa: E402
 from monthend.money import fmt  # noqa: E402
@@ -319,7 +320,7 @@ def hold_focus(list_name: str, identity: str) -> None:
 
 
 def exclusion_controls(result: MonthResult, file: str, key: str, focus: tuple[str, str]) -> None:
-    """Leave a document out of the month (the one action that changes a figure), or put it back.
+    """Leave a document out of the month (apart from a new file, the one action that changes a figure), or put it back.
 
     ``focus`` is (list, item) to open again afterwards: leaving a document out moves its row.
     """
@@ -333,9 +334,9 @@ def exclusion_controls(result: MonthResult, file: str, key: str, focus: tuple[st
             update_month(result, "The document is back in the month.")
         return
     with st.expander("Leave this document out of the month", icon=":material/block:"):
-        st.caption("For a document that should not count: a true duplicate, or one sent by mistake. This is the one "
-                   "thing in the tool that changes a figure, so it needs a reason, and the reason prints on the report. "
-                   "You can put the document back at any time.")
+        st.caption("For a document that should not count: a true duplicate, or one sent by mistake. Apart from a new "
+                   "file, this is the one thing in the tool that changes a figure, so it needs a reason, and the reason "
+                   "prints on the report. You can put the document back at any time.")
         if gone:
             st.caption(":orange[:material/warning:] Not while the month's files are missing: add them again first.")
             return
@@ -466,6 +467,7 @@ def run_page() -> None:
                     "report. Whatever it cannot settle comes to you in step 2.")
         if remembered:
             unfinished(result)
+            month_files(result)
             next_up(remembered, result)
         offered = st.container()      # the first time: the month folders already here, drawn once the choice is known
 
@@ -1014,6 +1016,106 @@ def just_processed(result: MonthResult) -> None:
         parts.append(f"{len(result.resolved)} of {_month_name(result.previous_month)}'s exceptions cleared")
     show = st.success if accounts and reconciled == accounts else st.warning
     show(f"**{result.month_label}'s files are processed:** {', '.join(parts)}.", icon=":material/check_circle:")
+    change = st.session_state.pop("file_change", None)
+    if change and tuple(change["month"]) == (result.clinic_key, result.month):
+        now = {f.identity for f in result.report.exceptions}
+        cleared = [title for identity, title in change["before"].items() if identity not in now]
+        new = [f.title for f in result.report.exceptions if f.identity not in change["before"]]
+        said = (f"{plural(len(cleared), 'exception')} cleared: " + "; ".join(md(short(title)) for title in cleared) + "."
+                if cleared else "No exception cleared.")
+        if new:
+            said += f" {plural(len(new), 'new exception')}: " + "; ".join(md(short(title)) for title in new) + "."
+        st.info(f"**{md(change['what'])}.** {said}", icon=":material/upload_file:")
+
+
+# --------------------------------------------------------------------------- a file added or replaced later
+
+
+def fix_controls(result: MonthResult, finding) -> None:
+    """The file that would clear this exception, when a file can, with the means to add it here."""
+    fix = fix_for(finding)
+    if fix is None:
+        return
+    names = {row.name for row in result.inventory}
+    replaces = file_to_replace(finding, fix, result.ledger_file, names)
+    if fix.kind == "replace" and not replaces:          # its document is not among the month's files: add one
+        fix = Fix("add", fix.label.replace("Replace with", "Add"), fix.what)
+    with st.expander(fix.label, icon=":material/upload_file:"):
+        if fix.kind == "ledger":
+            st.caption(f"Book the entry in the accounting system first, then export the ledger again and add it here. "
+                       f"It takes the place of {md(replaces)}.")
+        elif replaces:
+            st.caption(f"It takes the place of {md(replaces)} in {result.month_label}'s files.")
+        else:
+            st.caption(f"It is added to {result.month_label}'s files.")
+        st.caption("The month is processed again in seconds, and your statuses and notes are kept. The files as they "
+                   "were are kept too, so this can be undone on the Add files page.")
+        add_and_process(result, key=f"fix-{slug(finding.identity)}", replaces=replaces, many=fix.kind == "add",
+                        button=fix.label)
+
+
+def month_files(result: MonthResult | None) -> None:
+    """For the month in hand: add a file that came late, or put a better copy in place of one, without the rest again."""
+    if result is None or not result.month:
+        return
+    with st.expander(f"Add or replace a file in {result.month_label}", icon=":material/upload_file:"):
+        st.caption("For a document that came after the month was processed, the ledger exported again once entries are "
+                   "booked, or a better copy of a document already here. Only the new file is needed. The month is "
+                   "processed again in seconds, and your statuses and notes are kept.")
+        names = sorted((row.name for row in result.inventory if row.kind != "other"),
+                       key=lambda name: (name != result.ledger_file, name.lower()))
+        kinds = {row.name: KIND_LABELS.get(row.kind, row.kind) for row in result.inventory}
+        replaces = st.selectbox("Does it take the place of a file already here?", [""] + names, key="replace-which",
+                                format_func=lambda name: f"{name} ({kinds.get(name, '')})" if name else
+                                "No: it is a new document")
+        add_and_process(result, key=f"month-files-{'replace' if replaces else 'add'}", replaces=replaces,
+                        many=not replaces, button="Replace it and process the month" if replaces else
+                        "Add and process the month")
+        if result.changes:
+            st.markdown("**Added or replaced since the month was first processed**")
+            for change in result.changes:
+                added = ", ".join(change.added)
+                st.caption(f"{change.at}, {md(change.by)}: " + (f"{md(change.replaced)} replaced by {md(added)}."
+                                                                if change.replaced else f"{md(added)} added."))
+            earlier = service.earlier_files(settings(), result)
+            if earlier is not None and st.button("Undo the last of these", key="undo-file-change",
+                                                 icon=":material/undo:"):
+                last = result.changes[-1]
+                what = (f"Back to {last.replaced} in place of {', '.join(last.added)}" if last.replaced else
+                        f"Back to the files before {', '.join(last.added)} was added")
+                process_files(result, service.start_run(settings(), earlier), what)
+
+
+def add_and_process(result: MonthResult, key: str, replaces: str, many: bool, button: str) -> None:
+    """Choose the file or files, then process the month again with them: in place of ``replaces``, if it is set."""
+    gone = files_gone(result)
+    fresh = st.session_state.get("files-added", 0)            # a new count after each addition empties the chooser
+    picked = st.file_uploader("The new file" + ("s" if many else ""), accept_multiple_files=many, key=f"{key}-{fresh}",
+                              label_visibility="collapsed")
+    picked = [item for item in (picked if many else [picked]) if item is not None]
+    if gone:
+        st.caption(":orange[:material/warning:] Not while the month's files are missing: add them again first.")
+    if not st.button(button, key=f"{key}-go", type="primary", icon=":material/upload_file:",
+                     disabled=gone or not picked):
+        return
+    try:
+        run_id, source = service.add_files(settings(), result, [(item.name, item.getvalue()) for item in picked],
+                                           replaces=replaces, user=user())
+    except (ValueError, FileNotFoundError) as error:
+        st.error(str(error), icon=":material/error:")
+        return
+    names = ", ".join(item.name for item in picked)
+    process_files(result, service.start_run(settings(), source, run_id=run_id),
+                  f"{names} in place of {replaces}" if replaces else f"Added {names}")
+
+
+def process_files(result: MonthResult, run_id: str, what: str) -> None:
+    """Follow a run of the month on the Add files page, then say on Exceptions what it cleared."""
+    st.session_state["file_change"] = {"month": (result.clinic_key, result.month), "what": what,
+                                       "before": {f.identity: f.title for f in result.report.exceptions}}
+    st.session_state["run"] = run_id
+    st.session_state["files-added"] = st.session_state.get("files-added", 0) + 1
+    st.switch_page(pages()["run"])
 
 
 def go_to(identity: str) -> None:
@@ -1060,6 +1162,7 @@ def one_at_a_time(result: MonthResult, shown: list, listed: list, notes: list, v
                               for name, debit, credit in finding.entry.lines], hide_index=True, placeholder="",
                              column_config={"Debit": money_column("Debit"), "Credit": money_column("Credit")})
                 st.caption("The tool never posts to the ledger. Book the entry yourself only if you agree with it.")
+            fix_controls(result, finding)
             if finding.sources:
                 st.caption("Source: " + md(finding.source_text()))
             if finding in notes:
@@ -1108,6 +1211,11 @@ def decide(result: MonthResult, finding, shown: list, index: int, view: str) -> 
         st.markdown("**Your decision**")
         st.caption("Remembered from month to month. The status decides where the exception sits and whether it "
                    f"comes back next month. {STATUS_LIMIT} Your note prints beside it in the workbook and on the report.")
+        fix = fix_for(finding)
+        if fix is not None:
+            booked = "the entry is booked and " if fix.kind == "ledger" else ""
+            st.caption(f":material/info: Marking this Resolved records your decision only: the figures show it until "
+                       f"{booked}{fix.what} is added, above.")
         options = service.ALLOWED_STATUSES
         months = plural(settings().review_months, "month")
         status = st.radio("Status", options, index=status_choice(finding), horizontal=True,

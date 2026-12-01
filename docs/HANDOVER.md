@@ -108,6 +108,9 @@ Things to know:
 - **Nothing drops off the list by itself.** An item goes away when the month's files clear
   it (the missing invoice arrives, the correcting entry is booked) or when you mark it
   Resolved. Otherwise it comes back next month, marked with the month it was first raised.
+- **Where a file would clear an item, the item offers it.** "Add the invoice", "Replace with
+  the full statement" or "Add the updated ledger export" sits under its suggested step. See
+  *Adding a file that came late* below.
 - **If the figures behind an item change**, it comes back as *Changed*, with your earlier
   note, so an old decision is never applied to a new amount.
 
@@ -116,8 +119,28 @@ Things to know:
 If a document should not count (a true duplicate, something sent by mistake), open it on the
 **Exceptions** or **Invoice log** page and use **Leave this document out of the month**. You
 must give a reason, and the reason prints on the report. If the document is already in the
-ledger, the tool suggests the entry to reverse it. This is the only thing in the tool that
-changes a figure. You can put a document back the same way.
+ledger, the tool suggests the entry to reverse it. Apart from a new file, this is the only
+thing in the tool that changes a figure. You can put a document back the same way.
+
+### Adding a file that came late, or a better copy
+
+Most exceptions are cleared by evidence, not by a status. When the missing invoice arrives,
+the bank sends the full statement, or you have booked the entries the tool suggested, give
+the tool that one file. You do not need to add the month's files again.
+
+- **On the exception:** an item a file would clear has a button for it under its suggested
+  step: **Add the invoice**, **Replace with the full statement**, **Add the updated ledger
+  export**, and so on. For the ledger, book the entries in the accounting system first, then
+  export the ledger again; the new export takes the place of the old one.
+- **On Add files:** **Add or replace a file in** the month in hand takes any file, and asks
+  whether it takes the place of one already there.
+
+The month is processed again in seconds. Your statuses, notes and documents left out are
+kept, and the Exceptions page says which exceptions the file cleared. The tool keeps the
+month's files as they were: nothing is overwritten. A file put in place of another is
+recorded, with who did it and when, on the workbook's Run notes tab, and **Undo the last of
+these** on Add files goes back to the files before it. A file that is already in the month is
+refused, and the same invoice saved again under another name is counted once.
 
 ## What it does when something is wrong with the files
 
