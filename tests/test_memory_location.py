@@ -46,6 +46,19 @@ def _old_memory(tool: Path) -> None:
     (tool / "workspace" / "readings" / "abc.ai-claude.json").write_text("{}", encoding="utf-8")
 
 
+def test_the_tests_never_see_a_real_key_or_the_shells_reading_switches(tmp_path, monkeypatch):
+    """Set up for the whole run in conftest.py: a key in a .env never reaches a test."""
+    assert os.environ["ANTHROPIC_API_KEY"] == ""
+    assert "MONTHEND_USE_AI" not in os.environ and "MONTHEND_USE_OCR" not in os.environ
+    (tmp_path / ".env").write_text("ANTHROPIC_API_KEY=sk-ant-looks-real\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    settings.load_env()
+    assert os.environ["ANTHROPIC_API_KEY"] == ""
+    found = get_settings()
+    assert not found.api_key_present and not found.use_ai
+    assert found.ai_enabled and found.ocr_enabled             # saved AI readings are still used
+
+
 def test_the_memory_is_in_documents_whatever_folder_the_tool_is_in(computer, tmp_path):
     assert get_settings().workspace == tmp_path / "Documents" / "Month-end close"
     assert settings.settings_file() == tmp_path / "Settings" / "MonthEndTool" / ".env"

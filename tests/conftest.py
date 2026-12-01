@@ -32,11 +32,19 @@ SAVED_READINGS = Path(__file__).resolve().parent / "fixtures" / "readings"
 
 
 def pytest_configure(config):
-    """The tests never use, or copy into, the memory and settings of the computer they run on."""
+    """The tests never use, or copy into, the memory and settings of the computer they run on.
+
+    Nor do they depend on the shell: no real AI key reaches them (a ``.env`` never overrides a
+    value already set, even an empty one), so no test can call the AI service, and the
+    reading switches are back at their defaults. A test that needs a key or a switch sets it.
+    """
     hold = Path(tempfile.mkdtemp(prefix="monthend-tests-"))
     config._monthend_hold = hold
     os.environ["MONTHEND_WORKSPACE"] = str(hold / "memory")
     os.environ["MONTHEND_SETTINGS_FOLDER"] = str(hold / "settings")
+    os.environ["ANTHROPIC_API_KEY"] = ""
+    for switch in ("MONTHEND_USE_AI", "MONTHEND_USE_OCR"):
+        os.environ.pop(switch, None)
 
 
 def pytest_unconfigure(config):

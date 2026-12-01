@@ -42,7 +42,6 @@ def app_workspace(rehearsal, tmp_path, monkeypatch):
     copy = tmp_path / "workspace"
     shutil.copytree(rehearsal.settings.workspace, copy)
     monkeypatch.setenv("MONTHEND_WORKSPACE", str(copy))
-    monkeypatch.setenv("MONTHEND_USE_AI", "0")
     return copy
 
 
@@ -320,7 +319,6 @@ def test_month_folders_beside_the_tool_are_offered_earliest_first(tmp_path):
 
 def test_the_first_run_offers_the_month_already_in_the_tools_folder(tmp_path, monkeypatch):
     monkeypatch.setenv("MONTHEND_WORKSPACE", str(tmp_path / "empty"))
-    monkeypatch.setenv("MONTHEND_USE_AI", "0")
     started = []
     monkeypatch.setattr(service, "start_run", lambda settings, source, run_id=None, refresh=False: started.append(
         (Path(source), settings.use_ai, refresh)) or "a-run")
@@ -331,7 +329,7 @@ def test_the_first_run_offers_the_month_already_in_the_tools_folder(tmp_path, mo
     starter.click().run()
     assert not at.exception, [str(e.value) for e in at.exception]
     [(source, use_ai, refresh)] = started
-    assert (use_ai, refresh) == (False, False)             # no AI when it is switched off, saved readings reused
+    assert (use_ai, refresh) == (False, False)             # no AI calls without a key, saved readings reused
     # The run reads the tool's own copy, kept in its memory, so the tool's folder can move afterwards.
     assert source.is_relative_to(tmp_path / "empty" / "runs") and source.name == SEPTEMBER.name
     assert (source / "GL_Export_Sep2026.xlsx").read_bytes() == (SEPTEMBER / "GL_Export_Sep2026.xlsx").read_bytes()
@@ -352,7 +350,6 @@ def _set_up_then_add_files(ui: str) -> None:
 
 def test_a_reading_choice_on_set_up_applies_to_the_next_run_only(tmp_path, monkeypatch):
     monkeypatch.setenv("MONTHEND_WORKSPACE", str(tmp_path / "empty"))
-    monkeypatch.setenv("MONTHEND_USE_AI", "0")
     started = []
     monkeypatch.setattr(service, "start_run", lambda settings, source, run_id=None, refresh=False: started.append(
         refresh) or "a-run")
