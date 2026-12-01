@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from decimal import ROUND_HALF_UP, Decimal
 
+from .. import currency
 from ..dates import parse_date
 
 from ..models import Finding, InvoiceDoc, Ledger, SourceRef
@@ -196,15 +197,18 @@ def invoice_findings(
                 sources=[doc.ref()],
             ))
 
-        if doc.currency != "CAD":
-            converted = record is not None and record.amounts_from == "ledger" and record.posting_entry
+        home = profile.currency
+        if doc.currency != home:
+            findings.append(_foreign_currency(doc, record, who, home))
+        elif doc.currency_note:
+            # Read as the clinic's own currency, but something on the page suggests another.
             findings.append(Finding(
-                rule="foreign_currency", family="invoices", scope="document", severity="info" if converted else "action",
-                identity=f"foreign_currency:{vendor_key(doc.vendor)}:{norm_number(doc.number)}",
-                title=(f"{who}: billed in {doc.currency} ({fmt(doc.total)}); the log uses the CAD {fmt(record.total)} the "
-                       f"ledger paid (entry {record.posting_entry})" if converted else
-                       f"{who}: billed in {doc.currency}; amounts are shown as printed, not converted"),
-                suggestion="" if converted else "Enter the Canadian dollar amount actually paid.",
+                rule="currency_unclear", family="invoices", scope="document", severity="info",
+                identity=f"currency_unclear:{vendor_key(doc.vendor)}:{norm_number(doc.number) or doc.file}",
+                title=f"{who}: check which currency it is billed in",
+                detail=doc.currency_note,
+                suggestion=(f"If it is billed in another currency, the amount to count is what was paid in {home}: "
+                            "check the ledger entry against the bank."),
                 sources=[doc.ref()],
             ))
         if doc.previous_balance and doc.previous_balance > 0:
@@ -328,6 +332,42 @@ def invoice_findings(
     if read_once is not None:
         findings.append(read_once)
     return findings
+
+
+def _foreign_currency(doc: InvoiceDoc, record: InvoiceRecord | None, who: str, home: str) -> Finding:
+    """An invoice billed in another currency: counted at what the ledger paid in the clinic's own, or flagged if it cannot be.
+
+    A ledger entry with the very figure the invoice prints has not been converted: 1,000.00 US
+    dollars is not 1,000.00 Canadian dollars.
+    """
+    identity = f"foreign_currency:{vendor_key(doc.vendor)}:{norm_number(doc.number)}"
+    converted = record is not None and record.amounts_from == "ledger" and record.posting_entry
+    doubt = f" {doc.currency_note}" if doc.currency_note else ""
+    if converted:
+        return Finding(
+            rule="foreign_currency", family="invoices", scope="document", severity="info", identity=identity,
+            title=(f"{who}: billed in {doc.currency} ({fmt(doc.total)}); the log uses the {home} {fmt(record.total)} the "
+                   f"ledger paid (entry {record.posting_entry})"),
+            detail=doubt.strip(), sources=[doc.ref()],
+        )
+    if record is not None and record.posting_entry and doc.total is not None and record.total == doc.total:
+        return Finding(
+            rule="foreign_currency", family="invoices", scope="document", identity=identity,
+            title=(f"{who}: billed in {doc.currency} {fmt(doc.total)}, and ledger entry {record.posting_entry} books the "
+                   f"same figure in {home}: it looks unconverted"),
+            detail=(f"{fmt(doc.total)} {currency.name(doc.currency)} is not {fmt(doc.total)} {currency.name(home)}. "
+                    "The amounts shown are the invoice's." + doubt),
+            suggestion=(f"Check the entry against what the bank paid. If it was booked at the invoice's figure, it can be "
+                        f"corrected to the {home} amount paid."),
+            amount=doc.total, sources=[doc.ref()],
+        )
+    return Finding(
+        rule="foreign_currency", family="invoices", scope="document", identity=identity,
+        title=f"{who}: billed in {doc.currency}; amounts are shown as printed, not converted",
+        detail=doubt.strip(),
+        suggestion=f"Enter the amount actually paid in {currency.name(home)}.",
+        sources=[doc.ref()],
+    )
 
 
 def read_once_note(single_readings: list[str], read_alone: list[str], period_end) -> Finding | None:

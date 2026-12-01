@@ -28,6 +28,7 @@ from ..cache import ReadingCache
 from ..intake import Inventory, Item
 from ..models import Contract, Finding, InvoiceDoc, SourceRef
 from ..settings import Settings
+from . import office
 from .ai import PROMPT_VERSION, AIReader
 from .contract_text import read_contract_text
 from .invoice_text import read_invoice, split_invoices
@@ -61,11 +62,13 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
     for item in invoice_items:
         try:
             groups = split_invoices(item.pages) if item.pages else []
-            local[item.name] = read_invoice(groups[0], item.name, item.read_by, sha=item.sha) if groups else None
+            local[item.name] = read_invoice(groups[0], item.name, item.read_by, sha=item.sha,
+                                            home=settings.currency) if groups else None
             for group in groups[1:]:
                 first = group[0].number
                 more.setdefault(item.name, []).append(
-                    read_invoice(group, f"{item.name}#p{first}", item.read_by, sha=f"{item.sha}#p{first}"))
+                    read_invoice(group, f"{item.name}#p{first}", item.read_by, sha=f"{item.sha}#p{first}",
+                                 home=settings.currency))
         except Exception:
             local[item.name] = None
     local_contracts: dict[str, Contract | None] = {}
@@ -97,7 +100,7 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
     for kind, item in wanted:
         if not settings.ai_enabled:
             break                  # switched off: no AI reading at all, saved or new
-        saved = cache.get(item.sha, f"ai-{kind}-{settings.model}", PROMPT_VERSION) if item.sha else None
+        saved = cache.get(item.sha, _ai_key(kind, settings), PROMPT_VERSION) if item.sha else None
         if saved is not None:
             out.ai_from_cache += 1
             if kind == "invoice":
@@ -120,7 +123,7 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
             try:
                 turns = [page.turned for page in item.pages]
                 if kind == "invoice":
-                    reading = reader.read_invoice(item.path, item.name, item.sha, turns=turns)
+                    reading = reader.read_invoice(item.path, item.name, item.sha, turns=turns, text=_typed_text(item))
                 else:
                     # A typed contract goes as its exact text. One with any scanned page goes as
                     # pictures of every page, so a signed amendment scanned onto the end is seen.
@@ -146,7 +149,7 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
             done_count += 1
             if reading is not None:
                 if item.sha:
-                    cache.put(item.sha, f"ai-{kind}-{settings.model}", PROMPT_VERSION, reading.model_dump(mode="json"))
+                    cache.put(item.sha, _ai_key(kind, settings), PROMPT_VERSION, reading.model_dump(mode="json"))
                 for target in [item] + same_file.get((kind, item.sha), []):
                     own = reading if target is item else reading.model_copy(update={"file": target.name}, deep=True)
                     if kind == "invoice":
@@ -237,6 +240,24 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
     return out
 
 
+def _ai_key(kind: str, settings: Settings) -> str:
+    """Where an AI reading is kept. An invoice's reading depends on the Default currency (a bare "$" is that currency),
+    so one made under another is not used; under CAD the key is what it always was."""
+    if kind == "invoice" and settings.currency != "CAD":
+        return f"ai-{kind}-{settings.model}-{settings.currency}"
+    return f"ai-{kind}-{settings.model}"
+
+
+def _typed_text(item: Item) -> str:
+    """A typed Word or Excel file's words for the AI reader, cells separated by " | "; "" for any other file."""
+    if item.read_by != "text" or item.path.suffix.lower() not in office.SUFFIXES:
+        return ""
+    try:
+        return office.read(item.path).text
+    except office.NotReadable:
+        return ""
+
+
 BOTH_SWITCHED_OFF = ("A scan or photo. Text recognition on this computer and the AI reader are both switched off in "
                      "settings, so it was not read.")
 
@@ -306,6 +327,10 @@ def settle_invoice(local: InvoiceDoc | None, ai: InvoiceDoc | None, image_only: 
         differences.append(f"invoice number (OCR {local.number or 'none'}, AI {ai.number or 'none'})")
     if not _same(local.date, ai.date):
         differences.append(f"date (OCR {local.date}, AI {ai.date})")
+    if local.currency != ai.currency:
+        differences.append(f"currency (OCR {local.currency}, AI {ai.currency})")
+    elif local.currency_note and not ai.currency_note:
+        ai.currency_note = local.currency_note     # what the page suggested about its currency stands
     for label, left, right in (("subtotal", local.subtotal, ai.subtotal), ("total", local.total, ai.total),
                                ("tax", local.tax_total, ai.tax_total)):
         if not _same(left, right):

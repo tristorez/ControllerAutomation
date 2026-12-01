@@ -43,7 +43,7 @@ def pytest_configure(config):
     os.environ["MONTHEND_WORKSPACE"] = str(hold / "memory")
     os.environ["MONTHEND_SETTINGS_FOLDER"] = str(hold / "settings")
     os.environ["ANTHROPIC_API_KEY"] = ""
-    for switch in ("MONTHEND_USE_AI", "MONTHEND_USE_OCR"):
+    for switch in ("MONTHEND_USE_AI", "MONTHEND_USE_OCR", "MONTHEND_CURRENCY"):
         os.environ.pop(switch, None)
 
 

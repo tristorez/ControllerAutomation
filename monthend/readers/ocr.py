@@ -25,6 +25,7 @@ from pathlib import Path
 from .words import Page, Word, split_glued_amounts
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".webp", ".heic", ".heif"}
+_OFFICE = {".docx", ".docm", ".xlsx", ".xlsm"}   # monthend.readers.office.SUFFIXES
 
 # PDFium is not safe to call from several threads at once.
 _PDF_LOCK = threading.Lock()
@@ -202,12 +203,20 @@ def pages_with_hidden_text(path: Path) -> set[int]:
 
 
 def page_images(path: Path, turns: list[int] | None = None) -> list:
-    """The pictures to read for a file: one per PDF or TIFF page, or the image itself.
+    """The pictures to read for a file: one per PDF or TIFF page, the image itself, or the pictures in a Word file.
 
     ``turns`` gives, page by page, the degrees each picture was turned to be read the right
     way up (see ``read_upright``), so a second reader is shown the page as the first one read it.
     """
-    images = render_pdf(path) if path.suffix.lower() == ".pdf" else open_images(path)
+    suffix = path.suffix.lower()
+    if suffix == ".pdf":
+        images = render_pdf(path)
+    elif suffix in _OFFICE:
+        from . import office
+
+        images = office.page_pictures(path)    # a scan pasted into a Word file; a typed one drawn as pages
+    else:
+        images = open_images(path)
     if turns:
         images = [image.rotate(turn, expand=True) if turn else image
                   for image, turn in zip(images, list(turns) + [0] * len(images))]

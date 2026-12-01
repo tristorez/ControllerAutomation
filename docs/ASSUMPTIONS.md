@@ -159,3 +159,26 @@ Each one says what would change it. I put some of them to Dana and Marcus by ema
     contracts, and the rest grouped by category, is what I need for now." If he later sends the
     plan, or its key categories and targets, each clinic's report can show actual spend against
     plan.
+
+## Currencies, and invoices sent as Word or Excel files
+
+35. **Amounts are in Canadian dollars, the tool's default currency (a setting), unless an
+    invoice says otherwise.** An invoice billed in another currency counts at the
+    Canadian-dollar amount the ledger paid for it.
+36. **An invoice's currency is read from a code or sign printed with its amounts or its total**
+    (USD, US$, €, £, CHF…), or from a line such as "All amounts in US dollars". A bare "$" is
+    the default currency. A currency named only elsewhere on the page, or a vendor address in
+    the United States on a bill whose amounts carry only "$", does not change it: it is read as
+    the default currency, with a note to check.
+37. **A foreign-currency invoice whose ledger entry has the same figure as the invoice is
+    flagged:** the entry looks unconverted.
+38. **European amounts (1.234,56) and Swiss amounts (1'234.56) are read,** with or without a
+    sign attached (€1.234,56). Item 33 still holds: "1,234,56" is not read as an amount.
+39. **Invoices and contracts sent as Word (.docx) or Excel (.xlsx) files are read like typed
+    PDFs,** but only when the file itself says it is one: a heading such as Invoice or Credit
+    note, with an invoice number or a total due. Never because of the folder it is in: a
+    spreadsheet that lists several invoices, a payroll register, a price list, a purchase order or
+    a cost plan is not used, and never sent to the AI reader. A scan pasted into a Word file is
+    read by OCR. Older formats (.doc, .xls, .rtf, .odt, Pages, Numbers) are listed as not used,
+    asking for a .docx, .xlsx or PDF copy. A bank statement made in Word or Excel is not used:
+    statements come from the bank's PDF.

@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from .cache import ReadingCache, file_hash, pages_from_json, pages_to_json
-from .readers import ocr
+from .readers import office, ocr
 from .readers.ledger import looks_like_ledger
 from .readers.statement import looks_like_statement
 from .readers.words import TYPED_PAGE_WORDS, Page, fit_to_page, has_text_layer, pages_without_text, pdf_pages
@@ -31,6 +31,7 @@ KIND_LABELS = {
     "other": "Not used",
 }
 
+STATEMENT_IN_OFFICE = "This looks like a bank statement saved as a Word or Excel file"
 _SYSTEM_NAMES = {".ds_store", "thumbs.db", "desktop.ini"}
 # How a spreadsheet that cannot be opened at all is noted, so the run can name it if no ledger export is found.
 SPREADSHEET_UNOPENED = "This spreadsheet could not be opened"
@@ -48,7 +49,8 @@ class Item:
     name: str                    # path relative to the month's folder, with forward slashes
     sha: str
     kind: str
-    read_by: str = ""            # "text", "ocr:<engine>", "text+ocr:<engine>", "text+scan", "spreadsheet" or "" (not read)
+    read_by: str = ""            # "text" (a typed PDF, Word or Excel file), "ocr:<engine>", "text+ocr:<engine>", "text+scan",
+                                 # "spreadsheet" (a ledger or workbook) or "" (not read)
     pages: list[Page] = field(default_factory=list)
     note: str = ""
     plain: str = ""              # the words of a file that is text already (an email saved as .txt or .eml)
@@ -223,8 +225,15 @@ def _classify(path: Path, name: str, cache: ReadingCache, use_ocr: bool = True) 
             return Item(path, name, sha, "ledger", read_by="spreadsheet")
         if _looks_like_tracking_workbook(path):
             return Item(path, name, sha, "workbook", read_by="spreadsheet")
+        # A vendor may send its invoice as a spreadsheet: it is read like a typed PDF, if it says it is one.
+        sent = _office_item(path, name, sha, cache, use_ocr)
+        if sent.kind in {"invoice", "contract"}:
+            return sent
         return Item(path, name, sha, "other", read_by="spreadsheet",
-                    note="A spreadsheet, but neither a ledger export nor the tracking workbook.")
+                    note=sent.note or "A spreadsheet, but not a ledger export, the tracking workbook or an invoice.")
+
+    if suffix in office.WORD:
+        return _office_item(path, name, sha, cache, use_ocr)
 
     if suffix in {".txt", ".md"}:
         # A covering email saved as text is shown beside the results, like one saved as a PDF.
@@ -260,13 +269,54 @@ def _classify(path: Path, name: str, cache: ReadingCache, use_ocr: bool = True) 
         return Item(path, name, sha, "other", read_by="spreadsheet",
                     note="A CSV file, but not a ledger export (no Date, Account, Debit and Credit columns).")
 
-    if suffix == ".xls":
+    if suffix in office.SAVE_AS:
+        better = ".xlsx" if suffix in {".xls", ".ods", ".numbers"} else ".docx"
         return Item(path, name, sha, "other",
-                    note="An old-format Excel file (.xls). Open it in Excel, save it as .xlsx, and run the month again.")
+                    note=f"This is {office.SAVE_AS[suffix]}, which the tool does not read. Open it, save it as {better} "
+                         "or as a PDF, add that to the month's files, and process the month again.")
 
-    if suffix in {".docx", ".doc", ".msg", ".rtf", ".html", ".htm"}:
+    if suffix in {".msg", ".html", ".htm"}:
         return Item(path, name, sha, "other", note=f"{suffix} files are not read yet; open it and enter it by hand if it matters.")
     return Item(path, name, sha, "other", note="Not a kind of file this tool reads.")
+
+
+def _office_item(path: Path, name: str, sha: str, cache: ReadingCache, use_ocr: bool) -> Item:
+    """A Word or Excel file: its words, laid out as on a page, and what it is.
+
+    Its words are exact, like a typed PDF's. A file whose content is a scan or photo pasted in
+    is read from its pictures by OCR, like a scan. It is an invoice or a contract only if its own
+    words say so (see ``office.why_not_one_invoice``), whatever folder it is in. A bank statement
+    is read from the bank's own PDF, never from a copy made in Word or Excel.
+    """
+    try:
+        layout = office.read(path)
+    except office.NotReadable as error:
+        return Item(path, name, sha, "other", note=str(error))
+    read_by, pages, problem = read_words(path, sha, cache, use_ocr=use_ocr, layout=layout)
+    text = "\n".join(page.text() for page in pages)
+    # What it is comes from its own words, never from its folder: a spreadsheet or a Word file in the
+    # month's folder is more often a working paper than a bill, and what is not shown to be a bill is
+    # never read as one, nor offered to the AI reader.
+    kind, why = classify_text(text)
+    if office.is_pictures(layout):
+        if not pages:
+            return Item(path, name, sha, "other", read_by=read_by, note=(
+                (problem or "A scan or photo pasted into this file, and nothing could be read from it.")
+                + " Save the scan itself, or this file as a PDF, into the month's invoices folder to have it read."))
+    elif kind in {"invoice", "other"}:
+        not_one = office.why_not_one_invoice(layout)
+        kind, why = ("other", not_one) if not_one else ("invoice", "")
+    if kind == "statement":
+        return Item(path, name, sha, "other", read_by=read_by,
+                    note=f"{STATEMENT_IN_OFFICE}. Statements are read from the bank's own PDF statement: add that to the "
+                         "month's files.")
+    if kind == "cover_note":
+        return Item(path, name, sha, kind, read_by=read_by, plain=layout.text.strip(), note=why)
+    if kind == "other":
+        if office.is_pictures(layout):
+            why += " If it is a bill, save the scan itself, or this file as a PDF, into the month's invoices folder."
+        return Item(path, name, sha, kind, read_by=read_by, note=problem or why)    # its words are not kept: not used
+    return Item(path, name, sha, kind, read_by=read_by, pages=pages, note=problem or why)
 
 
 def _plain_text(path: Path, limit: int = 200_000) -> str:
@@ -311,8 +361,10 @@ def _email_text(path: Path) -> tuple[str, list[str]]:
     return "\n".join(head) + "\n\n" + body, attached
 
 
-def read_words(path: Path, sha: str, cache: ReadingCache, use_ocr: bool = True) -> tuple[str, list[Page], str]:
-    """Words with positions for a PDF or picture: each page's text layer where it has one, otherwise OCR.
+def read_words(path: Path, sha: str, cache: ReadingCache, use_ocr: bool = True,
+               layout: office.Layout | None = None) -> tuple[str, list[Page], str]:
+    """Words with positions for a PDF, a picture, or a Word or Excel file: each page's text layer where it has one,
+    otherwise OCR.
 
     Returns (how it was read, pages, problem). How it was read is "text", "ocr:<engine>",
     "text+ocr:<engine>" for a PDF with typed pages and scanned ones, "text+scan" for such a
@@ -321,10 +373,23 @@ def read_words(path: Path, sha: str, cache: ReadingCache, use_ocr: bool = True) 
     in it, used only when this computer cannot read the scan itself. OCR results are cached
     by file hash. With ``use_ocr`` False (local OCR switched off in settings) no OCR is run
     and no saved OCR reading is used.
+
+    A Word or Excel file is read as "text" from its own words, laid out as on a page; one whose
+    content is a scan or photo pasted in is read by OCR from its pictures, like a scan. ``layout``
+    is the file already laid out, when the caller has it.
     """
     engine = ocr.default_engine() if use_ocr else None
     no_engine = "no local OCR is installed" if use_ocr else "local OCR is switched off in settings"
     typed: list[Page] = []
+    if path.suffix.lower() in office.SUFFIXES:
+        try:
+            layout = layout or office.read(path)
+        except office.NotReadable as error:
+            return "", [], str(error)
+        if not office.is_pictures(layout):
+            return "text", layout.pages, layout.note
+        if engine is None:
+            return "", [], f"A scan or photo pasted into this file, and {no_engine}; it needs the AI reader."
     if path.suffix.lower() == ".pdf":
         try:
             typed = pdf_pages(path)

@@ -93,6 +93,23 @@ With both off, every scan and photo is listed for the controller to enter by han
 switches are `MONTHEND_USE_AI=0` and `MONTHEND_USE_OCR=0` in a settings file, or `--no-ai`
 and `--no-ocr` for one run on the command line.
 
+**The default currency.** The Set up page has a Default currency, CAD unless changed (the
+setting `MONTHEND_CURRENCY`). It is the currency the ledger is kept in, and the one an invoice
+is taken to be in when it names none: a bare "$" is that currency. An invoice billed in another
+currency (a code or sign printed with its amounts or total: USD, US$, €, £) is read as printed,
+counted at what the ledger paid for it, and flagged; one whose ledger entry has the invoice's
+own figure is flagged as unconverted. A currency named only elsewhere on the page, or a vendor
+address in the United States on a bill in plain "$", is a note to check, not a decision.
+
+**Word and Excel files.** An invoice or contract sent as a Word file (.docx) or a spreadsheet
+(.xlsx) is read like a typed PDF: its words are laid out as on a page and read by the same
+readers, and the AI reader, when it is needed, is given its words. A scan pasted into a Word
+file is read by OCR. A Word or Excel file counts as a bill only when its own content says so (a
+heading such as Invoice or Credit note, with an invoice number or a total due), never because of
+the folder it is in: an aged payables list, a payroll register, a price list, a purchase order or
+a cost plan kept in the month's folder is not used, and is never offered to the AI reader. Older formats (.doc, .xls, .rtf, .odt, Pages, Numbers) are listed as not
+used, with a request for a .docx, .xlsx or PDF copy. Nothing extra is installed for this.
+
 ## How it works
 
 ```
@@ -195,6 +212,12 @@ from the bank, a payment whose memo names no invoice, and a covering email saved
 sloping a few degrees, a searchable PDF whose scanner misread the invoice number, a
 multi-page TIFF, a picture on a transparent background, and a vendor name that lost a space
 in text recognition. `test_switches.py` checks that each reader, switched off, is not used.
+`test_office_files.py` writes every typed September invoice out as a Word file and as a
+spreadsheet and checks each reads as its PDF does, along with what Word keeps but does not print
+(tracked deletions, hidden text, a field's code), a scan pasted into Word, formulas never worked
+out and the formats the tool does not read. `test_currency.py` covers bills in US dollars, euros
+and pounds, a Canadian bill whose footer mentions US dollars, a US vendor billing in plain "$",
+a US-dollar bill booked in the ledger at its own figure, and the Default currency setting.
 
 ## What it does not do yet
 
@@ -204,7 +227,7 @@ in text recognition. `test_switches.py` checks that each reader, switched off, i
   on a real desktop.
 - It has seen one clinic, one bank's statement layout and one ledger export format. The
   first month for each new clinic should be treated as a pilot.
-- An invoice that covers several clinics, a part-month contract charge, an invoice in another
-  currency, and invoices sent as Word, Excel or email files are flagged for the controller
-  rather than handled.
+- An invoice that covers several clinics, a part-month contract charge, and invoices sent as
+  email files (.msg) are flagged for the controller rather than handled. An invoice in another
+  currency is counted at what the ledger paid; the tool does not look up exchange rates.
 - It never posts to the ledger. It suggests entries; the controller books them.

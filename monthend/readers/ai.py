@@ -22,6 +22,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from .. import currency as currency_codes
 from ..dates import parse_date
 from ..models import BalanceGap, BankLine, BankStatement, Contract, ContractTerm, InvoiceDoc, InvoiceLine, TaxLine
 from ..money import ZERO, parse_money, parse_number
@@ -160,6 +161,7 @@ _INVOICE_PROMPT = """Transcribe this vendor document into the fields requested.
 Rules:
 - Copy what is printed. Do not calculate, infer or correct anything. If a value is covered, cut off or illegible, return null for it and name it in not_legible.
 - Amounts: digits exactly as printed, without the currency sign (for example 1,248.00). For a credit note give amounts as printed; do not add minus signs.
+- currency: the currency code if the document prints one or a sign that names one (USD for "US$", EUR for "€", GBP for "£"); "$" if its amounts carry only a dollar sign; null if it shows none.
 - Dates: YYYY-MM-DD.
 - bill_to: the full customer or service-address block, lines joined with commas.
 - taxes: one entry per tax line printed, with its label as printed (for example "HST 13%"), even if its amount is hidden.
@@ -287,11 +289,22 @@ class AIReader:
 
     # ---- documents
 
-    def read_invoice(self, path: Path, name: str, sha: str = "", turns: list[int] | None = None) -> InvoiceDoc | None:
-        parsed = self._ask(_picture_blocks(path, turns) + [{"type": "text", "text": _INVOICE_PROMPT}], _Invoice, name)
+    def read_invoice(self, path: Path, name: str, sha: str = "", turns: list[int] | None = None,
+                     text: str = "") -> InvoiceDoc | None:
+        """An invoice from pictures of its pages, or from ``text``: the words of a typed Word or Excel file.
+
+        A Word or Excel file goes as its words, set out line by line with its cells
+        separated by " | ", since there is no printed page to show.
+        """
+        if text.strip():
+            content = [{"type": "text", "text": f"{_INVOICE_PROMPT}\n\nThe document, as the text of the Word or Excel file "
+                                                f"it was sent as (cells separated by |):\n\n{text}"}]
+        else:
+            content = _picture_blocks(path, turns) + [{"type": "text", "text": _INVOICE_PROMPT}]
+        parsed = self._ask(content, _Invoice, name)
         if parsed is None:
             return None
-        return invoice_from_ai(parsed.model_dump(), name, sha)
+        return invoice_from_ai(parsed.model_dump(), name, sha, home=self.settings.currency)
 
     def read_contract(self, path: Path, name: str, page_texts: list[str], sha: str = "",
                       turns: list[int] | None = None) -> Contract | None:
@@ -370,7 +383,7 @@ def _tax_kind(label: str) -> str:
     return "other"
 
 
-def invoice_from_ai(data: dict, name: str, sha: str = "") -> InvoiceDoc:
+def invoice_from_ai(data: dict, name: str, sha: str = "", home: str = currency_codes.DEFAULT) -> InvoiceDoc:
     """Convert the model's answer to an ``InvoiceDoc`` and run the same completion and checks as any reading."""
     from .invoice_text import _negate, _service_month, check_invoice
 
@@ -381,8 +394,7 @@ def invoice_from_ai(data: dict, name: str, sha: str = "") -> InvoiceDoc:
     doc.date = parse_date(data.get("invoice_date"))
     doc.due_date = parse_date(data.get("due_date"))
     doc.bill_to = (data.get("bill_to") or "").strip()
-    currency = (data.get("currency") or "CAD").upper()
-    doc.currency = "USD" if "US" in currency else ("CAD" if "CA" in currency or currency in {"$", ""} else currency[:3])
+    doc.currency = currency_codes.from_answer(data.get("currency"), home)
     for line in data.get("line_items") or []:
         # Quantities, unit prices and rates keep every decimal printed; only amounts are cents.
         doc.lines.append(InvoiceLine(

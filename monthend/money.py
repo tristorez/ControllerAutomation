@@ -22,6 +22,29 @@ _PRINTED = re.compile(r"^\(?-?\$?(?:\d{1,3}(?:,\d{3})*|\d+)\.\d{2}\)?-?$")
 _SPACES = "  \u00a0\u202f"
 _PRINTED_FR = re.compile(r"^\(?-?(?:\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+),\d{2}(?:[ \u00a0\u202f]?\$)?\)?-?$")
 _FRENCH = re.compile(r"(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+),(\d{2})")
+# The European form, as a German, Dutch, Italian or Spanish invoice prints it: 1.234,56 (a point
+# between thousands, a comma before the cents); and the Swiss: 1'234.56. Both need a thousands
+# group, so neither can be taken for an English amount (1.23) or a date (12.09.2026).
+_PRINTED_EU = re.compile(r"^\(?-?(?:\d{1,3}(?:\.\d{3})+,\d{2}|\d{1,3}(?:['\u2019]\d{3})+\.\d{2})\)?-?$")
+_EUROPEAN = re.compile(r"(\d{1,3}(?:\.\d{3})+),(\d{2})")
+_SWISS = re.compile(r"(\d{1,3}(?:['\u2019]\d{3})+)\.(\d{2})")
+# A currency sign printed against an amount: "€1,234.56", "US$1,234.56", "1.234,56€", "£45.00". It
+# says which currency the amount is in (see monthend.currency), not what it is.
+_SIGN = re.compile(r"^(?:(?:US|U\.S\.|C|CA|CAN|CDN|A|AU|NZ|HK|S|R|MX)?\$|[€£¥₹₩₪₱]|CHF\s?)|(?:\s?[€£¥₹₩₪₱]|\s?\$)$")
+
+
+def without_sign(text: str) -> str:
+    """An amount with any currency sign printed against it taken off, inside a minus or brackets too: "-€45.00" is "-45.00"."""
+    text = text.strip()
+    for _ in range(2):
+        lead = ""
+        while text[:1] in {"(", "-"} and len(text) > 1:
+            lead, text = lead + text[0], text[1:]
+        trail = ""
+        while text[-1:] in {")", "-"} and len(text) > 1:
+            trail, text = text[-1] + trail, text[:-1]
+        text = lead + _SIGN.sub("", text) + trail
+    return text
 _ENGLISH = re.compile(r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
 
 
@@ -47,14 +70,14 @@ def money(value) -> Decimal:
 
 
 def parse_money(text: str) -> Decimal | None:
-    """Read '$1,234.56', '(1,234.56)', '1,234.56-', '-1,234.56' or '1,234.56 CR'.
+    """Read '$1,234.56', '(1,234.56)', '1,234.56-', '-1,234.56' or '1,234.56 CR'; also '€1.234,56' or "CHF 1'234.50".
 
     Returns None when the text is not an amount. Brackets, a leading or trailing minus
     and a trailing CR all mean negative.
     """
     if text is None:
         return None
-    cleaned = str(text).strip().replace("−", "-")
+    cleaned = without_sign(str(text).strip().replace("−", "-"))
     if not cleaned:
         return None
     negative = False
@@ -67,7 +90,9 @@ def parse_money(text: str) -> Decimal | None:
     if cleaned.startswith("-"):
         negative, cleaned = True, cleaned[1:].strip()
     cleaned = cleaned.replace("$", "").strip(_SPACES)
-    if french := _FRENCH.fullmatch(cleaned):
+    if european := _EUROPEAN.fullmatch(cleaned) or _SWISS.fullmatch(cleaned):
+        cleaned = re.sub(r"[.'\u2019]", "", european.group(1)) + "." + european.group(2)
+    elif french := _FRENCH.fullmatch(cleaned):
         cleaned = re.sub(f"[{_SPACES}]", "", french.group(1)) + "." + french.group(2)
     else:
         cleaned = re.sub(f"[{_SPACES}]", "", cleaned)
@@ -113,11 +138,14 @@ def parse_number(text) -> Decimal | None:
 def is_printed_amount(token: str) -> bool:
     """True for a token that is an amount as printed on a statement or invoice.
 
+    The English form (1,234.56), the French (1 234,56), the European (1.234,56) and the Swiss
+    (1'234.56) all count, with or without a currency sign against them ("€1,234.56", "1.234,56€").
+
     A minus printed as the true minus sign (U+2212), as some accounting systems and typeset
     PDFs print it, counts as a minus, as it does in ``parse_money``.
     """
-    token = token.strip().replace("\u2212", "-")
-    return bool(_PRINTED.match(token) or _PRINTED_FR.match(token))
+    token = without_sign(token.strip().replace("\u2212", "-"))
+    return bool(_PRINTED.match(token) or _PRINTED_FR.match(token) or _PRINTED_EU.match(token))
 
 
 def percent_of(amount: Decimal, rate_percent: Decimal | int | str) -> Decimal:

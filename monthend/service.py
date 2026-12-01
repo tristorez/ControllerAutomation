@@ -29,7 +29,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from decimal import Decimal
 
-from . import files
+from . import currency, files
 from .cache import file_hash
 from .dates import parse_date
 from .engine import NoLedgerError, clinic_memory, memory_of, remember_outputs, run_month
@@ -762,6 +762,8 @@ def environment(settings: Settings) -> list[Check]:
         Check("Tesseract OCR", tesseract or "not installed (not needed when RapidOCR is ready)", bool(tesseract),
               needed=settings.ocr_enabled and not rapid),
         _ocr_in_use(settings, ocr.default_engine()),
+        Check("Default currency", f"{settings.currency} ({currency.name(settings.currency)}): the ledger's currency, and an "
+              "invoice's when it names none", True, needed=False),
     ]
 
 
@@ -785,6 +787,16 @@ def save_switch(name: str, on: bool) -> Path:
     if name not in {AI_SWITCH, OCR_SWITCH}:
         raise ValueError(f"Not a reading switch: {name}")
     return save_setting(name, "1" if on else "0")
+
+
+def save_currency(code: str) -> Path:
+    """Set the Default currency on this computer (see ``save_setting``): the ledger's currency, CAD unless changed."""
+    from .settings import CURRENCY_SETTING
+
+    cleaned = currency.clean(code, "")
+    if not cleaned:
+        raise ValueError(f"Not a currency code: {code!r}. Use three letters, such as CAD or USD.")
+    return save_setting(CURRENCY_SETTING, cleaned)
 
 
 def _setting_name(line: str) -> str:

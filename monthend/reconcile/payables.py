@@ -361,7 +361,8 @@ def build_payables(
                 title=(f"{record.vendor} {doc.number}: paid straight from the bank (ledger entry {posting.entry}, {fmt(posting.total)}), "
                        "not entered through accounts payable"),
                 detail=((f"The invoice is in {doc.currency} ({fmt(doc.total)}); the entry names it and paid "
-                         f"CAD {fmt(posting.total)}, which is the amount counted. " if doc.currency != "CAD" else
+                         f"{profile.currency} {fmt(posting.total)}, which is the amount counted. "
+                         if doc.currency != profile.currency else
                          "The invoice is on file and the entry agrees with it. ")
                         + "It is counted in this month's spend and is not on the unpaid list."),
                 sources=[doc.ref(), posting.ref()],
@@ -471,12 +472,12 @@ def _record_from(doc: InvoiceDoc, posting: Posting | None, ledger: Ledger, profi
     )
     if posting:
         record.gl_accounts = [leg.label for leg in posting.expense]
-        if doc.currency != "CAD" and doc.total != posting.total:
-            # Billed in another currency; what it cost is what the ledger paid in Canadian dollars.
+        if doc.currency != profile.currency and doc.total != posting.total:
+            # Billed in another currency; what it cost is what the ledger paid, in the ledger's own currency.
             record.amounts_from = "ledger"
             record.subtotal, record.hst, record.other_tax = posting.total - posting.tax, posting.tax, ZERO
             record.total, record.spend = posting.total, posting.spend
-            record.notes.append(f"Billed {doc.currency} {fmt(doc.total)}; paid CAD {fmt(posting.total)} "
+            record.notes.append(f"Billed {doc.currency} {fmt(doc.total)}; paid {profile.currency} {fmt(posting.total)} "
                                 f"(ledger entry {posting.entry}: \"{posting.memo}\").")
         if posting.payee and doc.vendor and not same_vendor(doc.vendor, posting.payee) and payee_score(doc.vendor, posting.payee) < 0.5:
             record.notes.append(f"The document's vendor name reads '{doc.vendor}'; the ledger has '{posting.payee}'.")
@@ -817,7 +818,7 @@ def _paid_straight_from_bank(docs: list[InvoiceDoc], links: dict[str, Posting], 
         number = norm_number(doc.number)
         free = [(posting, legs) for posting, legs in candidates if posting.entry not in taken and (
             posting.total == doc.total
-            or (doc.currency != "CAD" and number and number in {norm_number(n) for n in posting.numbers}))]
+            or (doc.currency != profile.currency and number and number in {norm_number(n) for n in posting.numbers}))]
         options = [(posting, legs) for posting, legs in free
                    if number and number in {norm_number(n) for n in posting.numbers}]
         if not options and doc.date is not None:

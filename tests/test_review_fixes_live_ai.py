@@ -82,7 +82,7 @@ def test_with_the_ai_reader_on_a_typed_statement_of_account_and_an_expense_claim
         ai_on, tmp_path, monkeypatch):
     asked: list[str] = []
 
-    def read_invoice(self, path, name, sha="", turns=None):
+    def read_invoice(self, path, name, sha="", turns=None, text=""):
         asked.append(name)
         return InvoiceDoc(file=name, sha=sha, reader="ai", kind="invoice", vendor="QF Plumbing and Heating",
                           number="2207", date=dt.date(2026, 10, 6), bill_to="Lakeshore Clinic", subtotal=D("100.00"),

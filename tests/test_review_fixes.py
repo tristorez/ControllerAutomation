@@ -237,7 +237,7 @@ def test_a_contract_with_a_scanned_page_goes_to_the_ai_reader_as_pictures(ai_set
 def test_the_same_file_under_two_names_is_read_by_ai_once(ai_settings, tmp_path, monkeypatch):
     calls: list[str] = []
 
-    def read_invoice(self, path, name, sha="", turns=None):
+    def read_invoice(self, path, name, sha="", turns=None, text=""):
         calls.append(name)
         return InvoiceDoc(file=name, sha=sha, reader="ai", vendor="Fresh Linen Service", number="FLS-03600",
                           date=dt.date(2026, 10, 6), bill_to="Lakeshore Clinic", subtotal=D("108.00"), total=D("108.00"),

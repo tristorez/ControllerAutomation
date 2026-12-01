@@ -50,6 +50,7 @@ class VendorInfo(BaseModel):
 class Profile(BaseModel):
     entity: str = ""
     clinic: str = ""
+    currency: str = "CAD"                # the ledger's currency: the Default currency setting, set on every run
     bank_accounts: dict[str, str] = Field(default_factory=dict)      # ledger account -> name
     payables_account: str | None = None
     tax_accounts: list[str] = Field(default_factory=list)

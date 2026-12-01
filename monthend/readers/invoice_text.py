@@ -13,6 +13,7 @@ import datetime as dt
 import re
 from decimal import ROUND_HALF_UP, Decimal
 
+from .. import currency
 from ..dates import in_month_of, parse_date
 from ..models import InvoiceDoc, InvoiceLine, TaxLine
 from ..money import CENT, ZERO, is_printed_amount, parse_money, percent_of
@@ -74,9 +75,13 @@ def split_invoices(pages: list[Page]) -> list[list[Page]]:
     return groups or [pages]
 
 
-def read_invoice(pages: list[Page], file: str, reader: str, sha: str = "") -> InvoiceDoc:
-    """Read one document. Whatever could not be read is listed in ``problems``."""
-    doc = InvoiceDoc(file=file, sha=sha, reader=reader, pages=len(pages))
+def read_invoice(pages: list[Page], file: str, reader: str, sha: str = "", home: str = currency.DEFAULT) -> InvoiceDoc:
+    """Read one document. Whatever could not be read is listed in ``problems``.
+
+    ``home`` is the clinic's own currency (the Default currency setting): the one a document
+    is in when it does not say, and the one a bare "$" is when it is a dollar.
+    """
+    doc = InvoiceDoc(file=file, sha=sha, reader=reader, pages=len(pages), currency=currency.clean(home))
     rows: list[list[Word]] = [row for page in pages for row in page.rows()]
     page_of = [number for number, page in enumerate(pages) for _ in page.rows()]
     texts = [_text(row) for row in rows]
@@ -87,7 +92,7 @@ def read_invoice(pages: list[Page], file: str, reader: str, sha: str = "") -> In
         _read_expense_claim(doc, pages)
         return doc
     doc.vendor = _vendor(rows)
-    doc.currency = "USD" if re.search(r"\bUSD\b|US\$|U\.S\. dollars", everything) else "CAD"
+    doc.currency, doc.currency_note = currency.from_text(texts, home)
     if m := _NUMBER.search(everything):
         doc.number = m.group(1).upper().rstrip("-/")
     if m := _TAX_NUMBER.search(everything):

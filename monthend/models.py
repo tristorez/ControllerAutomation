@@ -217,7 +217,8 @@ class InvoiceDoc(BaseModel):
     date: dt.date | None = None
     due_date: dt.date | None = None
     bill_to: str = ""                    # the bill-to block as printed
-    currency: str = "CAD"
+    currency: str = "CAD"               # the code of the currency it is billed in (the Default currency when it names none)
+    currency_note: str = ""              # why that currency is in doubt, when something on the page suggests another
     lines: list[InvoiceLine] = Field(default_factory=list)
     subtotal: Decimal | None = None
     taxes: list[TaxLine] = Field(default_factory=list)

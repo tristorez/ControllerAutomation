@@ -163,6 +163,7 @@ class Settings:
     ai_timeout_seconds: float    # limit for one AI call
     ai_stage_seconds: float      # limit for the whole AI reading stage
     review_months: int           # accepted exceptions ask to be re-confirmed after this long
+    currency: str = "CAD"        # the Default currency: the ledger's, and an invoice's when it names none
 
 
 def chosen_workspace() -> Path:
@@ -179,6 +180,14 @@ def chosen_workspace() -> Path:
 
 AI_SWITCH = "MONTHEND_USE_AI"      # 0 switches the AI reader off
 OCR_SWITCH = "MONTHEND_USE_OCR"    # 0 switches local OCR off
+CURRENCY_SETTING = "MONTHEND_CURRENCY"   # the Default currency, a three-letter code; CAD unless set
+
+
+def default_currency(value: str | None = None) -> str:
+    """The Default currency as a code: ``value``, or else the setting. "usd" is USD; anything not three letters is CAD."""
+    from .currency import DEFAULT, clean     # standard library only, like this module
+
+    return clean(os.environ.get(CURRENCY_SETTING) if value is None else value, DEFAULT)
 
 
 def switched_on(name: str) -> bool:
@@ -187,7 +196,7 @@ def switched_on(name: str) -> bool:
 
 
 def get_settings(workspace: Path | str | None = None, use_ai: bool | None = None,
-                 ai_enabled: bool | None = None, ocr_enabled: bool | None = None) -> Settings:
+                 ai_enabled: bool | None = None, ocr_enabled: bool | None = None, currency: str | None = None) -> Settings:
     """The settings for a run.
 
     Two switches turn off everything that reads by machine learning. ``MONTHEND_USE_AI=0``
@@ -199,6 +208,9 @@ def get_settings(workspace: Path | str | None = None, use_ai: bool | None = None
 
     ``use_ai=False`` is narrower: no AI calls are made, but saved AI readings are still used
     (the tests reproduce a month that way, with no key and no network).
+
+    ``MONTHEND_CURRENCY`` is the Default currency (CAD unless set): the currency the ledger is
+    kept in, and the one an invoice is taken to be in when it does not say.
     """
     if not os.environ.get("MONTHEND_SETTINGS_FOLDER", "").strip():
         carry_over_settings(OLD_SETTINGS, settings_file())
@@ -219,4 +231,5 @@ def get_settings(workspace: Path | str | None = None, use_ai: bool | None = None
         ai_timeout_seconds=float(os.environ.get("MONTHEND_AI_TIMEOUT", "60")),
         ai_stage_seconds=float(os.environ.get("MONTHEND_AI_STAGE_LIMIT", "240")),
         review_months=int(os.environ.get("MONTHEND_REVIEW_MONTHS", "6")),
+        currency=default_currency(currency),
     )

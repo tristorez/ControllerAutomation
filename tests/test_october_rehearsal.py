@@ -525,6 +525,11 @@ def test_a_us_dollar_invoice_paid_by_wire_counts_in_canadian_dollars(october):
     _raised(october, "INV-77812", any_of=("usd", "us dollar", "foreign"))
     operating = _account(october, "operating")
     assert _rows(operating, "WIRE PAYMENT MIDWEST VETSURGICAL")[0].status == "Matched"
+    # Its total line, "Total due (USD) US$685.00", is read as printed: not worked out, and not taken for a note.
+    bill = next(doc for doc in october.documents if doc.number == "INV-77812")
+    assert bill.currency == "USD" and bill.total == D("685.00")
+    assert not [field for field in bill.computed if field.startswith("total")]
+    assert not [f for f in october.findings if f.rule == "handwritten_note" and "INV-77812" in f.title]
 
 
 def test_papers_that_are_not_invoices_are_not_spend(october):

@@ -281,7 +281,7 @@ def _show(args) -> int:
         for note in statement.problems:
             print(f"  note: {note}")
     elif kind == "invoice":
-        doc = read_invoice(pages, path.name, read_by)
+        doc = read_invoice(pages, path.name, read_by, home=settings.currency)
         print(f"\n--- as an invoice ---\n  {doc.vendor} | {doc.number} | dated {doc.date} | due {doc.due_date} | {doc.currency}")
         print(f"  bill to: {doc.bill_to}")
         for line in doc.lines:

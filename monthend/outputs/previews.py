@@ -9,12 +9,26 @@ IMAGE_TYPES = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".gif", ".webp"
 TIFF = {".tif", ".tiff"}     # a scanner's TIFF may hold several pages
 
 
+OFFICE = {".docx", ".docm", ".xlsx", ".xlsm"}   # shown as their words set on pages, or the scan pasted into them
+
+
 def can_preview(path: Path) -> bool:
-    return Path(path).suffix.lower() in IMAGE_TYPES | {".pdf"}
+    return Path(path).suffix.lower() in IMAGE_TYPES | OFFICE | {".pdf"}
+
+
+def _office_pages(path: Path) -> list:
+    from ..readers.ocr import page_images
+
+    return page_images(path)
 
 
 def page_count(source: Path | bytes) -> int:
-    """Pages in a PDF or a multi-page TIFF (any other picture is one page). 0 if it cannot be opened."""
+    """Pages in a PDF, a multi-page TIFF or a Word or Excel file (any other picture is one page). 0 if it cannot be opened."""
+    if isinstance(source, Path) and source.suffix.lower() in OFFICE:
+        try:
+            return len(_office_pages(source))
+        except Exception:
+            return 0
     if isinstance(source, Path) and source.suffix.lower() != ".pdf":
         if source.suffix.lower() in TIFF:
             try:
@@ -46,7 +60,8 @@ def page_image(source: Path | bytes, page: int = 1, width: int = 1400):
         if isinstance(source, Path) and source.suffix.lower() != ".pdf":
             from ..readers.ocr import open_images
 
-            pictures = open_images(source)          # every page of a TIFF; one for any other picture
+            # Every page of a TIFF, or of a Word or Excel file; one for any other picture.
+            pictures = _office_pages(source) if source.suffix.lower() in OFFICE else open_images(source)
             image = pictures[min(max(page, 1), len(pictures)) - 1]
         else:
             import pypdfium2 as pdfium

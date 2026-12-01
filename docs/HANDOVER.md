@@ -53,6 +53,9 @@ fills in is a copy.
    typed PDFs and spreadsheets are still read, but every scan and photo is listed for you to
    enter by hand.
 
+   Under **Currency** is the **Default currency**, CAD to begin with: the currency your ledger
+   is kept in. Leave it unless the clinic keeps its books in another currency.
+
 4. **Process September once.** The tool on your computer starts with no memory. October
    builds on September's close (the six unpaid invoices, the three bank items not yet
    booked, the lab correction, the plumbing invoice still to come), so September has to be
@@ -213,7 +216,10 @@ refused, and the same invoice saved again under another name is counted once.
 | A payment returned and sent again (a payroll deposit, say) | Pairs the two; nothing to book. |
 | The bank's download of the first days of next month (CSV) | Uses it to say which items in transit went through. |
 | An invoice entered in the ledger twice | Counts it once, keeps it off the unpaid list a second time, and suggests the reversing entry. If you have already reversed it, says so and counts neither entry. |
-| An invoice in another currency | Uses the Canadian dollar amount the ledger paid, when the payment names the invoice. |
+| An invoice in another currency | Reads the currency from the codes or signs printed with its amounts (USD, US$, €, £, CHF), and euro amounts such as 1.234,56. Uses the Canadian dollar amount the ledger paid, when the entry names the invoice, and says so. A ledger entry with the invoice's own figure is raised: it looks unconverted. |
+| A bill in plain "$" from a vendor in the United States | Reads it as Canadian dollars (the default currency) and raises a note to check which dollar it was billed in. |
+| An invoice sent as a Word or Excel file | Reads it like a typed PDF, and shows it beside its figures, when the file itself says it is an invoice (a heading such as Invoice or Credit note, with an invoice number or a total due). A scan pasted into a Word file is read by text recognition. An old .doc or .xls file is listed as not used, asking for a .docx, .xlsx or PDF copy. |
+| A working paper kept as a spreadsheet or Word file (an aged payables list, a payroll register, a price list, a purchase order, a cost plan) | Not used, with the reason, wherever it is in the folder. It is never counted as spend and never sent to the AI reader. If it is really a bill, save it as a PDF into the invoices folder. |
 | An invoice in French | Reads it (Facture, Sous-total, TPS and TVQ, amounts like 1 234,56). Quebec sales tax charged to the clinic is raised, and only the GST is counted as recoverable. |
 | Several invoices scanned into one file | Reads each one on its own. |
 | An employee's expense claim | Logs it once, tied to its payment, and raises any item with no receipt. The receipts behind the form are not counted again. |
@@ -343,8 +349,10 @@ These are flagged for you to deal with by hand, not worked out by the tool:
 
 - an invoice that covers more than one clinic;
 - a contract charge for part of a month;
-- an invoice in a currency other than Canadian dollars;
-- invoices that arrive as Word, Excel or email files (PDFs, scans and photos are read);
+- exchange rates: an invoice in another currency is counted at what the ledger paid for it,
+  and one not yet in the ledger is raised for you to enter the amount paid;
+- invoices that arrive as email files (.msg) or older Word and Excel files (.doc, .xls): save
+  the attachment, or save it as .docx, .xlsx or PDF;
 - two invoices on one page (photocopied side by side): the page is read as one document, and
   flagged because its figures do not add up. (Several invoices scanned into one file, each on
   its own pages, are read one by one.) Correct the figures for one and add the other as a

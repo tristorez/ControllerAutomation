@@ -151,6 +151,7 @@ def run_month(source: Path | str, settings: Settings, progress: Progress | None 
         ))
 
     profile = build_profile(ledger, remembered=memory.load_profile())
+    profile.currency = settings.currency      # the Default currency setting: the ledger's currency
     result.profile = profile
     for problem in profile.problems:
         result.findings.append(Finding(

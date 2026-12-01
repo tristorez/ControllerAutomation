@@ -37,7 +37,7 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # so `monthend` is found however this is started
 
-from monthend import __version__, launcher, service  # noqa: E402
+from monthend import __version__, currency, launcher, service  # noqa: E402
 from monthend.dates import month_key, month_label  # noqa: E402
 from monthend.fixes import Fix, file_to_replace, fix_for  # noqa: E402
 from monthend.intake import KIND_LABELS, is_system_file  # noqa: E402
@@ -54,6 +54,7 @@ from monthend.settings import AI_SWITCH, OCR_SWITCH, PROJECT_ROOT, get_settings,
 
 WAITING = {"New", "Changed", "Review due"}          # not yet looked at by the controller
 LEDGER_TYPES = {".xlsx", ".xlsm", ".csv"}           # what a ledger export can be
+WORD_TYPES = {".docx", ".docm"}                      # an invoice or contract sent as a Word file
 MOST_FILES = 5000                                    # more than this in one choice is not a month's files
 
 # The month's three steps, in order: (screen, what the step is).
@@ -1026,11 +1027,14 @@ def file_mix(names: list[str]) -> str:
             kinds["PDF"] += 1
         elif suffix in IMAGE_SUFFIXES:
             kinds["photo"] += 1
+        elif suffix in WORD_TYPES:
+            kinds["Word file"] += 1
         elif suffix == ".zip":
             kinds["zip file"] += 1
         else:
             kinds["other file"] += 1
-    parts = [plural(kinds[kind], kind) for kind in ("spreadsheet", "PDF", "photo", "zip file", "other file") if kinds[kind]]
+    parts = [plural(kinds[kind], kind) for kind in ("spreadsheet", "PDF", "Word file", "photo", "zip file", "other file")
+             if kinds[kind]]
     return f"{plural(len(names), 'file')}: {', '.join(parts)}"
 
 
@@ -1848,6 +1852,14 @@ def save_switch(name: str, box: str, what: str) -> None:
     notify(f"{what} switched {'on' if on else 'off'}. This holds for every run on this computer until it is changed here.")
 
 
+def save_currency() -> None:
+    """Save the Default currency chosen on the Set up page as a setting of this computer."""
+    code = st.session_state["currency-box"]
+    service.save_currency(code)
+    notify(f"The default currency is now {code} ({currency.name(code)}). It holds for every run on this computer until it "
+           "is changed here; a month already processed changes when it is processed again.", long=True)
+
+
 def setup_page() -> None:
     heading(None, "Set up")
     config = settings()
@@ -1923,13 +1935,21 @@ def setup_page() -> None:
                     args=("refresh_next", "refresh-box"),
                     help="Only needed if a file was replaced by a different one with the same content.")
 
+        st.subheader("Currency")
+        codes = list(currency.NAMES) + ([config.currency] if config.currency not in currency.NAMES else [])
+        st.selectbox("Default currency", codes, index=codes.index(config.currency), key="currency-box",
+                     format_func=lambda code: f"{code} · {currency.name(code)}", on_change=save_currency,
+                     help=("The currency the ledger is kept in. An invoice that names no currency, or shows only \"$\", "
+                           "is read as this one. An invoice billed in any other currency is flagged and counted at what "
+                           "the ledger paid for it."))
+
     st.subheader("Where things are kept")
     st.markdown(
         f"- **The tool's memory:** `{config.workspace}`. Every month's close, your decisions and notes, each month's "
         "files as you gave them and what was produced, and saved readings of documents. It is the same whichever copy "
         "of the tool is started, so the tool's own folder can be moved, replaced by a newer version or deleted. Back "
         "this folder up; it is what lets next month pick up where this one ended.\n"
-        f"- **The AI key and the reading switches:** `{settings_file()}`, on this computer only.\n"
+        f"- **The AI key, the reading switches and the default currency:** `{settings_file()}`, on this computer only.\n"
         f"- **What happened when the tool started, and while it ran:** `{launcher.logs_folder()}`. Send these to "
         "whoever supports the tool if it will not start or stops by itself.\n"
         "- **Your own files are never changed.** The tool works on its own copy, and the workbook it fills in is a copy.")
