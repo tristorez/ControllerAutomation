@@ -35,6 +35,9 @@ What it found:
 ## Running it
 
 You need [uv](https://docs.astral.sh/uv/) (it installs the right Python and everything else).
+It runs on Windows, and on Macs with macOS 14 or later, Apple Silicon or Intel. On macOS 13 the
+Mac launcher starts it without the built-in OCR, so scans and photos need Tesseract; macOS 12
+and older cannot run it.
 
 **The web app.** Double-click `Start.command` (Mac) or `Start.cmd` (Windows). It opens in
 your browser. Or, from this folder:
@@ -122,6 +125,9 @@ uv run --extra ocr pytest
 
 The tests run on Windows and on macOS on every push (`.github/workflows/tests.yml`). They need
 no key and no network: the AI readings of September's scans are saved with the tests.
+GitHub's Mac runner is Apple Silicon. Intel Macs get older builds of two packages
+(cryptography and onnxruntime, through `required-environments` in `pyproject.toml`); the
+tests and `Start.command` were run on that build under Rosetta on 30 November 2026.
 
 Besides September's known answers, they cover a made-up October run against September's
 memory: last month's bank items booked as one net entry, the lab correction, the plumbing

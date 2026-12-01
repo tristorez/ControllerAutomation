@@ -16,7 +16,7 @@ dependencies = [
     "anthropic>=2.10,<3",
     "reportlab>=4.2",
     "python-dotenv>=1.0,<2",
-    "streamlit>=1.50,<2",
+    "streamlit>=1.67,<2",          # app/ui.py uses selection_mode="single-row-required" and selection_default
 ]
 
 [project.optional-dependencies]
@@ -51,8 +51,19 @@ addopts = "-q"
 [tool.uv]
 # Skip packages published in the last few days, so a brand-new release cannot break a rehearsed setup.
 exclude-newer = "2026-11-24T00:00:00Z"
+# Every computer the tool may meet must get ready-built packages from the lock. Without this
+# the lock takes the newest versions, and some of those (cryptography 50, onnxruntime 1.32)
+# are published for Apple Silicon Macs only, so an Intel Mac could not install at all. With
+# it, an Intel Mac gets the newest versions that are built for it; Windows and Apple Silicon
+# are unchanged.
+required-environments = [
+    "sys_platform == 'win32' and platform_machine == 'AMD64'",
+    "sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "sys_platform == 'darwin' and platform_machine == 'x86_64'",
+]
 # Never compile these from source: a missing ready-built package should fail in seconds,
-# not start an hour-long build. The launchers fall back to running without local OCR.
+# not start an hour-long build. The OCR packages need macOS 14 or later; where they cannot
+# install, the launchers start the tool without local OCR rather than not at all.
 no-build-package = [
     "opencv-python-headless",
     "onnxruntime",

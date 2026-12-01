@@ -31,7 +31,25 @@ echo "The first start downloads what it needs (about 250 MB) and can take a few 
 echo "After that it starts in a few seconds. Your browser will open by itself."
 echo
 
-uv run --frozen --no-dev --extra ocr streamlit run app/ui.py
+# Install (or check) everything, including the built-in text recognition (OCR) for scans
+# and photos. Its packages need macOS 14 or later; where they cannot install, start
+# without them rather than not at all.
+if ! uv sync --frozen --no-dev --extra ocr; then
+  echo
+  echo "The built-in text recognition for scans and photos could not be installed on this Mac"
+  echo "(it needs macOS 14 or later), so the tool will start without it. Typed PDFs and"
+  echo "spreadsheets are read as usual. docs/HANDOVER.md says how to read scans and photos too."
+  echo
+  if ! uv sync --frozen --no-dev; then
+    echo
+    echo "The tool could not be installed. The lines above say why."
+    echo "docs/HANDOVER.md has a section on what to check."
+    read -r -p "Press Return to close."
+    exit 1
+  fi
+fi
+
+uv run --frozen --no-sync --no-dev streamlit run app/ui.py
 status=$?
 if [ $status -ne 0 ]; then
   echo

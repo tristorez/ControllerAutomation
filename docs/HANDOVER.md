@@ -19,8 +19,14 @@ fills in is a copy.
    - The first time, it asks to install a small program called *uv*, which installs
      everything else. Say yes. The download is about 250 MB and takes a few minutes.
    - Windows may show "Windows protected your PC". Choose **More info**, then **Run anyway**.
-   - A Mac may say the file is from an unidentified developer. Right-click it and choose
-     **Open**, then **Open** again. You only do this once.
+   - A Mac may say it could not check the file for malicious software, or that it is from an
+     unidentified developer. Choose **Done** (or **OK**). Then open **System Settings**, go to
+     **Privacy & Security**, scroll down to the line about `Start.command`, choose
+     **Open Anyway** and confirm with your password. You only do this once. (On macOS 14
+     and earlier, right-clicking the file and choosing **Open** also works.)
+   - A Mac needs macOS 14 (Sonoma) or later, on Apple Silicon or Intel. On macOS 13 the
+     tool starts, but without its own text recognition: see "If something goes wrong".
+     macOS 12 and older cannot run it.
    - If your computer does not let you install software, your IT team needs to do this step,
      or the tool can be hosted for you instead (see `HOSTING.md`).
 3. Your browser opens on the tool. Go to **Set up** and paste the AI key you were given.
@@ -140,6 +146,11 @@ tool carries on where it left off. The Set up page shows exactly where it is.
   open that address.
 - **"The run stopped".** The message says why. The usual cause is that the ledger export was
   not among the files.
+- **On a Mac, the window says the text recognition could not be installed.** The Mac is on
+  macOS 13. The tool runs, and typed PDFs and spreadsheets are read as usual, but scans and
+  photos (the payroll bank statement is one) need the text recognition. Update the Mac to
+  macOS 14 or later (System Settings, General, Software Update), or have Tesseract
+  installed (`brew install tesseract`), then start the tool again.
 - **The tool will not start.** Close the black window and double-click the Start file again.
   If it still fails, the last lines in the window say why; send them to whoever supports
   the tool.
