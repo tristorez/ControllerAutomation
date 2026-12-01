@@ -11,6 +11,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from . import files
 from .readers.words import Page, Word
 
 
@@ -36,18 +37,14 @@ class ReadingCache:
         if self.refresh:
             return None
         path = self._path(sha, reader, version)
-        if not path.exists():
-            return None
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            text = files.read_text(path)
+            return json.loads(text) if text is not None else None
         except (OSError, json.JSONDecodeError):
             return None
 
     def put(self, sha: str, reader: str, version: str, payload) -> None:
-        path = self._path(sha, reader, version)
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(payload, ensure_ascii=False, default=str), encoding="utf-8")
-        temporary.replace(path)
+        files.write_text(self._path(sha, reader, version), json.dumps(payload, ensure_ascii=False, default=str))
 
 
 def pages_to_json(pages: list[Page]) -> list[dict]:

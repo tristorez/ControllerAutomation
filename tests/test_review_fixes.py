@@ -917,3 +917,77 @@ def test_looking_at_a_second_zip_does_not_list_the_first_ones_files(tmp_path, ca
     listed = capsys.readouterr().out
     assert "October_notes.txt" in listed and "September_notes.txt" not in listed
     assert not (workspace / "staging").exists()
+
+
+# --------------------------------------------------------------------------- Windows will not replace a file someone is reading
+
+
+def _refuse(times: int, monkeypatch):
+    """Make the next ``times`` attempts to put a file in place fail the way Windows fails them."""
+    import os
+
+    from monthend import files
+
+    real, left = os.replace, [times]
+
+    def replace(source, target):
+        if left[0] > 0:
+            left[0] -= 1
+            raise PermissionError(5, "Access is denied", str(target))
+        return real(source, target)
+
+    monkeypatch.setattr(files.os, "replace", replace)
+    monkeypatch.setattr(files, "PAUSE", 0.001)
+    return left
+
+
+def test_a_file_is_put_in_place_once_windows_lets_go_of_it(tmp_path, monkeypatch):
+    from monthend import files
+
+    path = tmp_path / "status.json"
+    files.write_text(path, "first")
+    left = _refuse(3, monkeypatch)
+    files.write_text(path, "second")
+    assert path.read_text(encoding="utf-8") == "second" and left[0] == 0
+    assert files.read_text(tmp_path / "not there.json") is None
+
+    # Refused for longer than it is worth waiting: the old file is left whole, and the caller is told.
+    _refuse(1000, monkeypatch)
+    monkeypatch.setattr(files, "TRIES", 3)
+    with pytest.raises(PermissionError):
+        files.write_text(path, "third")
+    assert path.read_text(encoding="utf-8") == "second"
+
+
+def test_a_look_at_a_runs_progress_at_the_wrong_moment_does_not_fail_the_run(rehearsal, tmp_path, monkeypatch):
+    """On Windows the screen reading status.json at the instant it is replaced made the write fail,
+    and the failed write took the month's run down with it. Seen once in the automated Windows run."""
+    import os
+    import time
+
+    from monthend import files, service
+
+    real, calls, given_up = os.replace, [0], [0]
+
+    def replace(source, target):
+        if str(target).endswith("status.json"):
+            calls[0] += 1
+            if calls[0] % 3:                # two attempts in three are refused: with two tries, every other note is lost
+                given_up[0] += calls[0] % 3 == 2
+                raise PermissionError(5, "Access is denied", str(target))
+        return real(source, target)
+
+    monkeypatch.setattr(files.os, "replace", replace)
+    monkeypatch.setattr(files, "TRIES", 2)
+    monkeypatch.setattr(files, "PAUSE", 0.001)
+    settings = dataclasses.replace(rehearsal.settings, workspace=tmp_path / "workspace")
+    run_id = service.start_run(settings, Path(rehearsal.october.source))
+    status = None
+    for _ in range(1200):
+        status = service.get_status(settings, run_id)
+        if status and status.state != "running":
+            break
+        time.sleep(0.05)
+    assert status is not None and status.state == "done", status.error if status else "no status"
+    assert status.month == "2026-10" and given_up[0] >= 1          # notes about progress were lost; the month was not
+

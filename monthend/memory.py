@@ -28,6 +28,7 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, Field
 
+from . import files
 from .models import BankLine, Contract, Finding, LedgerLine
 from .names import slug
 from .profile import Profile
@@ -58,15 +59,10 @@ class LocalStore:
         return self.root.joinpath(*key.split("/"))
 
     def read_text(self, key: str) -> str | None:
-        path = self._path(key)
-        return path.read_text(encoding="utf-8") if path.exists() else None
+        return files.read_text(self._path(key))
 
     def write_text(self, key: str, text: str) -> None:
-        path = self._path(key)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(path.name + ".tmp")
-        temporary.write_text(text, encoding="utf-8")
-        temporary.replace(path)
+        files.write_text(self._path(key), text)
 
     def append_line(self, key: str, line: str) -> None:
         path = self._path(key)
@@ -75,13 +71,10 @@ class LocalStore:
             handle.write(line.rstrip("\n") + "\n")
 
     def read_bytes(self, key: str) -> bytes | None:
-        path = self._path(key)
-        return path.read_bytes() if path.exists() else None
+        return files.read_bytes(self._path(key))
 
     def write_bytes(self, key: str, data: bytes) -> None:
-        path = self._path(key)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+        files.write_bytes(self._path(key), data)
 
     def list(self, prefix: str) -> list[str]:
         folder = self._path(prefix)

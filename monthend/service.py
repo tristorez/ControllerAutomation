@@ -15,11 +15,13 @@ import datetime as dt
 import getpass
 import json
 import threading
+import time
 import traceback
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from . import files
 from .engine import NoLedgerError, clinic_memory, memory_of, remember_outputs, run_month
 from .memory import Decision, LocalStore, clinics_in
 from .outputs import write_outputs
@@ -162,23 +164,39 @@ def new_run_folder(settings: Settings) -> tuple[str, Path]:
     return run_id, folder
 
 
-def _write_status(settings: Settings, status: RunStatus) -> None:
+def _write_status(settings: Settings, status: RunStatus, must: bool = False) -> None:
+    """Say where a run has got to. The screen reads this file about once a second.
+
+    On Windows a file cannot be replaced at the instant something is reading it, so the write
+    waits and tries again (see ``files``). A progress note that still cannot be written is let
+    go: the next one will say more, and a note about progress must never fail the month it
+    reports on. The last word on a run (``must``) is written whatever it takes.
+    """
     path = _run_dir(settings, status.run_id) / "status.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name("status.tmp")
-    temporary.write_text(json.dumps(asdict(status)), encoding="utf-8")
-    temporary.replace(path)
+    text = json.dumps(asdict(status))
+    try:
+        files.write_text(path, text)
+    except OSError:
+        if not must:
+            return
+        for _ in range(100):
+            try:
+                path.write_text(text, encoding="utf-8")
+                return
+            except OSError:
+                time.sleep(0.1)
 
 
 def get_status(settings: Settings, run_id: str) -> RunStatus | None:
     path = _run_dir(settings, run_id) / "status.json"
-    for _ in range(3):      # the file is replaced as a whole, but be tolerant of reading it mid-replace
+    for _ in range(20):     # the file is replaced as a whole; a look at it mid-replace is simply taken again
         try:
-            return RunStatus(**json.loads(path.read_text(encoding="utf-8")))
+            text = path.read_text(encoding="utf-8")
+            return RunStatus(**json.loads(text))
         except FileNotFoundError:
             return None
         except (json.JSONDecodeError, TypeError, OSError):
-            continue
+            time.sleep(0.02)
     return None
 
 
@@ -216,9 +234,12 @@ def start_run(settings: Settings, source: Path, run_id: str | None = None, refre
         except Exception as error:      # never leave a run looking as if it is still going
             status.state = "failed"
             status.error = f"{type(error).__name__}: {error}"
-            (_run_dir(settings, run_id) / "error.txt").write_text(traceback.format_exc(), encoding="utf-8")
+            try:
+                (_run_dir(settings, run_id) / "error.txt").write_text(traceback.format_exc(), encoding="utf-8")
+            except OSError:
+                pass
         status.finished = f"{dt.datetime.now():%Y-%m-%d %H:%M:%S}"
-        _write_status(settings, status)
+        _write_status(settings, status, must=True)
 
     threading.Thread(target=work, daemon=True, name=f"month-end-run:{run_id}").start()
     return run_id
