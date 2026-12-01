@@ -8,6 +8,7 @@ is a way the tool used to stop, go quiet, or leave her with no way to fix an ite
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 import io
 import shutil
 import zipfile
@@ -678,4 +679,29 @@ def test_a_recorded_price_carries_into_the_next_month_until_a_signed_paper_makes
     assert PHONED not in _medwaste(settled).note and PHONED not in _row_note_in_workbook(written, "MedWaste")
     moot = next(f for f in settled.findings if f.rule == "contract_price_recorded")
     assert "no longer needed" in moot.title and not moot.for_marcus
+
+
+def test_a_countersigned_amendment_added_beside_the_vendor_signed_copy_changes_the_price(own, figures, tmp_path):
+    """Found while building the recorded price: the rehearsal October holds MedWaste's Amendment No. 1 signed by the
+    vendor only. Adding the copy both parties signed beside it (as "Add the signed amendment" does) changed nothing:
+    of two copies of one change, whichever was read first was kept, and the vendor's copy sorts first."""
+    from monthend.engine import _one_contract_per_vendor
+    from monthend.models import Contract, ContractTerm
+
+    signed = ContractTerm(amount=Decimal("410.00"), effective=dt.date(2026, 8, 1), label="Amendment No. 1",
+                          signed_on=dt.date(2026, 10, 20))
+    vendors = Contract(file="a.pdf", vendor="MedWaste Solutions Canada", terms=[signed.model_copy(update={"signed_on": None})])
+    both = Contract(file="b.pdf", vendor="MedWaste Solutions Canada", terms=[signed])
+    for order in ([vendors, both], [both, vendors]):
+        [joined] = _one_contract_per_vendor(order)
+        assert [(term.amount, term.signed_on) for term in joined.terms] == [(Decimal("410.00"), signed.signed_on)]
+
+    service.run_now(own, SEPTEMBER)
+    folder, _ = figures
+    october = tmp_path / "October"
+    shutil.copytree(folder, october)
+    _signed_medwaste_amendment(october)
+    result, _ = service.run_now(own, october)
+    assert _medwaste(result).contract_amount == Decimal("410.00")
+    assert not any(f.rule in {"amendment_not_signed", "above_contract"} and "MedWaste" in f.title for f in result.findings)
 

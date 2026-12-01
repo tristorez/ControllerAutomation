@@ -1165,8 +1165,9 @@ def _with_terms_of(base: Contract, extra: Contract) -> Contract:
     """``base`` with the price terms of ``extra`` added: an amendment that came as a file of its own joins its contract.
 
     Each added term keeps the name of the file it came from, so its source on the report points
-    at the amendment, not at the agreement. An amendment read alone has no original agreement
-    to read, so complaints about that are dropped; anything else wrong with it is kept.
+    at the amendment, not at the agreement. Of two copies of the same change, the signed one is
+    kept. An amendment read alone has no original agreement to read, so complaints about that
+    are dropped; anything else wrong with it is kept.
     """
     joined = base.model_copy(deep=True)
     have = {_price(term) for term in joined.terms}
@@ -1174,6 +1175,12 @@ def _with_terms_of(base: Contract, extra: Contract) -> Contract:
         if _price(term) not in have:
             joined.terms.append(term.model_copy(update={"file": term.file or extra.file}))
             have.add(_price(term))
+            continue
+        # Two copies of one change: the one signed and dated wins, whichever was read first. A copy signed by the
+        # vendor only and the countersigned copy can both be in the folder (the second added beside the first).
+        twin = next(index for index, held in enumerate(joined.terms) if _price(held) == _price(term))
+        if joined.terms[twin].signed_on is None and term.signed_on is not None:
+            joined.terms[twin] = term.model_copy(update={"file": term.file or extra.file})
     # A price change now signed is no longer waiting for a signature; one still unsigned waits on.
     waiting = joined.unsigned + [term.model_copy(update={"file": term.file or extra.file}) for term in extra.unsigned]
     joined.unsigned = []
