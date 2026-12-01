@@ -1,0 +1,174 @@
+# Running the month-end tool
+
+For Dana. This is everything you need to run a month without anyone's help.
+
+## What it does
+
+You give it the month's files. It reconciles the bank accounts to the ledger, logs every
+vendor invoice, checks the contract vendors against their contracts, and fills in your
+tracking workbook and Marcus's one-page report. Then it gives you a short list of the things
+it could not settle by itself. Those are yours.
+
+It does not post anything to the ledger, and it never changes your files. The workbook it
+fills in is a copy.
+
+## Setting it up, once
+
+1. Put the tool's folder somewhere on your computer. Your Documents folder is fine.
+2. Double-click **`Start.cmd`** (Windows) or **`Start.command`** (Mac).
+   - The first time, it asks to install a small program called *uv*, which installs
+     everything else. Say yes. The download is about 250 MB and takes a few minutes.
+   - Windows may show "Windows protected your PC". Choose **More info**, then **Run anyway**.
+   - A Mac may say the file is from an unidentified developer. Right-click it and choose
+     **Open**, then **Open** again. You only do this once.
+   - If your computer does not let you install software, your IT team needs to do this step,
+     or the tool can be hosted for you instead (see `HOSTING.md`).
+3. Your browser opens on the tool. Go to **Set up** and paste the AI key you were given.
+   The key lets the tool take a second reading of scans, phone photos and contracts. It is
+   saved on your computer only.
+
+A black window stays open while the tool runs. Leave it open. Closing it stops the tool.
+
+## Each month
+
+1. **Put the month's files in one folder.** The ledger export, the two bank statements, the
+   invoices, and anything else that came in. Subfolders are fine. So is a zip. File names do
+   not matter: the tool looks inside each file to see what it is.
+   - The **ledger export** is the one file it cannot do without.
+   - **Contracts** and your **tracking workbook** only need to be there when they have
+     changed. The tool remembers them from last time.
+2. **Start the tool** and open **Run a month**. Upload the folder, or paste where it is on
+   your computer, and press **Run the month**. The first run of a month takes up to a minute
+   or two. Running the same month again takes seconds.
+3. **Read the Summary.** It says whether both accounts reconciled, how many invoices were
+   logged, and what needs you first. If a cover email came with the files it is shown here,
+   for reference only: nothing in it changes a figure.
+4. **Work through Exceptions.** Click a row to see what was found, what to do about it, any
+   entry to book, and the source document beside it. For each one, set a status and write a
+   note in your own words, then press **Save and update the month**.
+5. **Download** the completed workbook and the one-page report. Send the report to Marcus.
+
+### What the statuses mean
+
+| Status | Use it when | What happens after that |
+|---|---|---|
+| **Open** | You have seen it and it still needs fixing. | It comes back every month, with your note, until the month's files clear it or you close it. |
+| **Disputed** | You are arguing it with the vendor. | The same as Open. |
+| **Accepted** | It is known and agreed, such as a price difference you have decided to live with. | If the files still show it, it stays on the list, lower down, with your note, and asks to be confirmed again after six months. A one-off item is not raised again. |
+| **Resolved** | It was dealt with outside the tool, such as a credit received. | It is not carried forward. If the files still show it, it stays at the bottom of the list, marked Resolved. |
+
+Things to know:
+
+- **A note never changes a number.** If you agreed a price with a vendor by phone, write
+  that in the note. The item still shows as above contract until a signed amendment is in
+  the contracts folder. That is on purpose: the report shows what the paperwork supports.
+- **Nothing drops off the list by itself.** An item goes away when the month's files clear
+  it (the missing invoice arrives, the correcting entry is booked) or when you mark it
+  Resolved. Otherwise it comes back next month, marked with the month it was first raised.
+- **If the figures behind an item change**, it comes back as *Changed*, with your earlier
+  note, so an old decision is never applied to a new amount.
+
+### Leaving a document out
+
+If a document should not count (a true duplicate, something sent by mistake), open it on the
+**Exceptions** or **Invoice log** page and use **Leave this document out of the month**. You
+must give a reason, and the reason prints on the report. If the document is already in the
+ledger, the tool suggests the entry to reverse it. This is the only thing in the tool that
+changes a figure. You can put a document back the same way.
+
+## What it does when something is wrong with the files
+
+| What happened | What the tool does |
+|---|---|
+| No ledger export | Stops and says so. Nothing else can be checked without it. |
+| A bank statement is missing | Skips that account, says so, and does everything else. |
+| A statement is missing a page | Reconciles what it has, checks that the ledger entries on the missing page add up to the statement's totals, and asks for the full statement. |
+| An invoice is in the ledger but not in the folder | Logs it from the ledger entry and asks for the invoice. When it arrives, even months later, it is matched and not counted twice. |
+| An invoice is in the folder but not in the ledger | Logs it, counts it, and tells you it has not been entered. |
+| An invoice for another clinic, or dated before this month | Sets it aside, does not count it, and tells you. |
+| The same invoice twice | The exact same file is counted once. Two invoices that look alike are both counted and flagged for you to check. |
+| A total it cannot read (a stamp or a note over it) | Works it out from the line items and says it did. |
+| A scan or photo it cannot read reliably | Uses the AI reading, compares the two, and flags any disagreement. It never guesses an amount. |
+| No AI key, or no internet | Runs with the local reading only and marks those documents as read once. |
+| The workbook is open in Excel | Saves the new copy under a slightly different name. |
+
+## Running a month again
+
+You can run any month as often as you like. Each run replaces that month's results; your
+statuses and notes are kept.
+
+If you run an **earlier** month again and its results change, the months after it are marked
+*needs running again*, because they were built on the old version. Run them again in order.
+
+## Another clinic
+
+Run its files the same way. The tool keeps a separate memory for each clinic, named in the
+ledger export. For a clinic's first month, include its contracts and its tracking workbook.
+Treat that first month as a trial and check the results against your own close: the tool has
+so far seen Lakeshore's files only.
+
+One thing to expect in a first month: if last month's reconciliation had open items (bank
+charges not yet booked, a payment that had not reached the bank), the bank and ledger opening
+balances will differ and the tool has no earlier month to explain it. It shows the
+difference and points at the entries that account for it. From the second month on it
+carries open items forward by itself.
+
+## Where things are kept, and backing up
+
+Everything the tool remembers is in the **`workspace`** folder inside the tool's folder:
+last month's close for each clinic, your statuses and notes, and saved readings of documents.
+Each run also has its own folder under `workspace/runs`, with the files as you gave them and
+what was produced.
+
+**Back up the `workspace` folder.** If you move to a new computer, copy it across and the
+tool carries on where it left off. The Set up page shows exactly where it is.
+
+## If something goes wrong
+
+- **The browser did not open.** Look in the black window for a line starting `URL:` and
+  open that address.
+- **"The run stopped".** The message says why. The usual cause is that the ledger export was
+  not among the files.
+- **The tool will not start.** Close the black window and double-click the Start file again.
+  If it still fails, the last lines in the window say why; send them to whoever supports
+  the tool.
+- **A number looks wrong.** Every figure names its source. Click the row to see the
+  document. If the reading is wrong, that is a fault in the tool: note the file and tell
+  whoever supports it. In the meantime the Exceptions page lets you leave the document out
+  with a reason.
+
+## The same thing from the command line
+
+For anyone who prefers typing. Open a terminal in the tool's folder:
+
+```
+uv run --extra ocr monthend doctor                  check this computer is ready
+uv run --extra ocr monthend preflight <folder>      list what is in a folder, without running
+uv run --extra ocr monthend run <folder or zip>     run a month
+uv run --extra ocr monthend status                  the months run so far and what is open
+uv run --extra ocr monthend note 3 --status Accepted --note "Agreed with the vendor."
+uv run --extra ocr monthend exclude <file> --reason "Sent twice by the vendor."
+uv run --extra ocr monthend show <file>             see how one document reads
+```
+
+The two notes recorded for September were entered this way, from your October 1 email:
+
+```
+monthend note "MedWaste" --status Open --note "Dana (Oct 1 email): the rep told her in the summer that pickup prices went up and she agreed. No signed amendment yet."
+monthend note "QF Plumbing" --status Open --note "Dana (Oct 1 email): an emergency on the 9th, paid the same day. She will dig out the invoice."
+```
+
+## What it does not handle yet
+
+These are flagged for you to deal with by hand, not worked out by the tool:
+
+- an invoice that covers more than one clinic;
+- a contract charge for part of a month;
+- an invoice in a currency other than Canadian dollars;
+- invoices that arrive as Word, Excel or email files (PDFs, scans and photos are read);
+- a vendor that changes its name.
+
+Bank statements from a bank other than Kestrel will be read if they have a date, a
+description, withdrawal and deposit columns and a running balance. The tool checks every
+line against the running balance, so a layout it cannot follow shows up as a statement that
+does not add up, not as wrong numbers.

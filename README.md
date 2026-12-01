@@ -1,17 +1,135 @@
-# Harbourline Month-End Tool
+# Month-end tool for Harbourline Veterinary Group
 
-Automates the Lakeshore clinic controller's monthly close for Harbourline Veterinary Group:
+A tool that does a clinic controller's three month-end jobs, every month, from the files as
+they arrive:
 
-1. **Bank reconciliation**: operating and payroll accounts reconciled to the GL
-2. **Invoice log and contract checks**: every vendor invoice logged; contracted vendors checked against contract terms
-3. **Vendor spend report**: one-page report for the operating partner
+1. **Reconcile the bank accounts to the general ledger.**
+2. **Log every vendor invoice** and check the contract vendors against their contracts.
+3. **Build the one-page vendor spend report** for the fund's operating partner.
 
-Built first for Lakeshore, September 2026, with the aim of running on any month and any clinic.
+It was built on the Lakeshore clinic's September 2026 files and is meant to be run by the
+controller, without us, on any month and any of the six clinics.
 
-## Layout
+## What it produced for September
+
+In [`deliverables/September_2026_Lakeshore/`](deliverables/September_2026_Lakeshore):
+
+| File | What it is |
+|---|---|
+| `Vendor_Spend_Report_Lakeshore_2026-09.pdf` | The one-page report for Marcus. Every number names its source. |
+| `Tracking_Workbook_Lakeshore_2026-09.xlsx` | Dana's own workbook, filled in: contract vendors, invoice log, unpaid invoices, bank reconciliation and report, plus four added tabs (Exceptions, Entries to book, Bridge, Run notes). |
+| `Cover_note_to_Marcus.md` | One page on what the close shows and what needs fixing. |
+
+What it found:
+
+| | |
+|---|---|
+| Operating account | 53 of 73 statement lines present; 50 matched; 3 on the bank only (fee, interest, merchant fees). Ledger 49,084.28, adjusted 47,165.95, bank 47,165.95. **Page 3 of 4 is missing**; the 20 ledger entries that fall on it are confirmed in total. |
+| Payroll account | A scanned statement. 5 of 5 lines matched, 24,425.46 on both sides. |
+| Invoices | 32 logged from documents (26 text PDFs, 2 scans and 4 phone photos), plus one ledger entry with no invoice on file. |
+| Contracts | PawPrint billed 170.00 **below** an amendment that took effect September 1. MedWaste billed 25.00 **above** contract with no signed amendment. Dana's own contract sheet was missing both amendments. |
+| Errors | One invoice entered 500.00 too high (its total was under a sticky note; the tool worked it out from the lines). Two identical linen invoices a day apart, both paid. |
+| Vendor spend | 42,240.34 before HST, tied to the ledger's 42,682.82 by the one keying error. |
+| Payables | 11,948.89 + 47,921.34 invoiced - 51,529.04 paid = 8,341.19, which is six unpaid invoices (7,841.19) plus the 500.00 keying error. |
+
+## Running it
+
+You need [uv](https://docs.astral.sh/uv/) (it installs the right Python and everything else).
+
+**The web app.** Double-click `Start.command` (Mac) or `Start.cmd` (Windows). It opens in
+your browser. Or, from this folder:
 
 ```
-September_2026_Lakeshore/   Input files for September (as received)
+uv run --extra ocr monthend app
 ```
 
-_Work in progress._
+**The command line.** The same engine, for anyone who prefers it:
+
+```
+uv run --extra ocr monthend doctor                         # is this computer ready?
+uv run --extra ocr monthend run September_2026_Lakeshore   # run a month (a folder or a zip)
+uv run --extra ocr monthend note "MedWaste" --status Open --note "Rep advised the increase; no amendment yet."
+uv run --extra ocr monthend status                         # months run so far, and what is open
+```
+
+A first run of September takes about 20 seconds and makes 11 AI calls (about 25 cents). After
+that the readings are saved and a run takes about a second.
+
+**The AI key.** Scans, phone photos and contracts get a second reading from an AI model.
+Copy `.env.example` to `.env` and put an Anthropic API key in it, or paste it on the app's
+Set up page. Without a key the tool still runs, and marks those documents as read once.
+
+## How it works
+
+```
+the month's files ─► intake ─► readers ─► self-checks ─► linking ─► rules ─► outputs
+ (folder or zip)    (sorted by  (exact,    (sums and      (bank ↔    (find-   (workbook, PDF,
+                     content)   OCR, AI)   balances)      ledger ↔   ings)    entries, JSON)
+                                                          invoices ↔
+                                                          contracts)
+                                   ▲                                   │
+                                   └──────── the clinic's memory ◄─────┘
+              (last month's close, the controller's decisions, vendors, contracts, layout)
+```
+
+- **Nothing about Lakeshore or September is written into the code.** The clinic, the month,
+  the bank accounts, the ledger accounts, the vendors, the contract prices and the report
+  layout are all read from the files. Files are recognised by what is in them, not by their
+  names or folders.
+- **Reading is done in the cheapest way that can be proven right.** Spreadsheets and text
+  PDFs are read exactly. Scans and photos are read on the computer (OCR) and then a second
+  time by an AI model, and the two readings are compared. Contracts are read both ways too.
+  Every reading has to pass its own arithmetic: lines add up to the subtotal, tax to the
+  total, each bank line to the running balance.
+- **AI reads; it never calculates or matches.** All matching, totals and comparisons are
+  ordinary code working in exact cents.
+- **Each month is built on the last.** The tool keeps, per clinic, what was open at the end
+  of the month and what the controller decided. The next month starts from there and says
+  what has been cleared.
+- **The controller's knowledge goes in a register, not in the code.** Every exception has a
+  status and a note she sets once. A note never changes a number. The one action that does,
+  leaving a document out, needs a reason, and the reason prints on the report.
+- **It keeps going.** The only thing that stops a run is having no ledger export. A missing
+  statement page, a stray invoice for another clinic, a contract that is not in the folder
+  or a file it cannot read becomes an exception on the list.
+
+## What is in the repository
+
+| Path | |
+|---|---|
+| `monthend/` | The engine. `engine.py` runs a month; `service.py` is the layer every screen and command calls. |
+| `monthend/readers/` | Ledger, workbook, statement, invoice and contract readers; OCR; the AI reader; the ladder that chooses between them. |
+| `monthend/reconcile/` | Bank matching, payables, contracts, the report and its bridge to the ledger. |
+| `monthend/rules/` | Checks on invoices and payroll. |
+| `monthend/memory.py` | What is remembered between months, behind one storage interface. |
+| `monthend/outputs/` | The workbook, the PDF, the page previews. |
+| `app/ui.py` | The web app's screens. |
+| `tests/` | 115 tests. September is the golden month; `make_october.py` builds a second month with the situations a second month brings. |
+| `docs/` | [`HANDOVER.md`](docs/HANDOVER.md) for Dana, [`ASSUMPTIONS.md`](docs/ASSUMPTIONS.md), [`HOSTING.md`](docs/HOSTING.md). |
+| `September_2026_Lakeshore/` | The month's files, as received. |
+
+## Tests
+
+```
+uv run --extra ocr pytest
+```
+
+The tests run on Windows and on macOS on every push (`.github/workflows/tests.yml`). They need
+no key and no network: the AI readings of September's scans are saved with the tests.
+
+Besides September's known answers, they cover a made-up October run against September's
+memory: last month's bank items booked as one net entry, the lab correction, the plumbing
+invoice arriving late, a catch-up bill, a credit note inside a combined payment, a card
+settlement net of a chargeback, a bank error and its reversal, a duplicate payment, items in
+transit over a weekend month-end, an invoice for another clinic, and a month that arrives
+with no contracts and no workbook at all.
+
+## What it does not do yet
+
+- It has been run on Windows only by automated tests, not on Dana's own computer.
+- It has seen one clinic, one bank's statement layout and one ledger export format. The
+  first month for each new clinic should be treated as a pilot.
+- An invoice that covers several clinics, a part-month contract charge, an invoice in another
+  currency, and invoices sent as Word, Excel or email files are flagged for the controller
+  rather than handled.
+- It never posts to the ledger. It suggests entries; the controller books them.

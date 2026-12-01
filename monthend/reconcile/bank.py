@@ -213,10 +213,47 @@ def reconcile_account(
                 rec.cleared[ledger_id] = Cleared(how="bank", date=last.date, page=last.page,
                                                  description=last.description, file=statement.file)
     _leftovers(state, statement, ledger, rec, near_misses)
+    _explain_opening_difference(rec)
     _statement_findings(statement, rec, state)
     _proof(rec)
     _rows(state, statement, rec, near_misses)
     return rec
+
+
+def _explain_opening_difference(rec: AccountRec) -> None:
+    """Where the opening balances differ and nothing carried explains it, say which of this month's items would.
+
+    This is what a clinic's first month looks like when last month's reconciliation had open
+    items: the bank charges booked this month for last month, or last month's payment
+    reaching the bank this month. The tool has no earlier month to carry them from, so it
+    cannot settle them, but it can point at them. Only a single exact combination of at most
+    four leftover items is offered, and it is offered as something to confirm.
+    """
+    finding = next((f for f in rec.findings if f.rule == "opening_balance_differs"), None)
+    if finding is None or not finding.amount:
+        return
+    pool = [("ledger", line) for line in rec.open_ledger] + [("bank", line) for line in rec.open_bank if not line.carried_from]
+    if not pool or len(pool) > 40:
+        return
+    fits = []
+    for size in range(1, 5):
+        for combo in combinations(pool, size):
+            net = sum((line.amount if side == "ledger" else -line.amount for side, line in combo), ZERO)
+            if net == finding.amount:
+                fits.append(combo)
+                if len(fits) > 1:
+                    return           # more than one way to explain it is no explanation
+    if len(fits) != 1:
+        return
+    named = "; ".join(
+        (f"ledger entry {line.entry} ({line.payee}, {fmt(line.amount)})" if side == "ledger"
+         else f"bank line {line.date:%b %d} {line.description} ({fmt(line.amount)})") for side, line in fits[0])
+    finding.detail += (f" This month's leftover items include exactly that amount: {named}. They look like last month's "
+                       "open items being booked or reaching the bank. If so, the account reconciles once they are set "
+                       "against the opening difference.")
+    finding.suggestion = ("Check them against last month's reconciliation. From the second month the tool carries open "
+                          "items forward itself, so this only arises in a clinic's first month.")
+    finding.facts["explained_by"] = named
 
 
 def _alias_key(description: str) -> str:

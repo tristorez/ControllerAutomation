@@ -258,3 +258,23 @@ def test_a_monthly_fee_is_not_called_a_duplicate_of_last_months(october):
     assert "duplicate" not in fee.detail
     twice = _finding(october, "bank_only", "PAWS & PRINT")
     assert "Oct 13" in twice.detail and "paid twice" in twice.suggestion
+
+
+def test_a_first_month_with_last_months_items_points_at_what_explains_the_opening_difference(figures, workspace, tmp_path):
+    """A new clinic's first month is rarely clean: last month's bank charges get booked in it."""
+    import dataclasses
+    import shutil
+
+    from monthend.settings import get_settings
+
+    shutil.copytree(workspace / "readings", tmp_path / "readings")
+    settings = dataclasses.replace(get_settings(workspace=tmp_path, use_ai=False), model="claude-opus-5-5")
+    folder, _ = figures
+    alone = run_month(folder, settings, remember=False)          # October with no September behind it
+    operating = _account(alone, "operating")
+    assert not operating.reconciled                              # it cannot know what was open at September 30
+    finding = _finding(alone, "opening_balance_differs")
+    assert finding.amount == D("-1918.33")
+    assert "JE-4218" in finding.detail and "last month's open items" in finding.detail
+    # The run still completes: invoices are logged and the report is built.
+    assert len(alone.payables.records) == 18 and alone.report.category_rows

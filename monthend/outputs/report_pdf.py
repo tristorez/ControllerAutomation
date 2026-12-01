@@ -188,11 +188,11 @@ def _headline(result: MonthResult) -> str:
     if no_document:
         # Say what part of the figure has no paperwork behind it yet, rather than "from N invoices".
         held = sum((record.spend or ZERO for record in no_document), ZERO)
-        source = (f"from {invoices} invoices, plus {fmt(held)} booked in the ledger with no invoice on file yet "
-                  f"({_clean(', '.join(record.vendor for record in no_document))})")
+        source = (f": {fmt(report.report_spend - held)} from {invoices} invoices on file, and {fmt(held)} booked in the "
+                  f"ledger with no invoice yet ({_clean(', '.join(record.vendor for record in no_document))})")
     else:
-        source = f"from {invoices} invoices"
-    parts = [f"<b>Vendor spend for {_clean(result.month_label)}: {fmt(report.report_spend)} before HST</b>, {source}."]
+        source = f", from {invoices} invoices"
+    parts = [f"<b>Vendor spend for {_clean(result.month_label)}: {fmt(report.report_spend)} before HST</b>{source}."]
     if report.contract_rows:
         if off:
             listed = "; ".join(

@@ -35,7 +35,8 @@ Each one says what would change it. Questions marked **Ask Dana** are in the ema
    **Ask Dana** to check with the vendor.
 10. **The three bank-only items** (account fee, interest, merchant fees) are suggested as
     entries with plain account names, because September's ledger export has no bank charges
-    or interest account to copy. Dana chooses the accounts when she books them.
+    or interest account to copy. Once the ledger has such accounts (after Dana books them),
+    later suggestions use the clinic's own account numbers.
 
 ## About the bank reconciliation
 
@@ -52,11 +53,38 @@ Each one says what would change it. Questions marked **Ask Dana** are in the ema
 
 ## About how the tool is used
 
-15. **Dana uses a Windows PC.** Her read-me writes folders with backslashes. The tool is tested
-    on Windows and macOS by automated runs, but not yet on her machine. **Ask Dana.**
+15. **Dana uses a Windows PC.** Her read-me writes folders with backslashes. The tool, and
+    every screen of the web app, is tested on Windows and macOS by automated runs on each
+    change. It has not been run on her own machine. **Ask Dana.**
 16. **The other five clinics are set up the same way**, as Dana says: same bank, same ledger
     system, same workbook. The tool reads all of that from the files rather than assuming it,
     but only Lakeshore's files have been seen. The first month for each new clinic is a pilot.
 17. **The tool never posts to the ledger.** It suggests entries; Dana books them.
 18. **Documents may be sent to an AI service.** The brief says these files are made up. For real
     client documents this needs the fund's agreement on where data goes and how long it is kept.
+
+## About carrying one month into the next
+
+19. **October continues from September.** The tool expects next month's ledger to open at
+    this month's closing balances and starts from what was open: six unpaid invoices, three
+    bank items not yet booked, the 500.00 lab correction and the plumbing invoice it is
+    waiting for. If the opening balances do not roll, it says so and shows the difference.
+20. **Dana's email is not read by the tool.** It is shown beside the results for reference.
+    The two things in her October 1 email that bear on an exception (the MedWaste rep's
+    price rise, the plumbing invoice to follow) were recorded by hand as her notes on those
+    exceptions. Her third point, the insurer's claim paid as one deposit against two ledger
+    entries, needed no note: the tool matched 4,180.00 to 2,100.00 and 2,080.00 by itself.
+21. **A status never hides a contract difference.** Marking MedWaste as Accepted moves it
+    down the list and prints the note; it stays on Marcus's page until a signed amendment is
+    in the contracts folder.
+22. **Contract differences lead the exception list**, above bank and ledger items, because
+    the report's reader asked about anything above contract. A bill below contract is listed
+    too: it usually means a catch-up bill is coming.
+23. **A catch-up bill is not an overcharge.** Amounts are tracked by the month they are for,
+    so 1,620.00 plus September's 170.00 in one later invoice nets to nil against the
+    contract and is reported for information.
+24. **A clinic's first month may not reconcile by itself.** If last month's reconciliation
+    had open items, the tool has nothing to carry them from. It shows the opening difference
+    and points at the entries that would explain it. From the second month it carries open
+    items itself. September at Lakeshore had none, because August was fully reconciled.
+

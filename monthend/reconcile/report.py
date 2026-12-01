@@ -31,8 +31,10 @@ _EXPENSE_WORDS = re.compile(
 )
 _NOT_EXPENSE = re.compile(r"payable|receivable|clearing|undeposited|bank account|due from|due to|recoverable|deductions", re.IGNORECASE)
 _FAMILY_ORDER = ["inputs", "bank", "contracts", "ledger", "invoices", "payments", "payroll", "review"]
-# New and changed items lead; ones the controller has already accepted come last.
-_STATUS_ORDER = {"New": 0, "Changed": 0, "Review due": 0, "Open": 1, "Disputed": 1, "Accepted": 2}
+# Contract differences lead, because they are what the report's reader asks about first. Within
+# that, new and changed items come before ones the controller has already looked at, and
+# anything she has marked resolved comes last.
+_STATUS_ORDER = {"New": 0, "Changed": 0, "Review due": 0, "Open": 1, "Disputed": 1, "Accepted": 2, "Resolved": 3}
 
 
 class CategoryRow(BaseModel):
@@ -121,7 +123,7 @@ def build_report(
     everything = all_findings + report.findings
     report.exceptions = sorted(
         (f for f in everything if f.severity == "action"),
-        key=lambda f: (_STATUS_ORDER.get(f.status, 0), not f.for_marcus,
+        key=lambda f: (f.status == "Resolved", not f.for_marcus, _STATUS_ORDER.get(f.status, 0),
                        _FAMILY_ORDER.index(f.family) if f.family in _FAMILY_ORDER else 99, -(f.amount or ZERO)),
     )
     report.notes = [f for f in everything if f.severity == "info"]
