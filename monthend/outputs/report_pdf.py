@@ -21,6 +21,7 @@ from reportlab.lib.pagesizes import landscape, letter
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import inch
 from reportlab.platypus import BaseDocTemplate, Frame, PageTemplate, Paragraph, Spacer, Table, TableStyle
+from reportlab.platypus.doctemplate import LayoutError
 
 from ..dates import tidy
 from ..models import Finding, SourceRef
@@ -28,6 +29,7 @@ from ..money import ZERO, fmt
 from ..names import same_vendor
 from ..reconcile.contracts import ABOVE_FLAGS, ContractRow
 from ..results import MonthResult
+from ..text import printable
 
 _DARK = colors.HexColor("#1F2937")       # text and the strong rules
 _ACCENT = colors.HexColor("#1D3A5F")     # title and the rule under it
@@ -58,11 +60,16 @@ def write_report_pdf(result: MonthResult, out_dir: Path) -> Path:
     # Only if even the smallest type cannot hold all of his are they cut too, as a last resort.
     for keep_marcus in (True, False):
         for size, most in _FITS:
-            data, pages = _build(result, size, most, keep_marcus)
+            try:
+                data, pages = _build(result, size, most, keep_marcus)
+            except LayoutError:
+                continue
             if pages == 1:
                 break
         if pages == 1:
             break
+    if not data:       # not one size could be laid out: say so, rather than write an empty file
+        raise LayoutError("the report could not be laid out on a page at any type size")
     try:
         path.write_bytes(data)
     except PermissionError:
@@ -73,7 +80,7 @@ def write_report_pdf(result: MonthResult, out_dir: Path) -> Path:
 
 def _clean(text) -> str:
     """Text safe for the PDF's built-in fonts and for reportlab's markup."""
-    text = "" if text is None else tidy(str(text))
+    text = "" if text is None else printable(tidy(str(text)))
     text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     return text.encode("cp1252", "replace").decode("cp1252")
 
@@ -235,7 +242,8 @@ def _exception_line(finding: Finding, style: ParagraphStyle, lead: str = "") -> 
             note = note[:147].rstrip() + '..."'
         standing = f' <font color="#175CD3">{_clean(finding.status)}{_clean(note)}</font>'
     source = _refs(finding.sources, limit=90)
-    return Paragraph(lead + _clean(finding.title) + standing
+    title = finding.title if len(finding.title) <= 400 else finding.title[:397].rstrip() + "..."
+    return Paragraph(lead + _clean(title) + standing
                      + (f' <font color="#667085">[{_clean(source)}]</font>' if source else ""), style)
 
 
@@ -277,16 +285,24 @@ def _figures(result: MonthResult, size: float) -> Table:
     if report.contract_rows:
         above = _above_contract(report)
         tiles.append((3.2, tile(f"{len(above)} of {len(report.contract_rows)}", _contract_caption(report),
+                                 _AMBER if not above and result.contracts_not_checked else
                                  _RED if above else _GREEN)))
-    tiles.append((2.3, _notice_tile(report, tile, result.period_end)))
-    if result.accounts:
-        reconciled = sum(1 for account in result.accounts if account.reconciled)
-        caveat = _statement_caveat(result, short=True)
-        everything = reconciled == len(result.accounts)
+    elif not result.contracts_checked:
+        tiles.append((3.2, tile("Not checked", "The contract vendors could not be checked against their contracts this "
+                                               "month: see the exceptions.", _AMBER)))
+    if not result.notice_dates_checked:
+        tiles.append((2.3, tile("Not checked", "Contract notice dates could not be checked this month: see the "
+                                               "exceptions.", _AMBER)))
+    else:
+        tiles.append((2.3, _notice_tile(report, tile, result.period_end)))
+    if result.bank_accounts_count:
+        reconciled = result.reconciled_count
+        caveat = "; ".join(part for part in (_statement_caveat(result, short=True), _not_reconciled(result)) if part)
+        everything = result.all_reconciled
         caption = "Bank accounts reconciled" + (f"; {caveat}" if caveat else "") + "."
         caption += (f" {len(report.exceptions)} exception{'s' if len(report.exceptions) != 1 else ''} for the controller "
                     "below." if report.exceptions else " No exceptions for the controller.")
-        tiles.append((2.25, tile(f"{reconciled} of {len(result.accounts)}", caption,
+        tiles.append((2.25, tile(f"{reconciled} of {result.bank_accounts_count}", caption,
                                 _RED if not everything else (_AMBER if caveat else _GREEN))))
 
     gap = 0.1
@@ -337,6 +353,9 @@ def _contract_caption(report) -> str:
     for row in report.contract_rows:
         if row.flag == "caught_up":
             parts.append(f"{_clean(row.vendor)}'s {fmt(abs(row.variance))} catches up an earlier month.")
+    unchecked = sum(1 for finding in getattr(report, "exceptions", []) if finding.rule == "contract_failed")
+    if unchecked:
+        parts.append(f"{unchecked} contract{'s' if unchecked != 1 else ''} could not be checked: see the exceptions.")
     return " ".join(parts)
 
 
@@ -498,6 +517,14 @@ def _statement_caveat(result: MonthResult, short: bool = False) -> str:
     return f"{incomplete} statements are incomplete" if incomplete else ""
 
 
+def _not_reconciled(result: MonthResult) -> str:
+    """The bank accounts not reconciled at all this month (no statement, say), in a few words."""
+    names = result.unreconciled_accounts
+    if not names:
+        return ""
+    return f"{_clean(', '.join(names))} not reconciled this month (see the exceptions)"
+
+
 def _headline(result: MonthResult) -> str:
     """One sentence a non-accountant can read: what was spent, and what is above contract."""
     report = result.report
@@ -511,13 +538,19 @@ def _headline(result: MonthResult) -> str:
     parts = [f"<b>Vendor spend for {_clean(result.month_label)}: {fmt(report.report_spend)} before HST</b>{source}."]
     if report.contract_rows:
         above = _above_contract(report)
+        unchecked = result.contracts_not_checked
         if above:
             parts.append(f'<font color="#B42318"><b>{len(above)} of {len(report.contract_rows)} contract vendors billed above '
                          f'contract:</b></font> {"; ".join(_why_above(row) for row in above)}.')
         else:
-            parts.append("No contract vendor billed above its contract price.")
-    reconciled = [account for account in result.accounts if account.reconciled]
-    if result.accounts:
-        caveat = _statement_caveat(result)
-        parts.append(f"Bank accounts reconciled: {len(reconciled)} of {len(result.accounts)}{f' ({caveat})' if caveat else ''}.")
+            parts.append("No contract vendor that could be checked was billed above its contract price." if unchecked
+                         else "No contract vendor billed above its contract price.")
+        if unchecked:
+            parts.append(f"{unchecked} contract{'s' if unchecked != 1 else ''} could not be checked.")
+    elif not result.contracts_checked:
+        parts.append("The contract vendors could not be checked against their contracts this month.")
+    if result.bank_accounts_count:
+        caveat = "; ".join(part for part in (_statement_caveat(result), _not_reconciled(result)) if part)
+        parts.append(f"Bank accounts reconciled: {result.reconciled_count} of {result.bank_accounts_count}"
+                     f"{f' ({caveat})' if caveat else ''}.")
     return " ".join(parts)

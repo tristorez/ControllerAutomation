@@ -15,6 +15,7 @@ import datetime as dt
 import getpass
 import hashlib
 import json
+import os
 import posixpath
 import re
 import shutil
@@ -26,14 +27,19 @@ import zipfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from decimal import Decimal
+
 from . import files
 from .cache import file_hash
+from .dates import parse_date
 from .engine import NoLedgerError, clinic_memory, memory_of, remember_outputs, run_month
-from .intake import is_system_file
+from .intake import CannotOpenFiles, is_system_file
 from .memory import Decision, LocalStore, clinics_in
+from .money import fmt, parse_money
 from .outputs import write_outputs
 from .results import FileChange, MonthResult
 from .settings import Settings
+from .text import printable
 
 # Open: still to fix, back every month. Accepted: left as it is on purpose, lower down the list. Disputed:
 # taken up with the vendor, back every month. Resolved: dealt with outside the tool (a credit received,
@@ -70,8 +76,27 @@ def list_months(settings: Settings) -> list[MonthSummary]:
 
 
 def load_result(settings: Settings, clinic: str, month: str) -> MonthResult | None:
+    """A month's saved result; None when there is none, or it cannot be read (see ``result_unreadable``)."""
     text = clinic_memory(settings, clinic).result_json(month)
-    return MonthResult.model_validate_json(text) if text else None
+    if not text:
+        return None
+    try:
+        return MonthResult.model_validate_json(text)
+    except ValueError:
+        return None
+
+
+def result_unreadable(settings: Settings, clinic: str, month: str) -> bool:
+    """True when a month has a saved result that cannot be read: damaged, or saved by a version of the tool that
+    wrote it differently. Processing the month's files again replaces it."""
+    text = clinic_memory(settings, clinic).result_json(month)
+    if not text:
+        return False
+    try:
+        MonthResult.model_validate_json(text)
+    except ValueError:
+        return True
+    return False
 
 
 def latest_result(settings: Settings) -> MonthResult | None:
@@ -94,7 +119,7 @@ def save_review(settings: Settings, result: MonthResult, identity: str, status: 
         # An accepted item is not forgotten: it asks to be confirmed again after the review period.
         review_by = _add_months(result.period_end or dt.date.today(), settings.review_months)
     decision = Decision(
-        kind="decision", identity=identity, status=status, note=note.strip(), facts_hash=finding.facts_hash,
+        kind="decision", identity=identity, status=status, note=printable(note).strip(), facts_hash=finding.facts_hash,
         title=finding.title, by=user or current_user(), at=dt.datetime.now().replace(microsecond=0),
         month=result.month, review_by=review_by,
     )
@@ -103,29 +128,42 @@ def save_review(settings: Settings, result: MonthResult, identity: str, status: 
 
 
 def exclude_document(settings: Settings, result: MonthResult, file: str, reason: str, user: str = "") -> Decision:
-    """Leave a document out of the month, with a reason that prints on the report. Apart from a new file, the one
-    action that changes a figure."""
+    """Leave a document out of the month, with a reason that prints on the report. Like adding a file or correcting
+    an invoice's figures, it changes a figure, so it needs a reason."""
     if not reason.strip():
         raise ValueError("A reason is needed to exclude a document.")
-    document = next((d for d in result.documents if d.file == file or Path(d.file).name == file), None)
-    if document is None or not document.sha:
-        raise ValueError(f"No document called {file} is in this month's results.")
+    sha, title = _file_to_leave_out(result, file)
     decision = Decision(
-        kind="exclusion", identity=document.sha, note=reason.strip(),
-        title=f"{document.vendor} {document.number} ({document.file})".strip(),
+        kind="exclusion", identity=sha, note=printable(reason).strip(), title=title,
         by=user or current_user(), at=dt.datetime.now().replace(microsecond=0), month=result.month,
     )
     memory_of(settings, result).record(decision)
     return decision
 
 
-def include_document(settings: Settings, result: MonthResult, file: str, user: str = "") -> None:
-    """Undo an exclusion."""
+def _file_to_leave_out(result: MonthResult, file: str) -> tuple[str, str]:
+    """(hash, what it is in words) for an invoice or a contract file of this month that can be left out."""
     document = next((d for d in result.documents if d.file == file or Path(d.file).name == file), None)
-    if document is None or not document.sha:
-        raise ValueError(f"No document called {file} is in this month's results.")
+    if document is not None and document.sha:
+        return document.sha, f"{document.vendor} {document.number} ({document.file})".strip()
+    contract = next((c for c in result.contracts if c.sha and (c.file == file or Path(c.file).name == file)), None)
+    if contract is not None:
+        return contract.sha, f"Contract file {contract.file} ({contract.vendor})"
+    raise ValueError(f"No document called {file} is in this month's results.")
+
+
+def include_document(settings: Settings, result: MonthResult, file: str, user: str = "") -> None:
+    """Undo an exclusion. A contract left out is no longer among the month's contracts, so it is found by its file."""
+    exclusions = memory_of(settings, result).exclusions()
+    try:
+        sha, _ = _file_to_leave_out(result, file)
+    except ValueError:
+        sha = next((finding.facts.get("sha", "") for finding in result.findings if finding.rule == "contract_left_out"
+                    and any(ref.file == file or Path(ref.file or "").name == file for ref in finding.sources)), "")
+        if sha not in exclusions:
+            raise
     memory_of(settings, result).record(Decision(
-        kind="exclusion_removed", identity=document.sha, title=document.file, by=user or current_user(),
+        kind="exclusion_removed", identity=sha, title=file, by=user or current_user(),
         at=dt.datetime.now().replace(microsecond=0), month=result.month,
     ))
 
@@ -133,7 +171,92 @@ def include_document(settings: Settings, result: MonthResult, file: str, user: s
 def excluded_files(settings: Settings, result: MonthResult) -> dict[str, str]:
     """File name -> reason, for the documents in this month that the controller has excluded."""
     exclusions = memory_of(settings, result).exclusions()
-    return {d.file: exclusions[d.sha].note for d in result.documents if d.sha in exclusions}
+    left = {d.file: exclusions[d.sha].note for d in result.documents if d.sha in exclusions}
+    for finding in result.findings:           # a contract left out is no longer among the contracts: its note says which
+        sha = finding.facts.get("sha", "") if finding.rule == "contract_left_out" else ""
+        if sha in exclusions and finding.sources and finding.sources[0].file:
+            left[finding.sources[0].file] = exclusions[sha].note
+    return left
+
+
+# --------------------------------------------------------------------------- the controller's corrections
+
+
+def check_figures(subtotal: str, tax: str, other_tax: str, total: str, date: str = "", number: str = "",
+                  vendor: str = "", need_vendor: bool = False) -> dict[str, str]:
+    """An invoice's figures as the controller typed them, checked the way any reading is: they must add up.
+
+    Returns them as text, ready to keep. Raises ValueError with the reason, in her words.
+    """
+    amounts = {}
+    for name, label, text, needed in (("subtotal", "the amount before tax", subtotal, True), ("tax", "the HST or GST", tax, False),
+                                      ("other_tax", "the other tax", other_tax, False), ("total", "the total", total, True)):
+        text = (text or "").strip()
+        value = parse_money(text) if text else (None if needed else Decimal("0.00"))
+        if value is None:
+            raise ValueError(f"Enter {label}, as an amount such as 1,234.56." if not text else
+                             f"{text} is not an amount: enter {label} such as 1,234.56.")
+        amounts[name] = value
+    added = amounts["subtotal"] + amounts["tax"] + amounts["other_tax"]
+    if added != amounts["total"]:
+        raise ValueError(f"The figures do not add up: {fmt(amounts['subtotal'])} before tax, plus {fmt(amounts['tax'])} "
+                         f"and {fmt(amounts['other_tax'])} of tax, is {fmt(added)}, not {fmt(amounts['total'])}.")
+    when = parse_date(date.strip()) if date and date.strip() else None
+    if date and date.strip() and when is None:
+        raise ValueError(f"{date} is not a date: enter it as 2026-09-15.")
+    if need_vendor and not vendor.strip():
+        raise ValueError("Enter the vendor's name.")
+    figures = {name: str(value) for name, value in amounts.items()}
+    figures.update(number=printable(number).strip(), vendor=printable(vendor).strip(),
+                   date=when.isoformat() if when else "")
+    return figures
+
+
+def _file_sha(settings: Settings, result: MonthResult, file: str) -> str:
+    """The hash a correction is filed under: the invoice's own (each invoice in a file of several has its own), or,
+    for a file the tool could not read, the file's."""
+    for document in result.documents + result.failed_documents:
+        if document.sha and (document.file == file or Path(document.file).name == file):
+            return document.sha
+    row = next((row for row in result.inventory if row.name == file or Path(row.name).name == file), None)
+    if row is not None and row.sha:
+        return row.sha
+    path = source_path(settings, result, file)
+    if path is None:
+        raise ValueError(f"No document called {file} is in this month's files.")
+    return file_hash(path)
+
+
+def correct_document(settings: Settings, result: MonthResult, file: str, figures: dict[str, str], reason: str,
+                     user: str = "") -> Decision:
+    """Put the controller's figures in place of the tool's reading of one invoice. They print on the report, with her
+    reason. ``figures`` come from ``check_figures``."""
+    if not reason.strip():
+        raise ValueError("A reason is needed: it prints on the report beside the figures.")
+    decision = Decision(
+        kind="correction", identity=_file_sha(settings, result, file), note=printable(reason).strip(),
+        figures=figures, title=f"Figures entered for {file}", by=user or current_user(),
+        at=dt.datetime.now().replace(microsecond=0), month=result.month,
+    )
+    memory_of(settings, result).record(decision)
+    return decision
+
+
+def undo_correction(settings: Settings, result: MonthResult, file: str, user: str = "") -> None:
+    """Go back to the tool's own reading of an invoice."""
+    memory_of(settings, result).record(Decision(
+        kind="correction_removed", identity=_file_sha(settings, result, file), title=file, by=user or current_user(),
+        at=dt.datetime.now().replace(microsecond=0), month=result.month,
+    ))
+
+
+def corrected_files(settings: Settings, result: MonthResult) -> dict[str, Decision]:
+    """File name -> the controller's correction, for this month's invoices she has corrected."""
+    corrections = memory_of(settings, result).corrections()
+    found = {d.file: corrections[d.sha] for d in result.documents + result.failed_documents if d.sha in corrections}
+    found.update({row.name: corrections[row.sha] for row in result.inventory
+                  if row.sha in corrections and row.name not in found and row.kind == "invoice"})
+    return found
 
 
 def _add_months(date: dt.date, months: int) -> dt.date:
@@ -159,6 +282,25 @@ class RunStatus:
     clinic_key: str = ""
     month: str = ""
     outputs: dict[str, str] = field(default_factory=dict)
+    runner: str = ""                     # the tool process doing the run (see ``runner_token``)
+    details: str = ""                    # where a failed run's full details are saved
+
+
+STOPPED = ("The tool was closed before these files were finished, so nothing from this run was kept. Process the "
+           "files again.")
+
+
+def runner_token() -> str:
+    """This tool process, as a run's status names it. A run can only go on inside the process that started it.
+
+    Kept in the environment so it outlives a reload of this module, and tied to the process id so
+    a new start of the tool never takes an old one's token for its own.
+    """
+    token = os.environ.get("MONTHEND_RUNNER", "")
+    if not token.startswith(f"{os.getpid()}-"):
+        token = f"{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        os.environ["MONTHEND_RUNNER"] = token
+    return token
 
 
 def _run_dir(settings: Settings, run_id: str) -> Path:
@@ -222,11 +364,16 @@ def get_status(settings: Settings, run_id: str) -> RunStatus | None:
     for _ in range(20):     # the file is replaced as a whole; a look at it mid-replace is simply taken again
         try:
             text = path.read_text(encoding="utf-8")
-            return RunStatus(**json.loads(text))
+            status = RunStatus(**json.loads(text))
         except FileNotFoundError:
             return None
         except (json.JSONDecodeError, TypeError, OSError):
             time.sleep(0.02)
+            continue
+        if status.state == "running" and status.runner and status.runner != runner_token():
+            # Started by a tool process that has since been closed: it will never finish.
+            status.state, status.error = "failed", STOPPED
+        return status
     return None
 
 
@@ -247,7 +394,7 @@ def start_run(settings: Settings, source: Path, run_id: str | None = None, refre
     """Start a run in the background and return its id straight away. Follow it with ``get_status``."""
     if run_id is None:
         run_id, _ = new_run_folder(settings)
-    status = RunStatus(run_id=run_id, started=f"{dt.datetime.now():%Y-%m-%d %H:%M:%S}")
+    status = RunStatus(run_id=run_id, started=f"{dt.datetime.now():%Y-%m-%d %H:%M:%S}", runner=runner_token())
     _write_status(settings, status)
 
     def progress(stage: str, done: int, total: int, detail: str) -> None:
@@ -260,13 +407,15 @@ def start_run(settings: Settings, source: Path, run_id: str | None = None, refre
             status.clinic, status.clinic_key, status.month = result.clinic or result.entity, result.clinic_key, result.month
             status.outputs = {name: str(path) for name, path in written.items()}
             status.state, status.stage = "done", "Done"
-        except NoLedgerError as error:
+        except (NoLedgerError, CannotOpenFiles) as error:
             status.state, status.error = "failed", str(error)
         except Exception as error:      # never leave a run looking as if it is still going
             status.state = "failed"
             status.error = f"{type(error).__name__}: {error}"
+            details = _run_dir(settings, run_id) / "error.txt"
             try:
-                (_run_dir(settings, run_id) / "error.txt").write_text(traceback.format_exc(), encoding="utf-8")
+                details.write_text(f"While: {status.stage}\n\n{traceback.format_exc()}", encoding="utf-8")
+                status.details = str(details)
             except OSError:
                 pass
         status.finished = f"{dt.datetime.now():%Y-%m-%d %H:%M:%S}"
@@ -497,6 +646,13 @@ def month_output(settings: Settings, result: MonthResult, name: str) -> bytes | 
     """The month's completed workbook ("workbook") or one-page report ("report"), as last produced."""
     stored = {"workbook": "workbook.xlsx", "report": "report.pdf"}[name]
     return memory_of(settings, result).output(result.month, stored)
+
+
+def output_problems(settings: Settings, result: MonthResult) -> dict[str, dict[str, str]]:
+    """The month's outputs that could not be brought up to date the last time it was processed:
+    name -> {"problem": why, "made": when the copy still kept was made, or ""}."""
+    status = memory_of(settings, result).output_status(result.month)
+    return {name: entry for name, entry in status.items() if entry.get("problem")}
 
 
 def source_path(settings: Settings, result: MonthResult, file: str | None) -> Path | None:

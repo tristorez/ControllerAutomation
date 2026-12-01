@@ -80,7 +80,10 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
     wanted: list[tuple[str, Item]] = []
     read_here: set[str] = set()       # left to the local reading on purpose, not for want of an AI reading
     for item in invoice_items:
-        ask = ask_ai_about(local[item.name], image_only=item.read_by != "text", several=item.name in more)
+        try:
+            ask = ask_ai_about(local[item.name], image_only=item.read_by != "text", several=item.name in more)
+        except Exception:
+            ask = "yes"            # in doubt, a second reading
         if ask == "yes":
             wanted.append(("invoice", item))
         elif ask == "never":
@@ -165,16 +168,21 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
     switched_off = "" if settings.ai_enabled else " The AI reader is switched off in settings."
     for item in invoice_items:
         image_only = item.read_by != "text"
-        document = settle_invoice(local[item.name], ai_invoices.get(item.name), image_only,
-                                  ai_switched_off=not settings.ai_enabled)
+        fault = ""
+        try:
+            document = settle_invoice(local[item.name], ai_invoices.get(item.name), image_only,
+                                      ai_switched_off=not settings.ai_enabled)
+        except Exception as error:      # one document the tool trips on is that document unread, not the month stopped
+            document, fault = None, f" The tool failed on it ({type(error).__name__}: {str(error)[:160]})."
         if document is None:
             out.findings.append(Finding(
                 rule="document_unreadable", family="inputs", scope="document",
                 identity=f"document_unreadable:{item.sha[:16] or item.name}",
                 title=f"{item.name.replace(chr(92), '/').rsplit('/', 1)[-1]} could not be read",
                 detail=(BOTH_SWITCHED_OFF if not settings.ai_enabled and not settings.ocr_enabled and not item.pages else
-                        (item.note or "Neither the local reader nor the AI produced a reading.") + switched_off),
-                suggestion="Open the file and enter the invoice by hand, or add a clearer copy to the folder.",
+                        (item.note or "Neither the local reader nor the AI produced a reading.") + switched_off) + fault,
+                suggestion=("Enter its figures with Correct the figures, beside the document, or add a clearer copy to "
+                            "the folder."),
                 sources=[SourceRef(kind="file", file=item.name)],
             ))
             continue
@@ -194,14 +202,20 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
                 f"One of {len(more[item.name]) + 1} invoices in {item.name}, read on its own.")
         out.documents.append(document)
         for extra in more.get(item.name, []):
-            settled = settle_invoice(extra, None, image_only, ai_switched_off=not settings.ai_enabled)
+            try:
+                settled = settle_invoice(extra, None, image_only, ai_switched_off=not settings.ai_enabled)
+            except Exception:
+                settled = None
             if settled is not None:
                 settled.reading_note = (settled.reading_note + " " if settled.reading_note else "") + (
                     f"One of {len(more[item.name]) + 1} invoices in {item.name}, read on its own.")
                 out.documents.append(settled)
 
     for item in contract_items:
-        contract = settle_contract(local_contracts[item.name], ai_contracts.get(item.name))
+        try:
+            contract = settle_contract(local_contracts[item.name], ai_contracts.get(item.name))
+        except Exception:
+            contract = None
         if contract is not None and item.read_by == "text+scan" and item.name not in ai_contracts:
             contract.problems = list(contract.problems) + [
                 "Part of this file is a scan that could not be read on this computer, and there was no AI reading"

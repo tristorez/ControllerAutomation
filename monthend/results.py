@@ -13,7 +13,7 @@ from .memory import FindingMemo
 from .models import Contract, Finding, InvoiceDoc
 from .profile import Profile
 from .reconcile.bank import AccountRec
-from .reconcile.contracts import ContractRow
+from .reconcile.contracts import CONTRACT_STEP, LETTERS_STEP, MERGE_STEP, NOTICE_DATES_STEP, ContractRow
 from .reconcile.payables import Payables
 from .reconcile.report import ReportData
 
@@ -24,6 +24,7 @@ class InventoryRow(BaseModel):
     read_by: str = ""
     note: str = ""
     path: str = ""                       # where the file is, so the app can show it beside a number
+    sha: str = ""                        # its content hash: what a correction or a file left out is filed under
 
 
 class FileChange(BaseModel):
@@ -51,8 +52,12 @@ class MonthResult(BaseModel):
     inventory: list[InventoryRow] = Field(default_factory=list)
     skipped_files: list[str] = Field(default_factory=list)
     accounts: list[AccountRec] = Field(default_factory=list)
+    # The clinic's bank accounts with activity this month that were not reconciled at all (no statement, one that
+    # could not be read, or a reconciliation that stopped), as "1000 Operating bank account".
+    unreconciled_accounts: list[str] = Field(default_factory=list)
     profile: Profile = Field(default_factory=Profile)
     documents: list[InvoiceDoc] = Field(default_factory=list)     # every invoice-like document as read
+    failed_documents: list[InvoiceDoc] = Field(default_factory=list)   # documents the tool failed on, left out of the figures
     payables: Payables = Field(default_factory=Payables)
     contracts: list[Contract] = Field(default_factory=list)
     contract_history: dict[str, dict[str, str]] = Field(default_factory=dict)   # vendor -> {service month -> invoiced}
@@ -71,6 +76,43 @@ class MonthResult(BaseModel):
     payroll_deductions: Decimal | None = None                     # held back this month, to be remitted next
     snapshot_hash: str = ""
     seconds: float = 0.0
+
+    @property
+    def bank_accounts_count(self) -> int:
+        """Every bank account of the clinic with activity this month, reconciled or not."""
+        return len(self.accounts) + len(self.unreconciled_accounts)
+
+    @property
+    def reconciled_count(self) -> int:
+        return sum(1 for account in self.accounts if account.reconciled)
+
+    @property
+    def all_reconciled(self) -> bool:
+        return bool(self.bank_accounts_count) and self.reconciled_count == self.bank_accounts_count
+
+    # What a summary of the month may state as checked. A step of the run that failed was skipped (see
+    # monthend.engine._step), so its answer is not known: a summary says "not checked", never the empty answer
+    # ("none above contract", "no notice date"). Any report of the month reads these, whatever its format.
+
+    @property
+    def steps_not_done(self) -> set[str]:
+        """The steps of this month's run that failed and were skipped, by name."""
+        return {finding.facts.get("step", "") for finding in self.findings if finding.rule == "step_failed"}
+
+    @property
+    def contracts_checked(self) -> bool:
+        """The contract vendors were checked against their contracts (bar any in ``contracts_not_checked``)."""
+        return not ({CONTRACT_STEP, MERGE_STEP} & self.steps_not_done)
+
+    @property
+    def contracts_not_checked(self) -> int:
+        """Contracts set aside because the tool failed on them: every other contract was checked."""
+        return sum(1 for finding in self.findings if finding.rule == "contract_failed")
+
+    @property
+    def notice_dates_checked(self) -> bool:
+        """Contract notice dates, and the deadlines in vendors' price letters, were looked for."""
+        return not ({NOTICE_DATES_STEP, MERGE_STEP, LETTERS_STEP} & self.steps_not_done)
 
     def findings_for(self, family: str) -> list[Finding]:
         return [f for f in self.findings if f.family == family]

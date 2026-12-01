@@ -32,6 +32,12 @@ KIND_LABELS = {
 }
 
 _SYSTEM_NAMES = {".ds_store", "thumbs.db", "desktop.ini"}
+# How a spreadsheet that cannot be opened at all is noted, so the run can name it if no ledger export is found.
+SPREADSHEET_UNOPENED = "This spreadsheet could not be opened"
+
+
+class CannotOpenFiles(RuntimeError):
+    """The month's files arrived as one zip, and the zip itself cannot be opened: there is nothing to run."""
 _SPREADSHEETS = {".xlsx", ".xlsm"}
 _OCR_VERSION = "5"   # 4: pages turned the right way up, scanners' hidden OCR set aside, every TIFF page; 5: French amounts (1 234,56) joined and split out
 
@@ -86,8 +92,13 @@ def is_system_file(relative: PurePosixPath) -> bool:
     )
 
 
-def unzip_safely(archive: Path, destination: Path) -> Path:
-    """Extract a zip, refusing any entry that would land outside the destination folder."""
+def unzip_safely(archive: Path, destination: Path, refused: list[tuple[str, str]] | None = None) -> Path:
+    """Extract a zip, refusing any entry that would land outside the destination folder.
+
+    A file in it that cannot be taken out (protected with a password, damaged, or named in a way
+    this computer does not allow) is skipped, and named with the reason in ``refused``, so one
+    such file never stops the month. A zip that cannot be opened at all raises.
+    """
     destination.mkdir(parents=True, exist_ok=True)
     root = destination.resolve()
     with zipfile.ZipFile(archive) as bundle:
@@ -97,13 +108,31 @@ def unzip_safely(archive: Path, destination: Path) -> Path:
             relative = PurePosixPath(member.filename.replace("\\", "/"))
             if is_system_file(relative):
                 continue
-            target = (destination / Path(*relative.parts)).resolve()
-            if root not in target.parents:
-                continue   # an entry trying to escape the folder: ignore it
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with bundle.open(member) as source, open(target, "wb") as sink:
-                sink.write(source.read())
+            if member.flag_bits & 0x1:
+                if refused is not None:
+                    refused.append((str(relative), "it is protected with a password"))
+                continue
+            try:
+                target = (destination / Path(*relative.parts)).resolve()
+                if root not in target.parents:
+                    continue   # an entry trying to escape the folder: ignore it
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with bundle.open(member) as source, open(target, "wb") as sink:
+                    sink.write(source.read())
+            except (OSError, RuntimeError, ValueError, zipfile.BadZipFile, EOFError) as error:
+                if refused is not None:
+                    refused.append((str(relative), f"it could not be taken out ({_short(error)})"))
     return destination
+
+
+def _not_unpacked(archive: Path, name: str, refused: list[tuple[str, str]]) -> list[Item]:
+    """The files a zip held that could not be taken out of it, listed as not used, with what to do."""
+    return [Item(path=archive, name=f"{name}/{inner}" if name else inner, sha="", kind="other",
+                 note=f"Not used: {why}. " + (
+                     "Ask for a copy without a password, or unzip it yourself (you will be asked for the password) and "
+                     "add the files to the month's folder." if "password" in why else
+                     "Unzip it yourself and add the file to the month's folder, under a shorter name if need be."))
+            for inner, why in refused]
 
 
 def _unpack_folder(staging: Path | None) -> Path:
@@ -122,14 +151,22 @@ def take_inventory(source: Path, cache: ReadingCache, staging: Path | None = Non
     ``use_ocr`` False is local OCR switched off in settings: scans and photos are not read here.
     """
     source = Path(source)
+    refused: list[tuple[str, str]] = []
+    archive = source
     if source.is_file() and source.suffix.lower() == ".zip":
         if staging is None:
             raise ValueError("A folder to unpack the zip into is needed.")
-        source = unzip_safely(source, staging)
+        try:
+            source = unzip_safely(source, staging, refused)
+        except (zipfile.BadZipFile, OSError, RuntimeError, ValueError, EOFError) as error:
+            raise CannotOpenFiles(
+                f"The zip {archive.name} cannot be opened ({_short(error)}). It may be damaged or not finished "
+                "downloading. Make the zip again, or give the folder itself.") from error
     if not source.is_dir():
         raise FileNotFoundError(f"Cannot find the month's folder: {source}")
 
     inventory = Inventory(source=source)
+    inventory.items.extend(_not_unpacked(archive, "", refused))     # the month's own zip: named as its files are
     files = sorted(p for p in source.rglob("*") if p.is_file())
     for index, path in enumerate(files, 1):
         relative = PurePosixPath(path.relative_to(source).as_posix())
@@ -142,11 +179,20 @@ def take_inventory(source: Path, cache: ReadingCache, staging: Path | None = Non
             # next run would read the unpacked copy as well as the zip. A run that has a folder
             # of its own unpacks it there, beside its own copy of the files, so its documents
             # can still be shown later; the computer's temporary folder is emptied now and then.
-            inner = unzip_safely(path, _unpack_folder(staging))
-            nested = take_inventory(inner, cache, staging=staging, progress=None, use_ocr=use_ocr)
+            inside: list[tuple[str, str]] = []
+            try:
+                inner = unzip_safely(path, _unpack_folder(staging), inside)
+                nested = take_inventory(inner, cache, staging=staging, progress=None, use_ocr=use_ocr)
+            except Exception as error:      # a zip that cannot be opened is one file not used, not the end of the month
+                inventory.items.append(Item(path=path, name=str(relative), sha="", kind="other",
+                                            note=(f"A zip that could not be opened ({_short(error)}): it may be damaged or "
+                                                  "not finished downloading. Ask for it again, or unzip it yourself and "
+                                                  "add the files.")))
+                continue
             for item in nested.items:
                 item.name = f"{relative.with_suffix('')}/{item.name}"
                 inventory.items.append(item)
+            inventory.items.extend(_not_unpacked(path, str(relative.with_suffix("")), inside))
             inventory.skipped.extend(nested.skipped)
             continue
         if progress:
@@ -168,6 +214,11 @@ def _classify(path: Path, name: str, cache: ReadingCache, use_ocr: bool = True) 
     hint = _folder_hint(name)
 
     if suffix in _SPREADSHEETS:
+        unopened = _cannot_open(path)
+        if unopened:
+            return Item(path, name, sha, "other",
+                        note=(f"{SPREADSHEET_UNOPENED} ({unopened}): it may be damaged, or protected with a password. "
+                              "If it matters, save or export it again and add the new copy."))
         if looks_like_ledger(path):
             return Item(path, name, sha, "ledger", read_by="spreadsheet")
         if _looks_like_tracking_workbook(path):
@@ -420,6 +471,17 @@ def _folder_hint(name: str) -> str:
         return "contract"
     if re.search(r"statement|bank", folders):
         return "statement"
+    return ""
+
+
+def _cannot_open(path: Path) -> str:
+    """Why a spreadsheet cannot be opened at all, in a few words; "" when it opens."""
+    import openpyxl
+
+    try:
+        openpyxl.load_workbook(str(path), read_only=True).close()
+    except Exception as error:
+        return _short(error)
     return ""
 
 

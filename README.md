@@ -127,11 +127,20 @@ the month's files ─► intake ─► readers ─► self-checks ─► linking
   of the month and what the controller decided. The next month starts from there and says
   what has been cleared.
 - **The controller's knowledge goes in a register, not in the code.** Every exception has a
-  status and a note she sets once. A note never changes a number. The one action that does,
-  leaving a document out, needs a reason, and the reason prints on the report.
+  status and a note she sets once. A note never changes a number. The two actions that do
+  (leaving a document out, and entering an invoice's figures in place of the tool's reading)
+  each need a reason, which prints on the report.
 - **It keeps going.** The only thing that stops a run is having no ledger export. A missing
-  statement page, a stray invoice for another clinic, a contract that is not in the folder
-  or a file it cannot read becomes an exception on the list.
+  statement page, a stray invoice for another clinic, a contract that is not in the folder,
+  a damaged or password-protected zip, or a file it cannot read becomes an exception on the
+  list, and anything the tool could not read can be entered by hand in the tool.
+- **A fault in the tool is kept small.** A check that fails is skipped, and the list (and
+  Marcus's page, if the check feeds it) says it did not run. A document or contract the tool
+  fails on is set aside with an exception and the month is made without it. Only if no single
+  item is to blame does the run stop, naming the step and saving the details, because the
+  report would otherwise show wrong figures. A damaged file in the tool's memory is kept aside
+  and the month goes on without it; an output that cannot be written is said on Review and
+  send, with the time of the copy still offered.
 
 ## What is in the repository
 
@@ -144,7 +153,7 @@ the month's files ─► intake ─► readers ─► self-checks ─► linking
 | `monthend/memory.py` | What is remembered between months, behind one storage interface. |
 | `monthend/outputs/` | The workbook, the PDF, the page previews. |
 | `app/ui.py` | The web app's screens. |
-| `tests/` | More than 160 tests. September is the golden month; `make_october.py` builds a second month with the situations a second month brings; `test_review_fixes.py` holds the cases two outside reviews turned up. |
+| `tests/` | More than 160 tests. September is the golden month; `make_october.py` builds a second month with the situations a second month brings; `test_review_fixes.py` holds the cases two outside reviews turned up; `test_no_hard_stops.py` the ways a gap in the tool could stop the month's work. |
 | `docs/` | [`HANDOVER.md`](docs/HANDOVER.md) for Dana, [`ASSUMPTIONS.md`](docs/ASSUMPTIONS.md), [`HOSTING.md`](docs/HOSTING.md). |
 | `September_2026_Lakeshore/` | The month's files, as received. |
 

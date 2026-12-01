@@ -125,13 +125,24 @@ Things to know:
 - **If the figures behind an item change**, it comes back as *Changed*, with your earlier
   note, so an old decision is never applied to a new amount.
 
-### Leaving a document out
+### Putting right what the tool read, or leaving a document out
 
-If a document should not count (a true duplicate, something sent by mistake), open it on the
-**Exceptions** or **Invoice log** page and use **Leave this document out of the month**. You
-must give a reason, and the reason prints on the report. If the document is already in the
-ledger, the tool suggests the entry to reverse it. Apart from a new file, this is the only
-thing in the tool that changes a figure. You can put a document back the same way.
+A status or a note never changes a figure. Adding a file does (see the next section), and so
+do the two things below. Each needs a reason, which prints on Marcus's report beside the
+figure it changed, and each can be taken back the same way.
+
+- **Correct the figures.** If the tool read an invoice wrong, or could not read it at all (a
+  scan too faint, a photo at an angle), open it on the **Exceptions** or **Invoice log** page
+  and use **Correct the figures** (or **Enter this invoice's figures** for one it could not
+  read). Type the vendor, number, date, the amount before tax, the HST or GST, any other tax,
+  and the total. They must add up, as any reading must. The tool then uses your figures in
+  place of its reading: it matches the invoice to the ledger and to its payment as usual. If
+  a clearer copy of the invoice has come, add it instead (see the next section).
+- **Leave this document out of the month.** If a document should not count (a true duplicate,
+  something sent by mistake, or a file that is not what the tool took it for, such as a price
+  list read as a contract), use **Leave this document out of the month**. If an invoice left
+  out is already in the ledger, the tool suggests the entry to reverse it, so do not use this
+  for an invoice that is right but was read wrong: correct its figures instead.
 
 ### Adding a file that came late, or a better copy
 
@@ -158,7 +169,7 @@ refused, and the same invoice saved again under another name is counted once.
 | What happened | What the tool does |
 |---|---|
 | No ledger export | Stops and says so. Nothing else can be checked without it. |
-| A bank statement is missing | Skips that account, says so, and does everything else. |
+| A bank statement is missing | Skips that account, says so, and does everything else. Marcus's page counts it as not reconciled ("1 of 2"), so a missing statement never reads as a clean bank reconciliation. |
 | A statement is missing a page | Reconciles what it has, checks that the ledger entries on the missing page add up to the statement's totals, and asks for the full statement. |
 | The same statement is in the folder twice | Uses the more complete copy once and names the one it left out. |
 | A statement for a different month is in the folder | Sets it aside and says which month it belongs to. To replace an incomplete statement from an earlier month, add the full one to that month's files and run that month again. |
@@ -169,7 +180,11 @@ refused, and the same invoice saved again under another name is counted once.
 | An invoice for another clinic, or dated before this month | Sets it aside, does not count it, and tells you. |
 | The same invoice twice | The exact same file is counted once. Two invoices that look alike are both counted and flagged for you to check. |
 | A total it cannot read (a stamp or a note over it) | Works it out from the line items and says it did. |
-| A scan or photo it cannot read reliably | Uses the AI reading, compares the two, and flags any disagreement. It never guesses an amount. |
+| A scan or photo it cannot read reliably | Uses the AI reading, compares the two, and flags any disagreement. It never guesses an amount. If the figures are wrong, or it could not read the file at all, enter them with **Correct the figures**. |
+| A zip inside the month's folder that is damaged or protected with a password | Lists it (or the files in it that are protected) as not used, says why, and does everything else. |
+| The month's files arrive as a zip with a password | **Add files** says so before anything is processed: unzip it yourself and give the folder. |
+| A spreadsheet that cannot be opened | Lists it as not used and says so. If it was the ledger export, the message when processing stops names it. |
+| The ledger export does not give an account's opening balance | Takes last month's closing balance for it, and says so. In a clinic's first month there is none to take: it says which line to add to the export. |
 | A scanned page inside a typed PDF (a signed amendment scanned onto the end of a contract) | Reads that page by OCR and the typed pages exactly, and gives the AI reader pictures of every page, so the scanned page is seen. |
 | A signed amendment arrives as a file of its own | Adds it to the contract it amends, whether that contract is in this month's folder or remembered from an earlier one, and applies the new price from the amendment's date. A back-dated amendment restates the earlier months it covers. |
 | An amendment that is not signed by both parties (a draft, or signed by one side only) | Does not apply it. The price stays where it was, and the amendment is raised every month, with the reason, until a signed copy is in the folder. |
@@ -244,7 +259,25 @@ leaves a note in the old `workspace` folder saying where the memory went.
 - **The browser did not open, or the tab was closed.** Start the tool again from **Month-end
   tool**. When it is already running, that only opens it in your browser.
 - **"Processing stopped".** The message says why. The usual cause is that the ledger export
-  was not among the files.
+  was not among the files. If it says the tool itself went wrong, it also says where it
+  stopped and where the full details are saved: send that file to whoever supports the tool.
+  Processing the same files again will stop in the same place, so close that month the usual
+  way in the meantime.
+- **"The tool was closed before these files were finished".** The tool stopped while a month
+  was being processed: the computer restarted or was shut down, say. Process the files again.
+- **An exception says the tool could not finish one of its checks.** The month was completed
+  without that check, and the rest is as usual. If the check feeds Marcus's page, his page says
+  so too. Do that part by hand for the month, and send the details to whoever supports the
+  tool. A document or a contract the tool trips on is set aside the same way, with an
+  exception of its own: an invoice set aside still counts through its ledger entry, and
+  entering its figures with **Correct the figures** usually lets the tool take it in.
+- **Review and send says the workbook or the report could not be brought up to date.** The
+  message says why, and the download is the copy made before (with its time), or there is
+  none. This is a fault in the tool: send the message to whoever supports it.
+- **A month cannot be opened, or an exception says part of the tool's memory could not be
+  read.** One of the tool's own files is damaged. The tool keeps a copy of it, ending
+  `.damaged`, beside it in the **Month-end close** folder, and carries on without it. Add that
+  month's files again to process it afresh; your decisions and notes are kept separately.
 - **The tool says text recognition could not be installed.** The tool runs, and typed
   PDFs and spreadsheets are read as usual. Scans and photos (the payroll bank statement is
   one) are then left to the AI reader alone, with nothing to check its reading of an invoice
@@ -266,9 +299,9 @@ leaves a note in the old `workspace` folder saying where the memory went.
   asks for a file, it names it: the logs are in the tool's own folder above, under `logs`,
   and the Set up page shows where.
 - **A number looks wrong.** Every figure names its source. Click the row to see the
-  document. If the reading is wrong, that is a fault in the tool: note the file and tell
-  whoever supports it. In the meantime the Exceptions page lets you leave the document out
-  with a reason.
+  document. If an invoice's reading is wrong, put it right with **Correct the figures**; if a
+  contract's is, tell whoever supports the tool which file it was. Either way, say which file,
+  so the reading can be improved.
 
 ## The same thing from the command line
 
@@ -299,8 +332,10 @@ These are flagged for you to deal with by hand, not worked out by the tool:
 - a contract charge for part of a month;
 - an invoice in a currency other than Canadian dollars;
 - invoices that arrive as Word, Excel or email files (PDFs, scans and photos are read);
-- one file holding several different invoices (two scanned together): it is read as one
-  document, and flagged because its figures do not add up;
+- two invoices on one page (photocopied side by side): the page is read as one document, and
+  flagged because its figures do not add up. (Several invoices scanned into one file, each on
+  its own pages, are read one by one.) Correct the figures for one and add the other as a
+  file of its own;
 - a vendor that changes its name.
 
 Bank statements from a bank other than Kestrel will be read if they have a date, a

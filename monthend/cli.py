@@ -13,6 +13,7 @@ from pathlib import Path
 from . import __version__
 from .cache import ReadingCache
 from .engine import NoLedgerError, run_month
+from .intake import CannotOpenFiles
 from .intake import KIND_LABELS, take_inventory
 from .money import fmt
 from .results import MonthResult
@@ -141,7 +142,7 @@ def _run(args) -> int:
                             ocr_enabled=False if args.no_ocr else None)
     try:
         result, written = run_now(settings, args.folder, refresh=args.refresh, progress=_progress)
-    except NoLedgerError as error:
+    except (NoLedgerError, CannotOpenFiles) as error:
         print(f"\nCannot run this month: {error}", file=sys.stderr)
         return 1
     print_result(result, show_all=args.all)
@@ -238,8 +239,7 @@ def _status(args) -> int:
         print(f"  run {result.run_at:%Y-%m-%d %H:%M}; built on {result.previous_month or 'no earlier month'}")
         print(f"  exceptions: {len(result.report.exceptions)} ({len(waiting)} not yet looked at); "
               f"unpaid invoices at month-end: {fmt(result.payables.documents_closing)}")
-        reconciled = sum(1 for account in result.accounts if account.reconciled)
-        print(f"  bank accounts reconciled: {reconciled} of {len(result.accounts)}")
+        print(f"  bank accounts reconciled: {result.reconciled_count} of {result.bank_accounts_count}")
     return 0
 
 

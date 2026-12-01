@@ -72,6 +72,13 @@ def _first_of(date: dt.date) -> dt.date:
     return date.replace(day=1)
 
 
+# Steps of a month's run, by name, whose failure the report's figures across the top must show as "not checked".
+NOTICE_DATES_STEP = "looking for contract notice dates"
+CONTRACT_STEP = "checking the contract vendors against their contracts"
+MERGE_STEP = "combining this month's contracts with those on file"
+LETTERS_STEP = "reading vendors' letters about prices"
+
+
 def check_contracts(
     contracts: list[Contract],
     records: list[InvoiceRecord],

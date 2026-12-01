@@ -148,8 +148,11 @@ class Snapshot(BaseModel):
 
 
 class Decision(BaseModel):
-    kind: Literal["decision", "exclusion", "exclusion_removed"] = "decision"
-    identity: str                        # an exception's identity, or a document's hash for an exclusion
+    # decision: a status and note on an exception. exclusion: a document left out of the month.
+    # correction: an invoice's figures entered by the controller in place of the tool's reading.
+    # Each but "decision" is taken back by the same kind ending in "_removed".
+    kind: Literal["decision", "exclusion", "exclusion_removed", "correction", "correction_removed"] = "decision"
+    identity: str                        # an exception's identity, or a document's hash
     status: str = ""
     note: str = ""
     facts_hash: str = ""
@@ -158,6 +161,7 @@ class Decision(BaseModel):
     at: dt.datetime
     month: str = ""                      # the month being worked on when this was recorded
     review_by: dt.date | None = None
+    figures: dict[str, str] = Field(default_factory=dict)   # a correction's figures, as text
 
 
 # --------------------------------------------------------------------------- one clinic's memory
@@ -168,22 +172,71 @@ class ClinicMemory:
         self.store = store
         self.clinic = clinic
         self.base = slug(clinic) or "clinic"
+        # Files of this memory that could not be read, in words. One damaged file must never stop the
+        # tool: the month is made without it, and says so. It is never saved over (``unreadable``):
+        # a file that cannot be read now (a sync client holding it, say) may read again next time,
+        # and one that is damaged stays for whoever supports the tool, with a copy beside it.
+        self.problems: list[str] = []
+        self.unreadable: set[str] = set()         # keys of files there that could not be read or understood
+        self.unread_base = ""                     # the earlier month a month should have been built on, unread
 
     def _key(self, *parts: str) -> str:
         return "/".join((self.base,) + parts)
 
+    def _text(self, key: str) -> str | None:
+        """A file's text, or None when there is none or it cannot be read (said in ``problems``)."""
+        try:
+            return self.store.read_text(key)
+        except OSError as error:      # there, but not readable now: never the same as missing
+            self.unreadable.add(key)
+            self._unreadable(key, error, now=True)
+            return None
+
+    def _load(self, key: str, parse):
+        """A file read and understood by ``parse``; None when it is missing or cannot be understood.
+
+        A file that cannot be understood (damaged, or written by a version of the tool that saved
+        it differently) is kept as ``<name>.damaged`` before anything can write over it.
+        """
+        text = self._text(key)
+        if text is None:
+            return None
+        try:
+            if not text.strip():
+                raise ValueError("the file is empty")
+            return parse(text)
+        except (ValueError, TypeError) as error:
+            self.unreadable.add(key)
+            try:
+                if self._text(key + ".damaged") != text:
+                    self.store.write_text(key + ".damaged", text)
+            except OSError:
+                pass
+            self._unreadable(key, error, kept=True)
+            return None
+
+    def could_not_read(self, *parts: str) -> bool:
+        """True when this file of the memory is there but could not be read this time: it must not be saved over."""
+        return self._key(*parts) in self.unreadable
+
+    def _unreadable(self, key: str, error: Exception, kept: bool = False, now: bool = False) -> None:
+        first = (str(error).strip().splitlines() or [type(error).__name__])[0][:160]
+        problem = (f"{key.split('/', 1)[-1]} could not be {'opened just now' if now else 'read'} ({first})."
+                   + (f" A copy is kept as {key.rsplit('/', 1)[-1]}.damaged." if kept else ""))
+        if problem not in self.problems:
+            self.problems.append(problem)
+
     # ---- profile, contracts, template
 
     def load_profile(self) -> Profile | None:
-        text = self.store.read_text(self._key("profile.json"))
-        return Profile.model_validate_json(text) if text else None
+        return self._load(self._key("profile.json"), Profile.model_validate_json)
 
     def save_profile(self, profile: Profile) -> None:
         self.store.write_text(self._key("profile.json"), profile.model_dump_json(indent=1))
 
     def load_contracts(self) -> list[Contract]:
-        text = self.store.read_text(self._key("contracts.json"))
-        return [Contract.model_validate(item) for item in json.loads(text)] if text else []
+        return self._load(self._key("contracts.json"),
+                          lambda text: [Contract.model_validate(item) for item in json.loads(text)]) or []
 
     def save_contracts(self, contracts: list[Contract]) -> None:
         self.store.write_text(self._key("contracts.json"),
@@ -197,8 +250,18 @@ class ClinicMemory:
         """Keep a month's finished output (``workbook.xlsx``, ``report.pdf``) with the month, for download later."""
         self.store.write_bytes(self._key("months", month, name), Path(path).read_bytes())
 
+    def output_status(self, month: str) -> dict[str, dict[str, str]]:
+        """For each output: when the copy kept was made, and why the last attempt to remake it failed, if it did."""
+        return self._load(self._key("months", month, "outputs.json"), json.loads) or {}
+
+    def save_output_status(self, month: str, status: dict[str, dict[str, str]]) -> None:
+        self.store.write_text(self._key("months", month, "outputs.json"), json.dumps(status, indent=1))
+
     def output(self, month: str, name: str) -> bytes | None:
-        return self.store.read_bytes(self._key("months", month, name))
+        try:
+            return self.store.read_bytes(self._key("months", month, name))
+        except OSError:
+            return None
 
     def template_path(self, before: str) -> Path | None:
         """The latest completed workbook from a month before ``before``. Never the month's own: a re-run must not build on itself."""
@@ -214,23 +277,27 @@ class ClinicMemory:
 
     def months(self) -> list[str]:
         return [name for name in self.store.list(self._key("months"))
-                if self.store.read_text(self._key("months", name, "snapshot.json"))]
+                if "snapshot.json" in self.store.list(self._key("months", name))]
 
     def snapshot(self, month: str) -> Snapshot | None:
-        text = self.store.read_text(self._key("months", month, "snapshot.json"))
-        return Snapshot.model_validate_json(text) if text else None
+        return self._load(self._key("months", month, "snapshot.json"), Snapshot.model_validate_json)
 
     def previous_snapshot(self, month: str) -> Snapshot | None:
         """The latest snapshot from before ``month``: what this month starts from."""
         earlier = [name for name in self.months() if name < month]
-        return self.snapshot(max(earlier)) if earlier else None
+        if not earlier:
+            return None
+        found = self.snapshot(max(earlier))
+        if found is None:
+            self.unread_base = max(earlier)     # never an older month in its place: that would carry the wrong items
+        return found
 
     def save_month(self, snapshot: Snapshot, result_json: str) -> None:
         self.store.write_text(self._key("months", snapshot.month, "snapshot.json"), snapshot.model_dump_json(indent=1))
         self.store.write_text(self._key("months", snapshot.month, "result.json"), result_json)
 
     def result_json(self, month: str) -> str | None:
-        return self.store.read_text(self._key("months", month, "result.json"))
+        return self._text(self._key("months", month, "result.json"))
 
     def stale_months(self) -> list[str]:
         """Months built on an earlier month that has since been re-run with a different result."""
@@ -250,7 +317,7 @@ class ClinicMemory:
         self.store.append_line(self._key("decisions.jsonl"), decision.model_dump_json())
 
     def log(self) -> list[Decision]:
-        text = self.store.read_text(self._key("decisions.jsonl")) or ""
+        text = self._text(self._key("decisions.jsonl")) or ""
         entries = []
         for line in text.splitlines():
             if line.strip():
@@ -268,20 +335,33 @@ class ClinicMemory:
                 latest[entry.identity] = entry
         return latest
 
-    def exclusions(self) -> dict[str, Decision]:
-        """Documents Dana has excluded, by document hash, with her reason."""
+    def _standing(self, kind: str) -> dict[str, Decision]:
+        """The latest of one kind of decision for each thing it is about, less those since taken back."""
         current: dict[str, Decision] = {}
         for entry in self.log():
-            if entry.kind == "exclusion":
+            if entry.kind == kind:
                 current[entry.identity] = entry
-            elif entry.kind == "exclusion_removed":
+            elif entry.kind == f"{kind}_removed":
                 current.pop(entry.identity, None)
         return current
+
+    def exclusions(self) -> dict[str, Decision]:
+        """Documents Dana has excluded, by document hash, with her reason."""
+        return self._standing("exclusion")
+
+    def corrections(self) -> dict[str, Decision]:
+        """Invoices whose figures Dana has entered in place of the tool's reading, by document hash."""
+        return self._standing("correction")
 
 
 def clinics_in(store: Store) -> list[str]:
     """Every clinic that has memory in this store (their folder names)."""
-    return [name for name in store.list("") if store.read_text(f"{name}/profile.json")]
+    def has_profile(name: str) -> bool:
+        try:
+            return bool(store.read_text(f"{name}/profile.json"))
+        except OSError:
+            return True       # there, but not readable now: still a clinic the tool knows
+    return [name for name in store.list("") if has_profile(name)]
 
 
 # --------------------------------------------------------------------------- applying decisions to this month's findings

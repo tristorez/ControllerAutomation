@@ -24,6 +24,7 @@ from ..money import ZERO, fmt
 from ..names import same_vendor
 from ..readers.workbook import _role_of
 from ..results import MonthResult
+from ..text import printable
 from .entries import suggested_entries
 
 MONEY = '#,##0.00;(#,##0.00);"-"'
@@ -110,7 +111,7 @@ def _put(sheet: Worksheet, row: int, column: int, value, number_format: str | No
     if isinstance(value, Decimal):
         value = float(value)
     elif isinstance(value, str):
-        value = tidy(value)
+        value = printable(tidy(value))      # one stray control character would lose the whole workbook
     cell = sheet.cell(row=row, column=column, value=value)
     if number_format:
         cell.number_format = number_format
@@ -186,6 +187,9 @@ def _invoice_log(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -> 
                 _put(sheet, row_number, 11, record.contract_variance, MONEY,
                      font=_FLAG_FONT if record.contract_variance else None)
         notes = list(record.notes)
+        document = next((d for d in result.documents if d.file == record.doc_file), None) if record.doc_file else None
+        if document is not None and "controller" in document.reader.split("+"):
+            notes.insert(0, document.reading_note)          # "Figures entered by the controller: <reason>"
         if record.payments:
             last = max(record.payments, key=lambda a: a.bank_date or a.ledger_date)
             _put(sheet, row_number, 12, last.bank_date or last.ledger_date, DATE)
@@ -331,6 +335,11 @@ def _bank_rec(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -> Non
             _put(sheet, row_number, 7, amount, MONEY)
         _put(sheet, row_number, 8, "Reconciled" if account.reconciled else "NOT RECONCILED",
              font=Font(bold=True) if account.reconciled else _FLAG_FONT)
+    for name in result.unreconciled_accounts:
+        row_number += 2
+        _put(sheet, row_number, 1, f"Ledger account {name}", font=Font(bold=True))
+        _put(sheet, row_number, 8, "NOT RECONCILED", font=_FLAG_FONT)
+        _put(sheet, row_number, 9, "Not reconciled this month: the Exceptions tab says why.", wrap=True)
     _widths(sheet, [30, 12, 52, 13, 13, 18, 13, 22, 80])
     sheet.freeze_panes = "A2"
 

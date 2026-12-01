@@ -189,7 +189,8 @@ def _reading(read_by: str) -> str:
     words: list[str] = []
     for part in (read_by or "").split("+"):
         word = "text recognition" if part.startswith("ocr") else {
-            "text": "typed text", "spreadsheet": "spreadsheet", "scan": "scanned pages", "ai": "AI"}.get(part, part)
+            "text": "typed text", "spreadsheet": "spreadsheet", "scan": "scanned pages", "ai": "AI",
+            "controller": "your own figures"}.get(part, part)
         if word and word not in words:
             words.append(word)
     return " and ".join(words)
@@ -244,8 +245,15 @@ def need_month(title: str, step: str | None = None) -> MonthResult | None:
     result = current()
     if result is None:
         heading(None, title, step)
-        st.info("No month has been processed on this computer yet. Start with step 1: add a month's files.",
-                icon=":material/info:")
+        choice = st.session_state.get("month_choice")
+        if choice and service.result_unreadable(settings(), *choice):
+            st.warning(f"**{clinic_name(choice[0])}, {_month_name(choice[1])} cannot be opened:** its saved results could "
+                       "not be read (damaged, or saved by a different version of the tool). Your decisions and notes are "
+                       "kept separately and are safe. Add the month's files again to process it afresh.",
+                       icon=":material/warning:")
+        else:
+            st.info("No month has been processed on this computer yet. Start with step 1: add a month's files.",
+                    icon=":material/info:")
         go_button("Go to step 1: Add the month's files", "run", key="go-run")
     return result
 
@@ -301,14 +309,25 @@ def update_month(result: MonthResult, done: str, recorded: bool = True) -> None:
     ``recorded``: a change (a decision, a document left out) was saved before this; say so if the
     month cannot be run again to show it.
     """
+    saved = "Your change is saved, but " if recorded else ""
     try:
         with st.spinner("Updating the month..."):
-            service.rerun(settings(), result)
+            _, written = service.rerun(settings(), result)
         notify(done)
-    except FileNotFoundError as error:
+        if "errors" in written:
+            problems = written["errors"].read_text(encoding="utf-8").replace("\n", " ")
+            st.session_state["notice"] = (f"{saved or 'The month is updated, but '}not every file could be remade: "
+                                          f"{problems} Review and send says which copy you would download.")
+    except FileNotFoundError:
         gone = (f"{result.month_label}'s files are no longer at {result.source}. Add them again on the Add files page "
                 "to bring the month up to date.")
         st.session_state["notice"] = f"Your change is recorded, but it will not show yet. {gone}" if recorded else gone
+    except Exception as error:          # a fault in the tool: the change is kept, and the screen says so plainly
+        fault = f"because of a fault in the tool ({type(error).__name__}: {md(error)})"
+        st.session_state["notice"] = (
+            (f"Your change is saved, but the month could not be updated to show it, {fault}. The figures on screen are "
+             "from before the change." if recorded else f"The month could not be updated, {fault}.")
+            + " Send this message to whoever supports the tool.")
     st.rerun()
 
 
@@ -338,9 +357,10 @@ def exclusion_controls(result: MonthResult, file: str, key: str, focus: tuple[st
             update_month(result, "The document is back in the month.")
         return
     with st.expander("Leave this document out of the month", icon=":material/block:"):
-        st.caption("For a document that should not count: a true duplicate, or one sent by mistake. Apart from a new "
-                   "file, this is the one thing in the tool that changes a figure, so it needs a reason, and the reason "
-                   "prints on the report. You can put the document back at any time.")
+        st.caption("For a document that should not count: a true duplicate, one sent by mistake, or a file that is not "
+                   "what the tool took it for. It changes the month's figures, so it needs a reason, and the reason "
+                   "prints on the report. You can put the document back at any time. (If the document is right but the "
+                   "tool read it wrong, correct the figures instead; if a better copy has come, replace the file.)")
         if gone:
             st.caption(":orange[:material/warning:] Not while the month's files are missing: add them again first.")
             return
@@ -356,11 +376,78 @@ def exclusion_controls(result: MonthResult, file: str, key: str, focus: tuple[st
                     update_month(result, "The document has been left out.")
 
 
+def amount_text(value) -> str:
+    """An amount as it is typed into a box: 1,234.56; blank for none."""
+    return "" if value is None else f"{value:,.2f}"
+
+
+def correction_controls(result: MonthResult, file: str, key: str, focus: tuple[str, str], document=None) -> None:
+    """The controller's own figures for an invoice, in place of the tool's reading: for a reading that is wrong, or a
+    file the tool could not read (``document`` None). They must add up, as any reading must, and they print on the
+    report with her reason. She can go back to the tool's reading at any time."""
+    gone = files_gone(result)
+    corrected = service.corrected_files(settings(), result).get(file)
+    if corrected is not None:
+        st.info(f"**Your figures are used for this invoice,** not the tool's reading. Reason: {md(corrected.note)}",
+                icon=":material/edit_note:")
+        if st.button("Go back to the tool's reading", key=f"uncorrect-{key}", icon=":material/undo:", disabled=gone):
+            service.undo_correction(settings(), result, file, user=user())
+            hold_focus(*focus)
+            update_month(result, "The tool's own reading is used again.")
+        return
+    with st.expander("Correct the figures" if document is not None else "Enter this invoice's figures",
+                     icon=":material/edit_note:", expanded=document is None):
+        st.caption("For an invoice the tool read wrong, or could not read. Your figures are used in place of its reading "
+                   "and print on the report with your reason. They must add up: before tax, plus tax, is the total.")
+        if gone:
+            st.caption(":orange[:material/warning:] Not while the month's files are missing: add them again first.")
+            return
+        with st.form(f"correct-{key}"):
+            left, right = st.columns(2)
+            vendor = left.text_input("Vendor", value=document.vendor if document is not None else "")
+            number = right.text_input("Invoice number", value=document.number if document is not None else "")
+            date = left.text_input("Invoice date", placeholder="2026-09-15",
+                                   value=f"{document.date:%Y-%m-%d}" if document is not None and document.date else "")
+            subtotal = right.text_input("Before tax", value=amount_text(document.subtotal) if document is not None else "")
+            tax = left.text_input("HST or GST", value=amount_text(document.recoverable_tax) if document is not None else "")
+            other = right.text_input("Other tax, not recoverable", value=amount_text(document.other_tax or None)
+                                     if document is not None else "")
+            total = left.text_input("Total", value=amount_text(document.total) if document is not None else "")
+            reason = st.text_input("Reason (prints on the report)",
+                                   placeholder="e.g. The total is under a sticky note; these are the figures on the paper.")
+            if st.form_submit_button("Use these figures and update the month"):
+                try:
+                    figures = service.check_figures(subtotal, tax, other, total, date=date, number=number, vendor=vendor,
+                                                    need_vendor=document is None)
+                    service.correct_document(settings(), result, file, figures, reason, user=user())
+                except ValueError as error:
+                    st.error(str(error))
+                else:
+                    hold_focus(*focus)
+                    update_month(result, "Your figures are used for this invoice.")
+
+
+def contract_controls(result: MonthResult, contract, key: str, focus: tuple[str, str]) -> None:
+    """What can be done about a contract file: leave it out of the month, for a file that is not what the tool took it
+    for (a price list read as a contract, say), or put it back."""
+    if contract.sha:
+        exclusion_controls(result, contract.file, key=f"cx-{key}", focus=focus)
+
+
 def downloads(result: MonthResult, key: str, primary: bool = False) -> None:
     """The month's one-page report and completed workbook, as last produced."""
     names = service.output_names(result)
     report = service.month_output(settings(), result, "report")
     workbook = service.month_output(settings(), result, "workbook")
+    for name, label in (("report", "The one-page report"), ("workbook", "The workbook")):
+        problem = service.output_problems(settings(), result).get(name)
+        if problem:
+            made = problem.get("made", "")
+            kept = (f"The download is the copy made {dt.datetime.fromisoformat(made):%b %d at %H:%M}, before your "
+                    "latest changes." if made and (report if name == "report" else workbook) else "There is no copy to "
+                    "download.")
+            st.error(f"**{label} could not be brought up to date.** {md(problem['problem'].rstrip('.'))}. {kept} This is a fault in "
+                     "the tool: send this message to whoever supports it.", icon=":material/error:")
     if not workbook and not report:
         st.caption("Process the month's files again to produce its workbook and report.")
         return
@@ -708,6 +795,14 @@ def _month_order(folder: Path) -> tuple:
     return 1, 0, 0, folder.name.lower()
 
 
+ZIP_PASSWORD = ("That zip is protected with a password, so the tool cannot open it. Unzip it yourself (you will be asked "
+                "for the password), then give the folder that comes out.")
+
+
+def _has_password(bundle: zipfile.ZipFile) -> bool:
+    return any(info.flag_bits & 0x1 for info in bundle.infolist())
+
+
 def _zipped(archive, name: str) -> bytes:
     """One file from inside a zip (a path, or the zip's bytes), opening it again: it is closed once the files are listed."""
     with zipfile.ZipFile(archive) as bundle:
@@ -740,12 +835,16 @@ def chosen_files(source: Path | None, uploads) -> tuple[list[str], dict[str, byt
                 keep(path.relative_to(source).as_posix(), path.read_bytes)
         elif source is not None:
             with zipfile.ZipFile(source) as bundle:
+                if _has_password(bundle):
+                    return [], {}, {}, ZIP_PASSWORD
                 for name in bundle.namelist():
                     if not name.endswith("/"):
                         keep(name, lambda name=name: _zipped(source, name))
         for item in uploads:
             if item.name.lower().endswith(".zip"):
                 with zipfile.ZipFile(io.BytesIO(item.getvalue())) as bundle:
+                    if _has_password(bundle):
+                        return [], {}, {}, ZIP_PASSWORD
                     for name in bundle.namelist():
                         if not name.endswith("/"):
                             keep(name, lambda name=name, data=item.getvalue(): _zipped(io.BytesIO(data), name))
@@ -756,6 +855,9 @@ def chosen_files(source: Path | None, uploads) -> tuple[list[str], dict[str, byt
                         "again, or give the folder itself.")
     except OSError as error:
         return [], {}, {}, f"The files cannot be read: {error}"
+    except Exception as error:          # nothing in a look at the files may stop the page
+        return [], {}, {}, (f"The files cannot be read ({type(error).__name__}: {error}). If they are in a zip, unzip it "
+                            "and give the folder instead.")
     if not names and (source is not None or uploads):
         where = "That folder" if source is not None and source.is_dir() else "That zip" if source is not None else "The upload"
         return [], {}, {}, f"{where} has no files in it that the tool can use. Check that it is the month's folder."
@@ -905,6 +1007,19 @@ def start(config, source: Path | None, uploads) -> None:
     st.rerun()
 
 
+def failure_advice(status) -> str:
+    """What to do after a run stopped, in a line or two: by why it stopped, not one guess for every case."""
+    if status.error == service.STOPPED:
+        return "Earlier months and your decisions are as they were."
+    if status.error.startswith(("No ledger export", "The zip ")):
+        return "Nothing was changed: earlier months and your decisions are as they were."
+    where = f" It stopped while: {status.stage[:1].lower() + status.stage[1:]}." if status.stage and status.stage != "Starting" else ""
+    details = f" The full details are saved in `{status.details}`." if status.details else ""
+    return (f"This is a fault in the tool, not in your files.{where} Earlier months and your decisions are as they were."
+            f"{details} Send that file, or this message, to whoever supports the tool. Processing the same files again "
+            "will stop in the same place, so in the meantime the month can be closed the usual way.")
+
+
 def stage_position(stage: str) -> int | None:
     """Where a run's reported stage sits in RUN_STAGES; None for a stage this screen does not know."""
     if stage == "Starting":
@@ -955,12 +1070,18 @@ def follow_run(run_id: str) -> None:
         return
     if status.state == "failed":
         st.error(f"**Processing stopped.** {md(status.error)}", icon=":material/error:")
-        st.markdown("Nothing was changed: earlier months and your decisions are as they were. The usual cause is that "
-                    "the ledger export was not among the files. Add it and process the files again.")
+        st.markdown(failure_advice(status))
         if st.button("Start again", type="primary", icon=":material/restart_alt:"):
             forget_run(run_id)
             st.rerun()
         return
+    if "errors" in status.outputs:
+        try:
+            problems = Path(status.outputs["errors"]).read_text(encoding="utf-8").replace("\n", " ")
+        except OSError:
+            problems = "Not every file could be written."
+        st.session_state["notice"] = (f"The files are processed, but not every output could be written: {problems} "
+                                      "Review and send says what you can download.")
     # The month picker in the sidebar is already drawn in this pass, so the new month is handed
     # to the next pass, which sets the picker before drawing it.
     st.session_state["month_wanted"] = (status.clinic_key, status.month)
@@ -1012,13 +1133,13 @@ def exceptions_page() -> None:
 
 def just_processed(result: MonthResult) -> None:
     """How the files went, said once, straight after they are processed, above the work they leave."""
-    accounts = len(result.accounts)
-    reconciled = sum(1 for account in result.accounts if account.reconciled)
+    accounts = result.bank_accounts_count
+    reconciled = result.reconciled_count
     parts = [f"{reconciled} of {plural(accounts, 'bank account')} reconciled",
              f"{plural(len(result.payables.records), 'invoice')} logged"]
     if result.resolved and result.previous_month:
         parts.append(f"{len(result.resolved)} of {_month_name(result.previous_month)}'s exceptions cleared")
-    show = st.success if accounts and reconciled == accounts else st.warning
+    show = st.success if result.all_reconciled else st.warning
     show(f"**{result.month_label}'s files are processed:** {', '.join(parts)}.", icon=":material/check_circle:")
     change = st.session_state.pop("file_change", None)
     if change and tuple(change["month"]) == (result.clinic_key, result.month):
@@ -1176,10 +1297,33 @@ def one_at_a_time(result: MonthResult, shown: list, listed: list, notes: list, v
                 decide(result, finding, shown, index, view)
         with right:
             show_source(result, finding.sources, key=finding.identity)
+            focus = ("exceptions", finding.identity)
             document = finding_document(result, finding)
             if document:
-                exclusion_controls(result, document, key=f"x-{finding.identity}", focus=("exceptions", finding.identity))
+                exclusion_controls(result, document, key=f"x-{finding.identity}", focus=focus)
+                correction_controls(result, document, key=f"c-{finding.identity}", focus=focus,
+                                    document=next((d for d in result.documents if d.file == document), None))
+            elif finding.rule in {"document_unreadable", "document_failed"} and finding.sources and finding.sources[0].file:
+                failed = next((d for d in result.failed_documents if d.ref().file == finding.sources[0].file
+                               and d.ref().page == (finding.sources[0].page or 1)), None)
+                correction_controls(result, failed.file if failed is not None else finding.sources[0].file,
+                                    key=f"c-{finding.identity}", focus=focus, document=failed)
+            elif finding.rule == "contract_left_out" and finding.sources:
+                exclusion_controls(result, finding.sources[0].file, key=f"cx-{finding.identity}", focus=focus)
+            # An invoice above its contract may be the invoice read wrong, or the contract: both can be put right here.
+            if finding.family == "contracts" and finding.rule != "contract_left_out" \
+                    and (contract := finding_contract(result, finding)) is not None:
+                contract_controls(result, contract, key=f"k-{finding.identity}", focus=focus)
     return finding
+
+
+def finding_contract(result: MonthResult, finding):
+    """The contract an exception is about, when one of its sources is the contract's file or an amendment to it."""
+    for ref in finding.sources:
+        for contract in result.contracts:
+            if ref.file and (ref.file == contract.file or any(term.file == ref.file for term in contract.terms)):
+                return contract
+    return None
 
 
 def finding_document(result: MonthResult, finding) -> str | None:
@@ -1309,16 +1453,15 @@ def review_page() -> None:
     heading(result, "Review and send", step="review")
     exceptions = result.report.exceptions
     waiting = waiting_in(result)
-    reconciled = sum(1 for account in result.accounts if account.reconciled)
+    reconciled, accounts = result.reconciled_count, result.bank_accounts_count
     stale = service.is_stale(settings(), result)
 
     left, right = st.columns([3, 2], gap="large")
     with left:
         with st.container(border=True):
             st.markdown("**Before you send**")
-            check(bool(result.accounts) and reconciled == len(result.accounts),
-                  f"Bank accounts reconciled: {reconciled} of {len(result.accounts)}.",
-                  f"Bank accounts reconciled: {reconciled} of {len(result.accounts)}.", "bank", "See why", "fix-bank")
+            check(result.all_reconciled, f"Bank accounts reconciled: {reconciled} of {accounts}.",
+                  f"Bank accounts reconciled: {reconciled} of {accounts}.", "bank", "See why", "fix-bank")
             check(not waiting, f"Every exception has been looked at ({len(exceptions)})." if exceptions else
                   "There are no exceptions this month.", f"{plural(len(waiting), 'exception')} not looked at yet.",
                   "exceptions", "Work through them", "fix-exceptions")
@@ -1440,8 +1583,12 @@ def bank_page() -> None:
     if result is None:
         return
     heading(result, "Bank reconciliation")
+    for name in result.unreconciled_accounts:
+        st.error(f"**Ledger account {md(name)} was not reconciled this month.** The Exceptions page says why.",
+                 icon=":material/error:")
     if not result.accounts:
-        st.warning("No bank account was reconciled this month. The Exceptions page says why.", icon=":material/warning:")
+        if not result.unreconciled_accounts:
+            st.warning("No bank account was reconciled this month. The Exceptions page says why.", icon=":material/warning:")
         return
     labels = [(":green[:material/check_circle:] " if account.reconciled else ":red[:material/error:] ") + md(account.title)
               for account in result.accounts]
@@ -1587,6 +1734,8 @@ def invoices_page() -> None:
         show_source(result, record.sources(), key=record.key)
         if record.doc_file:
             exclusion_controls(result, record.doc_file, key=f"inv-{record.key}", focus=("invoice", record.key))
+            correction_controls(result, record.doc_file, key=f"inc-{record.key}", focus=("invoice", record.key),
+                                document=next((d for d in result.documents if d.file == record.doc_file), None))
 
 
 # --------------------------------------------------------------------------- Contracts and spend
@@ -1638,6 +1787,7 @@ def contracts_page() -> None:
                 st.markdown(f"- {md(term.label)}: {fmt(term.amount)} a month from {term.effective:%b %d, %Y}")
             if chosen.reading_note:
                 st.caption(md(chosen.reading_note))
+            contract_controls(result, chosen, key=f"contract-{slug(chosen.vendor)}", focus=("contract", chosen.vendor))
         with preview:
             show_source(result, [SourceRef(kind="file", file=chosen.file)], key=f"contract-{chosen.vendor}")
 

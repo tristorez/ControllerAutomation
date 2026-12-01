@@ -5,31 +5,42 @@ Nothing in here prints, opens a window or knows about a web framework.
 
 The run keeps going whatever it meets. The only thing that stops it is having no ledger
 export to anchor the clinic and month on.
+
+A fault in the tool itself is kept as small as it can be made. A check that only raises
+exceptions is skipped if it fails, and the month says which check did not run. The steps that
+make figures are kept whole item by item: a document or contract the tool fails on is set
+aside, with an exception, and the month is made without it. Only when no single item is to
+blame does the run stop, with the step named, because a report built without that step would
+show wrong figures.
 """
 
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import time
+import traceback
+from decimal import Decimal
 from pathlib import Path
 from typing import Callable
 
 from .cache import ReadingCache
 from .dates import month_key, month_label
-from .intake import Inventory, Item, take_inventory
+from .intake import SPREADSHEET_UNOPENED, Inventory, Item, take_inventory
 from .memory import Awaiting, ClinicMemory, LocalStore, Snapshot, apply_decisions, clinics_in, memos_for
-from .models import BankStatement, Contract, Finding, Ledger, SourceRef
-from .money import ZERO
-from .names import same_vendor, vendor_key
+from .models import BankStatement, Contract, Finding, InvoiceDoc, InvoiceLine, Ledger, SourceRef, TaxLine
+from .money import ZERO, fmt
+from .names import same_vendor, slug, vendor_key
 from .profile import Profile, VendorInfo, build_profile
 from .readers.ai import PROMPT_VERSION, AIReader
-from .readers.ladder import read_documents
+from .readers.ladder import Readings, read_documents
 from .readers.ledger import read_ledger
 from .readers.statement import read_statement
 from .readers.workbook import TrackingWorkbook, read_workbook
 from .reconcile.bank import AccountRec, confirm_after_month, link_across_accounts, pair_accounts, read_later_activity, reconcile_account
-from .reconcile.contracts import check_contracts, key_date_findings, price_notices
-from .reconcile.payables import OpenItem, build_payables, norm_number
+from .reconcile.contracts import (CONTRACT_STEP, LETTERS_STEP, MERGE_STEP, NOTICE_DATES_STEP, check_contracts,
+                                  key_date_findings, price_notices)
+from .reconcile.payables import OpenItem, Payables, build_payables, norm_number
 from .reconcile.report import build_report
 from .results import InventoryRow, MonthResult
 from .rules.invoices import documents_for_other_clinics, invoice_findings, split_duplicates
@@ -61,8 +72,8 @@ def find_clinic_memory(settings: Settings, ledger: Ledger, inventory: Inventory,
     and every decision Dana made. Either way the run says what it is built on.
     """
     named = clinic_memory(settings, ledger.clinic or ledger.entity or "clinic")
-    if named.load_profile() is not None:
-        return named
+    if named.load_profile() is not None or named.could_not_read("profile.json"):
+        return named                    # (a profile there but unreadable is still this clinic's: it is said later)
     store = LocalStore(settings.workspace / "clinics")
     texts = [item.text for item in inventory.of("statement")]
     matches = []
@@ -112,7 +123,7 @@ def run_month(source: Path | str, settings: Settings, progress: Progress | None 
 
     inventory = take_inventory(Path(source), cache, staging=staging, progress=progress, use_ocr=settings.ocr_enabled)
     result = MonthResult(run_at=dt.datetime.now().replace(microsecond=0), source=str(source), changes=changes or [])
-    result.inventory = [InventoryRow(name=i.name, kind=i.kind, read_by=i.read_by, note=i.note, path=str(i.path))
+    result.inventory = [InventoryRow(name=i.name, kind=i.kind, read_by=i.read_by, note=i.note, path=str(i.path), sha=i.sha)
                         for i in inventory.items]
     result.skipped_files = inventory.skipped
 
@@ -126,7 +137,7 @@ def run_month(source: Path | str, settings: Settings, progress: Progress | None 
     result.clinic_key = memory.base
     previous = memory.previous_snapshot(result.month)
     result.previous_month = previous.month if previous else ""
-    if previous is None and not any(f.rule == "no_earlier_month" for f in result.findings):
+    if previous is None and not memory.unread_base and not any(f.rule == "no_earlier_month" for f in result.findings):
         # Said every time, because the cure is cheap when it is known and invisible when it is not:
         # a later month run on a computer that never saw the earlier one starts from nothing.
         result.findings.append(Finding(
@@ -149,25 +160,25 @@ def run_month(source: Path | str, settings: Settings, progress: Progress | None 
 
     progress("Reconciling the bank accounts", 0, 1, "")
     second = _SecondReader(settings, cache)
-    statements = _read_statements(inventory, ledger, result, second, progress)
-    result.accounts = _reconcile(statements, ledger, profile, result, previous)
+    statements = _step(result, "reading the bank statements", [], _read_statements, inventory, ledger, result,
+                       second, progress, for_marcus=True, affects=_NONE_RECONCILED)
+    result.accounts = _step(result, "reconciling the bank accounts", [], _reconcile, statements, ledger, profile,
+                            result, previous, for_marcus=True, affects=_NONE_RECONCILED)
+    result.unreconciled_accounts = _not_reconciled(profile, ledger, result.accounts)
     # A download of the days after month-end, if Dana added one, shows whether the items in transit went through.
-    later = [(item.name, *row) for item in inventory.of("other") if item.name.lower().endswith(".csv")
-             for row in read_later_activity(item.path) if row[1] > ledger.period_end]
-    confirm_after_month(result.accounts, later)
+    _step(result, "checking the bank's download of the days after month-end", None, _confirm_later, inventory, ledger,
+          result.accounts, affects="Items in transit at month-end are not checked against the days after it.")
     for account in result.accounts:
         result.findings.extend(account.findings)
 
     progress("Reading invoices and contracts", 0, 1, "")
-    workbook = _read_workbook(inventory, ledger, result)
-    if workbook is not None:
-        if workbook.layout.categories or workbook.layout.contract_vendors:
-            profile.layout = workbook.layout
-        if workbook.contract_vendors:
-            profile.contract_tab = workbook.contract_vendors
-    else:
-        workbook = _workbook_from_memory(memory, profile, ledger, result)
+    workbook = _step(result, "reading the tracking workbook", None, _the_workbook, inventory, ledger, result, memory,
+                     profile, affects=("The report uses the standard layout. In a clinic's first month the invoices unpaid "
+                                       "at the start of the month come from the workbook, so the unpaid list is not "
+                                       "complete."))
     readings = read_documents(inventory, settings, cache, customer=ledger.entity, progress=progress)
+    exclusions = memory.exclusions()
+    _apply_corrections(readings, inventory, memory.corrections(), result)
     result.findings.extend(readings.findings)
     result.ai_calls = readings.ai_calls + second.ai.calls
     result.ai_from_saved = readings.ai_from_cache + second.from_saved
@@ -176,25 +187,40 @@ def run_month(source: Path | str, settings: Settings, progress: Progress | None 
     result.ai_notes = second.ai.failures + readings.ai_failures
     result.documents, duplicate_findings = split_duplicates(readings.documents)
     result.findings.extend(duplicate_findings)
-    result.contracts = _merge_contracts(readings.contracts, memory.load_contracts(), result)
-    _unsigned_amendment_findings(result.contracts, result)
+    remembered = memory.load_contracts()
+    as_read = _step(result, MERGE_STEP, None, _merge_contracts,
+                    _not_left_out(readings.contracts, exclusions, result), remembered, result, for_marcus=True,
+                    affects=("No contract vendor is checked against its contract this month, and the contract notice "
+                             "dates are not checked: Marcus's page says so where it would show them."))
+    contracts_known = as_read is not None
+    as_read = as_read if contracts_known else []
+    result.contracts = _not_left_out(as_read, exclusions, result)
+    _step(result, "checking for amendments that are not signed", None, _unsigned_amendment_findings, result.contracts,
+          result, for_marcus=True, affects="An amendment on file that is not signed by both parties is not raised.")
     # A vendor's letter about a new price is raised, never applied: only a signed amendment changes a price.
-    result.findings.extend(price_notices([(item.name, item.text) for item in inventory.of("other")],
-                                         result.contracts, ledger.period_end))
+    result.findings.extend(_step(result, LETTERS_STEP, [], price_notices,
+                                 [(item.name, item.text) for item in inventory.of("other")], result.contracts,
+                                 ledger.period_end, for_marcus=True,
+                                 affects="A vendor's letter announcing a new price or new bank details is not raised."))
     # Cover emails are shown beside the results for reference. Nothing in them changes a figure.
     result.cover_notes = [(item.name, item.text) for item in inventory.of("cover_note")]
 
     progress("Tying invoices to the ledger and to payments", 0, 1, "")
-    exclusions = memory.exclusions()
-    result.payables = build_payables(
-        ledger, profile, result.documents, result.accounts, _opening_payables(previous, workbook, ledger, result),
-        known_numbers=previous.logged_invoices if previous else None,
-        carried_corrections=previous.corrections if previous else None,
-        excluded={sha: decision.note for sha, decision in exclusions.items()},
-        awaiting=[(a.vendor, a.entry, a.total, a.month) for a in previous.awaiting] if previous else None,
-        not_ours=documents_for_other_clinics(result.documents, profile),
-        fixed_fee_vendors=[contract.vendor for contract in result.contracts if contract.vendor],
-    )
+    opening = _opening_payables(previous, workbook, ledger, result)
+
+    def payables_from(documents: list[InvoiceDoc], fresh: bool = False) -> Payables:
+        if fresh:      # a second try: from copies, so nothing a failed try changed is carried into it
+            documents = [document.model_copy(deep=True) for document in documents]
+        return build_payables(
+            ledger, profile, documents, result.accounts, copy.deepcopy(opening) if fresh else opening,
+            known_numbers=previous.logged_invoices if previous else None,
+            carried_corrections=previous.corrections if previous else None,
+            excluded={sha: decision.note for sha, decision in exclusions.items()},
+            awaiting=[(a.vendor, a.entry, a.total, a.month) for a in previous.awaiting] if previous else None,
+            not_ours=documents_for_other_clinics(documents, profile),
+            fixed_fee_vendors=[contract.vendor for contract in result.contracts if contract.vendor],
+        )
+    result.payables = _payables_without_failures(result, payables_from)
     result.findings.extend(result.payables.findings)
 
     progress("Checking contracts and building the report", 0, 1, "")
@@ -203,37 +229,65 @@ def run_month(source: Path | str, settings: Settings, progress: Progress | None 
                                         if ledger.period_start <= a.ledger_date <= ledger.period_end), ZERO))
         for item in result.payables.opening
     ]
-    contract_rows, contract_findings, result.contract_history = check_contracts(
-        result.contracts, result.payables.records, workbook, ledger.period_start, ledger.period_end,
-        history=previous.contract_history if previous else None,
-        paid_on_earlier=[paid for paid in paid_on_earlier if paid[2]])
+
+    def contract_check(contracts: list[Contract]):
+        return check_contracts(
+            contracts, result.payables.records, workbook, ledger.period_start, ledger.period_end,
+            history=copy.deepcopy(previous.contract_history) if previous else None,
+            paid_on_earlier=[paid for paid in paid_on_earlier if paid[2]])
+    if contracts_known:
+        contract_rows, contract_findings, result.contract_history = _contracts_without_failures(
+            result, contract_check, previous.contract_history if previous else {})
+    else:           # not against the workbook's tab instead: that would read as a check, with the wrong prices
+        contract_rows, contract_findings = [], []
+        result.contract_history = dict(previous.contract_history) if previous else {}
     result.findings.extend(contract_findings)
-    result.findings.extend(key_date_findings(result.contracts, ledger.period_end))
-    payroll, result.payroll_deductions = payroll_findings(
+    result.findings.extend(_step(result, NOTICE_DATES_STEP, [], key_date_findings, result.contracts,
+                                 ledger.period_end, for_marcus=True,
+                                 affects="Contract notice dates are not checked: the report shows them as not checked."))
+    payroll, result.payroll_deductions = _step(
+        result, "checking payroll", ([], None), payroll_findings,
         ledger, profile, previous.payroll_deductions if previous else None,
-        month_label(dt.date.fromisoformat(previous.month + "-01")) if previous else "")
+        month_label(dt.date.fromisoformat(previous.month + "-01")) if previous else "",
+        affects="Payroll is not checked against last month's deductions.")
     result.findings.extend(payroll)
     texts = {item.name: item.text for item in inventory.of("invoice")}
-    result.findings.extend(invoice_findings(result.documents, result.payables, profile, ledger, texts,
-                                            readings.single_readings, workbook, read_alone=readings.read_alone))
-    _learn_vendors(profile, result)
+    result.findings.extend(_step(result, "checking each invoice", [], invoice_findings, result.documents,
+                                 result.payables, profile, ledger, texts, readings.single_readings, workbook,
+                                 read_alone=readings.read_alone, for_marcus=True,
+                                 affects=("The checks on each invoice did not run, and the reasons for documents left out "
+                                          "are not printed beside them (they are still left out).")))
+    _step(result, "learning each vendor's usual account", None, _learn_vendors, profile, result,
+          affects="A new vendor, or an invoice entered under an unusual account, is not pointed out.")
 
     # The controller's decisions: which of these are new, which she has already dealt with.
     decisions = memory.decisions()
     apply_decisions(result.findings, decisions, previous, result.month, ledger.period_end)
-    reminders, result.resolved = _earlier_open_items(memory, result, decisions, previous)
+    reminders, result.resolved = _step(result, "bringing forward last month's open exceptions", ([], []),
+                                       _earlier_open_items, memory, result, decisions, previous, for_marcus=True,
+                                       affects="Exceptions still open from earlier months are not listed this month.")
     result.findings.extend(reminders)
+    lost = _memory_findings(memory, result)
+    apply_decisions(lost, decisions, previous, result.month, ledger.period_end)
+    result.findings.extend(lost)
     result.report = build_report(ledger.entity, ledger.clinic, result.month_label, workbook.layout if workbook else None,
                                  contract_rows, result.payables, ledger, profile, result.findings)
     apply_decisions(result.report.findings, decisions, previous, result.month, ledger.period_end)
     result.findings.extend(result.report.findings)
 
     snapshot = _snapshot(result, previous, inventory)
+    if memory.unread_base and previous is None:
+        # Made without the close it should have been built on: it is marked as needing an update, which it asks for
+        # until that close can be read again (or that month is processed again) and it is processed afresh.
+        snapshot.based_on, snapshot.based_on_hash = memory.unread_base, "unreadable"
     result.snapshot_hash = snapshot.fingerprint()
     result.seconds = round(time.time() - started, 1)
     if remember:
-        memory.save_profile(profile)
-        memory.save_contracts(result.contracts)
+        # Never over a file that is there but could not be read this time: that would lose what it holds for good.
+        if not memory.could_not_read("profile.json"):
+            memory.save_profile(profile)
+        if contracts_known and not memory.could_not_read("contracts.json"):
+            memory.save_contracts(as_read)
         memory.save_month(snapshot, result.model_dump_json())
         result.stale_months = memory.stale_months()
     progress("Done", 1, 1, "")
@@ -254,10 +308,292 @@ def remember_outputs(settings: Settings, result: MonthResult, written: dict[str,
         return
     files = {"workbook": written} if isinstance(written, (str, Path)) else written
     memory = memory_of(settings, result)
+    errors = Path(files["errors"]).read_text(encoding="utf-8").splitlines() if files.get("errors") else []
+    status = memory.output_status(result.month)
     for name, stored in (("workbook", "workbook.xlsx"), ("report", "report.pdf")):
         path = files.get(name)
         if path is not None and Path(path).exists():
             memory.save_output(result.month, stored, Path(path))
+            status[name] = {"made": result.run_at.isoformat(), "problem": ""}
+            continue
+        # Not remade this time. The copy from before is kept, and the screens say it is not up to date, and why.
+        why = next((line.split(": ", 1)[1] for line in errors if line.startswith(f"The {name} could not be written: ")), "")
+        if not why:
+            continue                # not asked for this time (a workbook given on its own, say)
+        kept = memory.output(result.month, stored) is not None
+        status[name] = {"made": status.get(name, {}).get("made", "") if kept else "", "problem": why}
+    memory.save_output_status(result.month, status)
+
+
+# --------------------------------------------------------------------------- a fault in the tool, kept small
+
+
+def _where(error: Exception) -> str:
+    """An error in a line support can act on: what it was, and where in the tool it happened."""
+    frames = [frame for frame in traceback.extract_tb(error.__traceback__) if "monthend" in frame.filename]
+    place = f" (in {Path(frames[-1].filename).name}, line {frames[-1].lineno})" if frames else ""
+    words = (str(error).strip().splitlines() or [""])[0][:200]
+    return f"{type(error).__name__}: {words}{place}." if words else f"{type(error).__name__}{place}."
+
+
+_NONE_RECONCILED = "Every bank account is shown as not reconciled this month."
+
+
+def _step_failed(what: str, error: Exception, for_marcus: bool, affects: str = "") -> Finding:
+    return Finding(
+        rule="step_failed", family="inputs", scope="month", for_marcus=for_marcus,
+        identity=f"step_failed:{slug(what)}", facts={"step": what},
+        title=f"The tool could not finish {what}, so the month was completed without it",
+        detail=" ".join(part for part in (affects, "Everything else in the month was done as usual.", _where(error)) if part),
+        suggestion=("This part needs doing by hand for this month. The fault is in the tool, not in the files: the "
+                    "details above are what whoever supports the tool will need."),
+    )
+
+
+def _step(result: MonthResult, what: str, fallback, call, *args, for_marcus: bool = False, affects: str = "", **kwargs):
+    """Run one step of the month. If it fails, the month goes on without it, and the list says so.
+
+    Only for steps whose loss leaves every figure right: a check that raises exceptions, or the
+    bank reconciliation (an account it could not reconcile is counted as not reconciled).
+    ``for_marcus``: the step feeds Marcus's page, so he is told it did not run. ``affects``: what is
+    missing from the month because it did not run, in a sentence, so nothing left out reads as complete.
+    """
+    try:
+        return call(*args, **kwargs)
+    except Exception as error:
+        result.findings.append(_step_failed(what, error, for_marcus, affects))
+        return fallback
+
+
+def _payables_without_failures(result: MonthResult, payables_from) -> Payables:
+    """The month's invoices tied to the ledger and to payments, leaving out any document the tool fails on.
+
+    ``payables_from(documents, fresh)`` makes them. If it fails, each document is tried alone to
+    find the ones it fails on; those are set aside, each with an exception for the controller
+    (whose ledger entry, if it has one, then counts as an entry with no invoice), and the month is
+    made from the rest. If no document is to blame, the error stands and the run stops: without
+    this step there are no figures to report.
+    """
+    try:
+        return payables_from(result.documents)
+    except Exception as error:
+        first = error
+    failing: list[tuple[InvoiceDoc, Exception]] = []
+    for document in result.documents:
+        try:
+            payables_from([document], True)
+        except Exception as error:
+            failing.append((document, error))
+    if not failing:
+        raise first
+    result.documents = [document for document in result.documents if all(document is not bad for bad, _ in failing)]
+    payables = payables_from(result.documents, True)
+    for document, error in failing:
+        result.failed_documents.append(document)
+        name = document.file.replace("\\", "/").rsplit("/", 1)[-1].split("#p")[0]
+        result.findings.append(Finding(
+            rule="document_failed", family="invoices", scope="document", for_marcus=True,
+            identity=f"document_failed:{_short_id(document.sha) if document.sha else document.file}",
+            title=(f"{name}: the tool could not process this document ({' '.join(p for p in (document.vendor, document.number) if p) or 'as read'}), "
+                   "so it is left out of the month's figures"),
+            detail=(f"{_where(error)} If it is in the ledger, the ledger's entry counts instead, as an entry with no "
+                    "invoice on file."),
+            suggestion=("Check its figures against the paper. Entering them with Correct the figures usually lets the "
+                        "tool take it in; if not, the details above are for whoever supports the tool."),
+            sources=[document.ref()],
+        ))
+    return payables
+
+
+def _contracts_without_failures(result: MonthResult, contract_check, history: dict):
+    """The contract table and its findings, leaving out any contract the tool fails on.
+
+    A contract it fails on is set aside with an exception. Its vendor's invoices are still counted
+    (against the workbook's contract tab if that lists the vendor, otherwise with the other spend),
+    so the month's total stays right. If no contract is to blame, the month
+    is reported with no contract table, and Marcus's page says the check was not done.
+    """
+    def clean_slate() -> None:          # what a failed try may have marked on the invoices
+        for record in result.payables.records:
+            record.is_contract, record.contract_amount, record.contract_variance = False, None, None
+
+    try:
+        return contract_check(result.contracts)
+    except Exception as error:
+        first = error
+    failing: list[tuple[Contract, Exception]] = []
+    for contract in result.contracts:
+        clean_slate()
+        try:
+            contract_check([contract])
+        except Exception as error:
+            failing.append((contract, error))
+    clean_slate()
+    kept = [contract for contract in result.contracts if all(contract is not bad for bad, _ in failing)]
+    if failing:
+        try:
+            checked = contract_check(kept)
+        except Exception as error:
+            first, failing, checked = error, [], None
+        if checked is not None:
+            for contract, error in failing:
+                result.findings.append(Finding(
+                    rule="contract_failed", family="contracts", scope="document", for_marcus=True,
+                    identity=f"contract_failed:{vendor_key(contract.vendor) or contract.sha[:24] or contract.file}",
+                    title=(f"{contract.vendor or contract.file}: the tool could not check invoices against this contract, so "
+                           "the contract was left out of this month's contract check"),
+                    detail=(f"{_where(error)} The vendor's invoices are still counted: against the workbook's contract tab "
+                            "if it lists the vendor, otherwise with the other spend."),
+                    suggestion=("Compare this vendor's invoices with the contract by hand, and send the contract file to "
+                                "whoever supports the tool."),
+                    sources=[contract.ref()],
+                ))
+            return checked
+    clean_slate()
+    result.findings.append(_step_failed(CONTRACT_STEP, first, True, affects=(
+        "There is no contract table this month: the contract vendors' invoices are counted with the other spend, and "
+        "none is compared with its contract.")))
+    return [], [], dict(history)
+
+
+def _memory_findings(memory: ClinicMemory, result: MonthResult) -> list[Finding]:
+    """Files of the clinic's memory that could not be read: the month was made without them, and says so."""
+    if not memory.problems:
+        return []
+    base = (f" {month_label(dt.date.fromisoformat(memory.unread_base + '-01'))}'s close is one of them, so nothing was "
+            "carried forward from it, and this month is marked as needing an update." if memory.unread_base else "")
+    return [Finding(
+        rule="memory_unreadable", family="inputs", scope="month", for_marcus=bool(memory.unread_base),
+        identity=f"memory_unreadable:{result.month}",
+        facts={"problems": " ".join(memory.problems)},
+        title="Part of the tool's memory for this clinic could not be read, so this month was made without it",
+        detail=(" ".join(memory.problems) + base + " Those files are left exactly as they are: nothing was saved over "
+                "them, so nothing in them is lost."),
+        suggestion=("A file that could not be opened just now (a sync client such as OneDrive holding it, say) usually "
+                    "reads next time: process the month again then. One that could not be read is damaged: keep the "
+                    "Month-end close folder as it is and send the .damaged copy to whoever supports the tool. If an "
+                    "earlier month's close is the one, processing that month again rewrites it; then update this month."),
+    )]
+
+
+def _not_reconciled(profile: Profile, ledger: Ledger, accounts: list[AccountRec]) -> list[str]:
+    """The clinic's bank accounts with activity this month that were not reconciled at all: no statement, one that
+    could not be read, or a reconciliation that stopped. They count against "N of M reconciled" wherever it is shown."""
+    done = {account.ledger_account for account in accounts}
+    return [f"{account} {name}".strip() for account, name in profile.bank_accounts.items()
+            if account not in done and ledger.on_account(account)]
+
+
+def _confirm_later(inventory: Inventory, ledger: Ledger, accounts: list[AccountRec]) -> None:
+    later = [(item.name, *row) for item in inventory.of("other") if item.name.lower().endswith(".csv")
+             for row in read_later_activity(item.path) if row[1] > ledger.period_end]
+    confirm_after_month(accounts, later)
+
+
+def _the_workbook(inventory: Inventory, ledger: Ledger, result: MonthResult, memory: ClinicMemory,
+                  profile: Profile) -> TrackingWorkbook | None:
+    """Dana's tracking workbook from this month's files, or else last month's completed one."""
+    workbook = _read_workbook(inventory, ledger, result)
+    if workbook is not None:
+        if workbook.layout.categories or workbook.layout.contract_vendors:
+            profile.layout = workbook.layout
+        if workbook.contract_vendors:
+            profile.contract_tab = workbook.contract_vendors
+        return workbook
+    return _workbook_from_memory(memory, profile, ledger, result)
+
+
+# --------------------------------------------------------------------------- the controller's corrections
+
+
+def _short_id(sha: str) -> str:
+    """A document's hash, shortened for an exception's identity. Each invoice in a file of several keeps its own:
+    their hashes differ only after the file's ("<file hash>#p<page>")."""
+    head, mark, page = sha.partition("#")
+    return head[:16] + mark + page
+
+
+def _figure(value: str) -> Decimal:
+    return Decimal(value) if value not in (None, "") else ZERO
+
+
+def _apply_corrections(readings: Readings, inventory: Inventory, corrections: dict, result: MonthResult) -> None:
+    """Put the controller's figures in place of the tool's reading, for each invoice she has corrected.
+
+    A document the tool could not read at all is made from her figures alone. Either way the
+    reason prints on the report, and the reading the tool made is kept for her to go back to.
+    """
+    if not corrections:
+        return
+    by_sha = {document.sha: index for index, document in enumerate(readings.documents) if document.sha}
+    items = {item.sha: item for item in inventory.of("invoice") if item.sha}
+    for sha, decision in corrections.items():
+        figures = decision.figures
+        try:
+            subtotal, total = _figure(figures.get("subtotal")), _figure(figures.get("total"))
+            recoverable, other = _figure(figures.get("tax")), _figure(figures.get("other_tax"))
+            date = dt.date.fromisoformat(figures["date"]) if figures.get("date") else None
+        except (ArithmeticError, ValueError, KeyError):
+            continue
+        if sha in by_sha:
+            base = readings.documents[by_sha[sha]]
+            was = (f"the tool read a total of {fmt(base.total)}" if base.total is not None else
+                   "the tool read no total")
+        elif sha in items:
+            was = "the tool could not read the file"
+            item = items[sha]
+            base = InvoiceDoc(file=item.name, sha=sha, reader=item.read_by, pages=max(len(item.pages), 1))
+            readings.findings = [f for f in readings.findings if f.identity != f"document_unreadable:{sha[:16]}"]
+        else:
+            continue                 # not in this month's files
+        taxes = ([TaxLine(label="HST / GST", kind="HST", amount=recoverable)] if recoverable else []) + \
+                ([TaxLine(label="Other tax", kind="other", amount=other)] if other else [])
+        # Her figures are an invoice's (a paper the tool took for a quote or a reminder included); a claim stays a claim.
+        kind = "expense_claim" if base.kind == "expense_claim" else ("credit_note" if total < 0 else "invoice")
+        corrected = base.model_copy(update={
+            "vendor": figures.get("vendor") or base.vendor, "number": figures.get("number", base.number),
+            "date": date or base.date, "kind": kind, "subtotal": subtotal, "taxes": taxes, "total": total,
+            "lines": [InvoiceLine(description="Figures entered by the controller", amount=subtotal)],
+            "problems": [], "computed": [],
+            "reader": f"{base.reader}+controller" if base.reader else "controller",
+            "reading_note": f"Figures entered by the controller: {decision.note}",
+        }, deep=True)
+        if sha in by_sha:
+            readings.documents[by_sha[sha]] = corrected
+        else:
+            readings.documents.append(corrected)
+        own = corrected.file.split("#p")[0]
+        if not any(d.file.split("#p")[0] == own and d.sha != sha for d in readings.documents):
+            # The file's only invoice now has her figures: it is no longer a reading taken once.
+            readings.single_readings = [name for name in readings.single_readings if name != own]
+            readings.read_alone = [name for name in readings.read_alone if name != own]
+        readings.findings.append(Finding(
+            rule="document_corrected", family="invoices", scope="document", severity="info", for_marcus=True,
+            identity=f"document_corrected:{_short_id(sha)}", amount=total,
+            title=(f"{corrected.vendor} {corrected.number} ({fmt(total)}): the figures are the controller's, entered in "
+                   f"place of the tool's reading ({was}). Reason: {decision.note}"),
+            sources=[corrected.ref()],
+        ))
+
+
+def _not_left_out(contracts: list[Contract], exclusions: dict, result: MonthResult) -> list[Contract]:
+    """The contracts, less any file the controller has left out; each one left out is said once, so it can be put back."""
+    kept = []
+    for contract in contracts:
+        decision = exclusions.get(contract.sha) if contract.sha else None
+        if decision is None:
+            kept.append(contract)
+            continue
+        identity = f"contract_left_out:{contract.sha[:24]}"
+        if all(f.identity != identity for f in result.findings):
+            result.findings.append(Finding(
+                rule="contract_left_out", family="contracts", scope="document", severity="info", for_marcus=True,
+                identity=identity, facts={"sha": contract.sha},
+                title=(f"{contract.file.rsplit('/', 1)[-1]} ({contract.vendor or 'no vendor read'}) is left out of the "
+                       f"month: it is not used as a contract. Reason: {decision.note}"),
+                sources=[SourceRef(kind="file", file=contract.file)],
+            ))
+    return kept
 
 
 # --------------------------------------------------------------------------- steps
@@ -272,9 +608,16 @@ def _read_the_ledger(inventory: Inventory, result: MonthResult) -> Ledger:
         except Exception as error:
             errors.append(f"{item.name}: {error}")
     if not ledgers:
+        unopened = [item.name.rsplit("/", 1)[-1] for item in inventory.items
+                    if item.kind == "other" and item.note.startswith(SPREADSHEET_UNOPENED)]
+        locked = [item for item in inventory.items if "protected with a password" in item.note]
         raise NoLedgerError(
             "No ledger export could be read from these files, so there is nothing to anchor the month on. "
             + (" ".join(errors) if errors else "I look for a spreadsheet with Date, Account, Debit and Credit columns.")
+            + (f" {', '.join(unopened)} could not be opened at all: if that is the ledger export, export it again "
+               "(without a password) and add the new copy." if unopened else "")
+            + (f" {len(locked)} file{'s' if len(locked) != 1 else ''} in the zip {'are' if len(locked) != 1 else 'is'} "
+               "protected with a password: unzip it yourself and give the folder." if locked else "")
         )
     # More than one export: use the one with the most entries and say so.
     ledgers.sort(key=lambda pair: len(pair[1].lines), reverse=True)
@@ -517,6 +860,8 @@ def _reconcile(statements: list[BankStatement], ledger: Ledger, profile: Profile
         paired_ledger_accounts.add(ledger_account)
         if statement.account:
             profile.statement_accounts[statement.account] = ledger_account
+        if ledger_account not in ledger.opening_balances:
+            _opening_from_last_month(ledger, ledger_account, previous, result)
         carry_bank = [line for line in previous.open_bank if line.account == statement.account] if previous else []
         carry_ledger = [(month, line) for account, month, line in previous.open_ledger
                         if account == ledger_account] if previous else []
@@ -551,6 +896,37 @@ def _reconcile(statements: list[BankStatement], ledger: Ledger, profile: Profile
     return accounts
 
 
+def _opening_from_last_month(ledger: Ledger, account: str, previous: Snapshot | None, result: MonthResult) -> None:
+    """The export does not state this account's opening balance: take last month's closing balance, and say so.
+
+    Without an opening balance the account cannot be reconciled at all. Last month's close is
+    the same figure unless entries were since posted back into last month.
+    """
+    name = f"{account} {ledger.account_names.get(account, '')}".strip()
+    closing = previous.ledger_closing.get(account) if previous else None
+    if closing is not None:
+        ledger.opening_balances[account] = closing
+        result.findings.append(Finding(
+            rule="opening_balance_from_last_month", family="inputs", scope="month", severity="info",
+            identity=f"opening_balance_from_last_month:{account}",
+            title=(f"The ledger export does not give the opening balance of {name}, so last month's closing balance "
+                   f"({fmt(closing)}) was used"),
+            detail="If entries were posted back into last month after it was closed, the ledger's own opening balance differs.",
+            sources=[SourceRef(kind="file", file=ledger.file)],
+        ))
+        return
+    result.findings.append(Finding(
+        rule="opening_balance_missing", family="inputs", scope="month",
+        identity=f"opening_balance_missing:{account}",
+        title=f"The ledger export does not give the opening balance of {name}, so that account cannot be reconciled",
+        detail="No earlier month is in the tool's memory to take it from.",
+        suggestion=(f"Export the ledger again with its opening balances, or add a line above the table such as "
+                    f"\"Opening balances at {ledger.period_start:%B} 1: account {account} {ledger.account_names.get(account, 'Bank')} "
+                    "12,345.67.\" and process the month again. From next month on, the tool takes it from this month's close."),
+        sources=[SourceRef(kind="file", file=ledger.file)],
+    ))
+
+
 def _read_workbook(inventory: Inventory, ledger: Ledger, result: MonthResult) -> TrackingWorkbook | None:
     for item in inventory.of("workbook"):
         try:
@@ -579,6 +955,7 @@ _SELF_CLEARING = {
     "bank_only", "bank_item_still_unbooked", "in_transit", "ledger_not_on_bank", "ledger_item_still_outstanding",
     "bank_amount_differs", "above_contract", "below_contract", "contract_caught_up", "contract_not_on_file",
     "invoice_overdue", "contract_tab_out_of_date", "amendment_not_signed",
+    "step_failed", "document_failed", "contract_failed", "memory_unreadable", "opening_balance_missing",
 }
 
 
