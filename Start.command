@@ -8,6 +8,10 @@ cd "$(dirname "$0")" || exit 1
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 # Never borrow another project's Python environment.
 unset VIRTUAL_ENV
+# Keep the tool's own Python files out of its folder, as the Windows launcher does: the folder
+# may be in iCloud Drive (Desktop and Documents often are), and it may be a copy someone works
+# on, whose own environment keeps its test tools.
+export UV_PROJECT_ENVIRONMENT="$HOME/Library/Application Support/MonthEndTool/venv"
 
 if ! command -v uv >/dev/null 2>&1; then
   echo "This tool needs \"uv\", a free installer from Astral (astral.sh), to set itself up."
