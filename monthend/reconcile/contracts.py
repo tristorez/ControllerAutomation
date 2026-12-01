@@ -285,7 +285,7 @@ def _extra_lines(mine: list[InvoiceRecord], contract_amount: Decimal | None, con
         for item in contract.included_items:
             words = {w for w in re.findall(r"[a-z]{5,}", item.lower())}
             if any(words & set(re.findall(r"[a-z]{5,}", line.description.lower())) for line in others):
-                text += f" The contract says: \"{item}\""
+                text += f" The contract includes at no extra charge: \"{item.rstrip('.')}\"."
                 break
     return text
 

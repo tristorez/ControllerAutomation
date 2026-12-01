@@ -1,0 +1,17 @@
+# Settings for the local web app. Start.command and Start.cmd run it from this folder.
+
+[server]
+address = "127.0.0.1"          # this computer only
+fileWatcherType = "none"
+maxUploadSize = 500            # MB, for a month's folder
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"
+showErrorDetails = "full"
+
+[theme]
+base = "light"
+primaryColor = "#1F4E79"

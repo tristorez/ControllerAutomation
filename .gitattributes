@@ -1,0 +1,13 @@
+# Line endings: each launcher keeps the endings its own system needs, whoever checks it out.
+* text=auto
+Start.cmd text eol=crlf
+Start.command text eol=lf
+*.sh text eol=lf
+
+# The month's files and saved readings are data: never rewrite them.
+September_2026_Lakeshore/** -text
+tests/fixtures/** -text
+*.pdf binary
+*.xlsx binary
+*.jpg binary
+*.png binary

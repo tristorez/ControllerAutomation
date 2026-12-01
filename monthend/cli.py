@@ -52,6 +52,8 @@ def main(argv: list[str] | None = None) -> int:
 
     commands.add_parser("status", parents=[common], help="Show the clinics and months that have been run, and what is open.")
 
+    commands.add_parser("app", parents=[common], help="Start the web app in your browser.")
+
     show = commands.add_parser("show", parents=[common], help="Show how one file reads: the text found in it and the fields taken from it.")
     show.add_argument("file", type=Path)
     show.add_argument("--refresh", action="store_true", help="Read the file again instead of using a saved reading.")
@@ -71,6 +73,8 @@ def main(argv: list[str] | None = None) -> int:
         return _exclude(args)
     if args.command == "status":
         return _status(args)
+    if args.command == "app":
+        return _app(args)
     return 2
 
 
@@ -266,6 +270,23 @@ def _show(args) -> int:
     return 0
 
 
+def _app(args) -> int:
+    """Start the web app. The same thing Start.command and Start.cmd do."""
+    import os
+    import subprocess
+
+    from .settings import PROJECT_ROOT
+
+    environment = dict(os.environ)
+    if args.workspace:
+        environment["MONTHEND_WORKSPACE"] = str(Path(args.workspace).resolve())
+    try:
+        return subprocess.call([sys.executable, "-m", "streamlit", "run", str(PROJECT_ROOT / "app" / "ui.py")],
+                               cwd=str(PROJECT_ROOT), env=environment)
+    except KeyboardInterrupt:
+        return 0
+
+
 def _open_file(path: Path) -> None:
     """Open a file with whatever the computer uses for it (Excel, a PDF viewer)."""
     import os
@@ -283,24 +304,17 @@ def _open_file(path: Path) -> None:
 
 
 def _doctor(args) -> int:
-    from .readers import ocr
+    from .service import environment
 
     settings = get_settings(workspace=args.workspace)
-    checks = [
-        ("Python", sys.version.split()[0], True),
-        ("Workspace folder", str(settings.workspace), True),
-        ("AI key", "found" if settings.api_key_present else "not set (scans, photos and contracts will not get an AI reading)",
-         settings.api_key_present),
-        ("AI model", settings.model, True),
-        ("Tesseract OCR", ocr.tesseract_path() or "not installed", bool(ocr.tesseract_path())),
-        ("RapidOCR (portable OCR)", "ready" if ocr.rapidocr_available() else "not installed", ocr.rapidocr_available()),
-    ]
+    checks = environment(settings)
     print(f"monthend {__version__}\n")
-    for label, value, ok in checks:
-        print(f"  {'ok ' if ok else '-- '} {label}: {value}")
-    engine = ocr.default_engine()
-    print(f"\n  Local OCR in use: {engine or 'none (AI reading only)'}")
-    return 0
+    for check in checks:
+        mark = "ok " if check.ok else ("!! " if check.needed else "-- ")
+        print(f"  {mark} {check.label}: {check.value}")
+    blocked = [check for check in checks if check.needed and not check.ok and check.label != "AI key"]
+    print("\n  " + ("Ready to run a month." if not blocked else "Not ready: " + "; ".join(c.label for c in blocked)))
+    return 0 if not blocked else 1
 
 
 # --------------------------------------------------------------------------- printing

@@ -8,58 +8,15 @@ those situations planted in it. This is the rehearsal for the live run.
 
 from __future__ import annotations
 
-import dataclasses
-import shutil
-import sys
 from decimal import Decimal
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-from make_october import build_october  # noqa: E402
-
-from monthend import service  # noqa: E402
 from monthend.engine import remember_outputs, run_month  # noqa: E402
 from monthend.outputs import write_outputs  # noqa: E402
-from monthend.settings import get_settings  # noqa: E402
-
-SEPTEMBER = Path(__file__).resolve().parent.parent / "September_2026_Lakeshore"
 
 D = Decimal
-
-
-@pytest.fixture(scope="module")
-def figures(tmp_path_factory):
-    folder = tmp_path_factory.mktemp("october")
-    return folder, build_october(folder)
-
-
-@pytest.fixture(scope="module")
-def rehearsal(september, workspace, figures, tmp_path_factory):
-    """September then October in a workspace of their own, so nothing here changes what other tests see.
-
-    The session's saved readings are copied in (``september`` has been built by now, so they
-    include the OCR of the scans), which makes this second September a matter of a second.
-    """
-    own = tmp_path_factory.mktemp("two-months")
-    shutil.copytree(workspace / "readings", own / "readings")
-    settings = dataclasses.replace(get_settings(workspace=own, use_ai=False), model="claude-opus-5-5")
-    first = run_month(SEPTEMBER, settings)
-    # Dana's two notes from her Oct 1 email, recorded against September's exceptions.
-    medwaste = next(f for f in first.findings if f.rule == "above_contract")
-    plumbing = next(f for f in first.findings if f.rule == "no_invoice_on_file")
-    service.save_review(settings, first, medwaste.identity, "Open",
-                        "Dana (Oct 1 email): the rep said prices went up and she agreed. No signed amendment yet.", user="test")
-    service.save_review(settings, first, plumbing.identity, "Open", "Dana (Oct 1 email): invoice to follow.", user="test")
-    # September's completed workbook is kept, as it is after any real run.
-    written = write_outputs(first, own / "september-outputs")
-    remember_outputs(settings, first, written["workbook"])
-    folder, _ = figures
-    second = run_month(folder, settings)
-    return SimpleNamespace(settings=settings, september=first, october=second)
 
 
 @pytest.fixture(scope="module")

@@ -108,7 +108,8 @@ def run_month(source: Path | str, settings: Settings, progress: Progress | None 
 
     inventory = take_inventory(Path(source), cache, staging=staging, progress=progress)
     result = MonthResult(run_at=dt.datetime.now().replace(microsecond=0), source=str(source))
-    result.inventory = [InventoryRow(name=i.name, kind=i.kind, read_by=i.read_by, note=i.note) for i in inventory.items]
+    result.inventory = [InventoryRow(name=i.name, kind=i.kind, read_by=i.read_by, note=i.note, path=str(i.path))
+                        for i in inventory.items]
     result.skipped_files = inventory.skipped
 
     ledger = _read_the_ledger(inventory, result)
@@ -209,10 +210,19 @@ def memory_of(settings: Settings, result: MonthResult) -> ClinicMemory:
     return clinic_memory(settings, result.clinic_key or result.clinic or result.entity or "clinic")
 
 
-def remember_outputs(settings: Settings, result: MonthResult, workbook_path: Path | None) -> None:
-    """Keep the month's completed workbook, as the template for a later month that arrives without one."""
-    if workbook_path is not None and Path(workbook_path).exists() and result.month:
-        memory_of(settings, result).save_template(result.month, Path(workbook_path))
+def remember_outputs(settings: Settings, result: MonthResult, written: dict[str, Path] | Path | None) -> None:
+    """Keep the month's completed workbook and report with the month.
+
+    The workbook is also the template for a later month that arrives without one.
+    """
+    if not written or not result.month:
+        return
+    files = {"workbook": written} if isinstance(written, (str, Path)) else written
+    memory = memory_of(settings, result)
+    for name, stored in (("workbook", "workbook.xlsx"), ("report", "report.pdf")):
+        path = files.get(name)
+        if path is not None and Path(path).exists():
+            memory.save_output(result.month, stored, Path(path))
 
 
 # --------------------------------------------------------------------------- steps

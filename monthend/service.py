@@ -145,6 +145,7 @@ class RunStatus:
     finished: str = ""
     error: str = ""
     clinic: str = ""
+    clinic_key: str = ""
     month: str = ""
     outputs: dict[str, str] = field(default_factory=dict)
 
@@ -189,7 +190,7 @@ def run_now(settings: Settings, source: Path, run_id: str | None = None, refresh
     folder = _run_dir(settings, run_id)
     result = run_month(source, settings, progress=progress, refresh=refresh, staging=folder / "unpacked")
     written = write_outputs(result, folder / "outputs")
-    remember_outputs(settings, result, written.get("workbook"))
+    remember_outputs(settings, result, written)
     return result, written
 
 
@@ -207,7 +208,7 @@ def start_run(settings: Settings, source: Path, run_id: str | None = None, refre
     def work() -> None:
         try:
             result, written = run_now(settings, source, run_id=run_id, refresh=refresh, progress=progress)
-            status.clinic, status.month = result.clinic or result.entity, result.month
+            status.clinic, status.clinic_key, status.month = result.clinic or result.entity, result.clinic_key, result.month
             status.outputs = {name: str(path) for name, path in written.items()}
             status.state, status.stage = "done", "Done"
         except NoLedgerError as error:
@@ -226,3 +227,131 @@ def start_run(settings: Settings, source: Path, run_id: str | None = None, refre
 def run_result(settings: Settings, run_id: str) -> MonthResult | None:
     path = _run_dir(settings, run_id) / "outputs" / "result.json"
     return MonthResult.model_validate_json(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+def rerun(settings: Settings, result: MonthResult) -> tuple[MonthResult, dict[str, Path]]:
+    """Run a month again from the same files, so a decision or an exclusion shows in its outputs.
+
+    Saved readings are used, so this takes a second or two and calls no AI.
+    """
+    source = Path(result.source)
+    if not source.exists():
+        raise FileNotFoundError(
+            f"The files for {result.month_label} are no longer at {source}. Choose them again on the Run a month page.")
+    return run_now(settings, source)
+
+
+def stash_uploads(settings: Settings, files: list[tuple[str, bytes]]) -> tuple[str, Path]:
+    """Put uploaded files in a new run folder and return (run id, what to run): the folder, or the zip if that is all there is."""
+    from pathlib import PurePosixPath
+
+    run_id, folder = new_run_folder(settings)
+    inputs = folder / "inputs"
+    for name, data in files:
+        parts = [part for part in PurePosixPath(name.replace("\\", "/")).parts if part not in {"", ".", "..", "/"}]
+        target = inputs.joinpath(*parts) if parts else inputs / "file"
+        counter = 1
+        while target.exists():          # two files with the same name: keep both
+            target = target.with_name(f"{target.stem}_{counter}{target.suffix}")
+            counter += 1
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    only = [path for path in inputs.rglob("*") if path.is_file()]
+    if len(only) == 1 and only[0].suffix.lower() == ".zip":
+        return run_id, only[0]
+    return run_id, inputs
+
+
+# --------------------------------------------------------------------------- a month's files
+
+
+def output_names(result: MonthResult) -> dict[str, str]:
+    clinic = "".join(ch for ch in (result.clinic.split()[0] if result.clinic else "Clinic") if ch.isalnum())
+    return {"workbook": f"Tracking_Workbook_{clinic}_{result.month}.xlsx",
+            "report": f"Vendor_Spend_Report_{clinic}_{result.month}.pdf"}
+
+
+def month_output(settings: Settings, result: MonthResult, name: str) -> bytes | None:
+    """The month's completed workbook ("workbook") or one-page report ("report"), as last produced."""
+    stored = {"workbook": "workbook.xlsx", "report": "report.pdf"}[name]
+    return memory_of(settings, result).output(result.month, stored)
+
+
+def source_path(settings: Settings, result: MonthResult, file: str | None) -> Path | None:
+    """Where a source document is on this computer, if it still is: this month's files first, then earlier months'."""
+    if not file:
+        return None
+    seen = 0
+    current: MonthResult | None = result
+    while current is not None and seen < 12:
+        for row in current.inventory:
+            if row.path and (row.name == file or Path(row.name).name == Path(file).name):
+                path = Path(row.path)
+                if path.exists():
+                    return path
+        seen += 1
+        earlier = current.previous_month
+        current = load_result(settings, current.clinic_key or current.clinic, earlier) if earlier else None
+    return None
+
+
+def is_stale(settings: Settings, result: MonthResult) -> bool:
+    """True when an earlier month has been run again since this one was built on it."""
+    return result.month in memory_of(settings, result).stale_months()
+
+
+# --------------------------------------------------------------------------- this computer
+
+
+@dataclass
+class Check:
+    label: str
+    value: str
+    ok: bool
+    needed: bool = True          # False: the tool works without it
+
+
+def environment(settings: Settings) -> list[Check]:
+    """What `monthend doctor` and the app's Set up page show."""
+    import sys
+
+    from .readers import ocr
+
+    tesseract = ocr.tesseract_path()
+    rapid = ocr.rapidocr_available()
+    writable = True
+    try:
+        settings.workspace.mkdir(parents=True, exist_ok=True)
+        probe = settings.workspace / ".write-test"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+    except OSError:
+        writable = False
+    return [
+        Check("Python", sys.version.split()[0], sys.version_info >= (3, 11)),
+        Check("Workspace folder", str(settings.workspace) + ("" if writable else " (cannot be written to)"), writable),
+        Check("AI key", "found" if settings.api_key_present else
+              "not set: scans, photos and contracts will get a local reading only, and say so", settings.api_key_present),
+        Check("AI model", settings.model, True),
+        Check("Portable OCR (RapidOCR)", "ready" if rapid else "not installed", rapid, needed=not tesseract),
+        Check("Tesseract OCR", tesseract or "not installed (not needed when RapidOCR is ready)", bool(tesseract), needed=not rapid),
+        Check("Local OCR in use", ocr.default_engine() or "none: AI reading only", bool(ocr.default_engine())),
+    ]
+
+
+def save_api_key(key: str) -> Path:
+    """Write the AI key to the tool's own ``.env`` file (never to the workspace, the outputs or the repository)."""
+    import os
+
+    from .settings import PROJECT_ROOT
+
+    key = key.strip()
+    if not key or any(ch.isspace() for ch in key):
+        raise ValueError("That does not look like a key.")
+    path = PROJECT_ROOT / ".env"
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    lines = [line for line in lines if not line.strip().startswith("ANTHROPIC_API_KEY")]
+    lines.append(f"ANTHROPIC_API_KEY={key}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.environ["ANTHROPIC_API_KEY"] = key
+    return path

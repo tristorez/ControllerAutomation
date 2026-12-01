@@ -190,6 +190,13 @@ class ClinicMemory:
         """Keep a copy of a month's completed workbook: the template for a later month if Dana sends none."""
         self.store.write_bytes(self._key("months", month, "workbook.xlsx"), Path(workbook).read_bytes())
 
+    def save_output(self, month: str, name: str, path: Path) -> None:
+        """Keep a month's finished output (``workbook.xlsx``, ``report.pdf``) with the month, for download later."""
+        self.store.write_bytes(self._key("months", month, name), Path(path).read_bytes())
+
+    def output(self, month: str, name: str) -> bytes | None:
+        return self.store.read_bytes(self._key("months", month, name))
+
     def template_path(self, before: str) -> Path | None:
         """The latest completed workbook from a month before ``before``. Never the month's own: a re-run must not build on itself."""
         if not isinstance(self.store, LocalStore):

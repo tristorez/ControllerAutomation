@@ -23,6 +23,7 @@ class InventoryRow(BaseModel):
     kind: str
     read_by: str = ""
     note: str = ""
+    path: str = ""                       # where the file is, so the app can show it beside a number
 
 
 class MonthResult(BaseModel):
