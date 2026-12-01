@@ -25,3 +25,9 @@ jobs:
         env:
           MONTHEND_OCR: rapidocr
           PYTHONUTF8: "1"
+      - name: Show how the scanned statement reads on this machine
+        if: always()
+        run: uv run --frozen monthend show September_2026_Lakeshore/bank_statements/Kestrel_Payroll_100-4471-890_Sep2026_scanned.pdf
+        env:
+          MONTHEND_OCR: rapidocr
+          PYTHONUTF8: "1"

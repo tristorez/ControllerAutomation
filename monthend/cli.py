@@ -37,6 +37,10 @@ def main(argv: list[str] | None = None) -> int:
 
     commands.add_parser("doctor", help="Check that this computer is ready to run a month.")
 
+    show = commands.add_parser("show", help="Show how one file reads: the text found in it and the fields taken from it.")
+    show.add_argument("file", type=Path)
+    show.add_argument("--refresh", action="store_true", help="Read the file again instead of using a saved reading.")
+
     args = parser.parse_args(argv)
     if args.command == "preflight":
         return _preflight(args)
@@ -44,6 +48,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run(args)
     if args.command == "doctor":
         return _doctor()
+    if args.command == "show":
+        return _show(args)
     return 2
 
 
@@ -106,6 +112,56 @@ def _run(args) -> int:
         for name in ("report", "workbook"):
             if name in written:
                 _open_file(written[name])
+    return 0
+
+
+def _show(args) -> int:
+    """Print what the local readers make of one file. The first thing to look at when a reading seems wrong."""
+    from .cache import file_hash
+    from .intake import classify_text, read_words
+    from .readers.invoice_text import read_invoice
+    from .readers.statement import read_statement
+
+    settings = get_settings()
+    path = args.file
+    if not path.exists():
+        print(f"No such file: {path}", file=sys.stderr)
+        return 1
+    cache = ReadingCache(settings.workspace / "readings", refresh=args.refresh)
+    read_by, pages, problem = read_words(path, file_hash(path), cache)
+    text = "\n".join(page.text() for page in pages)
+    kind, why = classify_text(text)
+    print(f"{path.name}: read by {read_by or 'nothing'}; looks like: {KIND_LABELS.get(kind, kind)}" + (f" ({why})" if why else ""))
+    if problem:
+        print(f"Problem: {problem}")
+    for page in pages:
+        print(f"\n--- page {page.number}, as read ---")
+        for line in page.lines():
+            print("  " + line)
+    if kind == "statement":
+        statement = read_statement(pages, path.name, read_by)
+        print(f"\n--- as a bank statement ---\n  {statement.bank} | {statement.label} {statement.account} | "
+              f"{statement.period_start} to {statement.period_end}")
+        print(f"  opening {fmt(statement.opening, '?')}  closing {fmt(statement.closing, '?')}  "
+              f"stated withdrawals {fmt(statement.stated_withdrawals, '?')}  stated deposits {fmt(statement.stated_deposits, '?')}  "
+              f"stated items {statement.stated_count}")
+        print(f"  lines read {len(statement.lines)}: withdrawals {fmt(statement.withdrawals)}  deposits {fmt(statement.deposits)}  "
+              f"gaps {len(statement.gaps)}  pages {statement.pages_seen} of {statement.pages_expected}")
+        for line in statement.lines:
+            print(f"    {line.date:%b %d}  {line.description[:40]:40}  {fmt(line.withdrawal) if line.withdrawal else '':>12}  "
+                  f"{fmt(line.deposit) if line.deposit else '':>12}  {fmt(line.balance, ''):>12}")
+        for note in statement.problems:
+            print(f"  note: {note}")
+    elif kind == "invoice":
+        doc = read_invoice(pages, path.name, read_by)
+        print(f"\n--- as an invoice ---\n  {doc.vendor} | {doc.number} | dated {doc.date} | due {doc.due_date} | {doc.currency}")
+        print(f"  bill to: {doc.bill_to}")
+        for line in doc.lines:
+            print(f"    {line.description[:48]:48}  {line.quantity or '':>6}  {fmt(line.unit_price, ''):>10}  {fmt(line.amount, ''):>11}")
+        taxes = "; ".join(f"{tax.label} {fmt(tax.amount, '?')}" for tax in doc.taxes)
+        print(f"  subtotal {fmt(doc.subtotal, '?')}  tax {taxes or 'none'}  total {fmt(doc.total, '?')}")
+        for note in doc.computed + doc.annotations + doc.problems:
+            print(f"  note: {note}")
     return 0
 
 
