@@ -6,7 +6,7 @@ For Dana. This is everything you need to run a month without anyone's help.
 
 You give it the month's files. It reconciles the bank accounts to the ledger, logs every
 vendor invoice, checks the contract vendors against their contracts, and fills in your
-tracking workbook and Marcus's one-page report. Then it gives you a short list of the things
+tracking workbook and Marcus's report. Then it gives you a short list of the things
 it could not settle by itself. Those are yours.
 
 It does not post anything to the ledger, and it never changes your files. The workbook it
@@ -93,9 +93,12 @@ the tool while it is already open only shows it in your browser again.
    email that came with the files (as a PDF, a text file or a saved .eml) is at the bottom
    of the page, for reference only: nothing in it changes a figure.
 4. **Review and send.** This page checks that the accounts reconciled and every exception
-   has been looked at. It shows the report as a spreadsheet, with the PDF page under it, and
-   has the completed workbook and the one-page report to download. Send the report to
-   Marcus.
+   has been looked at. It shows the report as Marcus will see it, and has the report and the
+   completed workbook to download, both Excel files. Send the report to Marcus. It is one
+   sheet in his layout: the contracts with a renewal to decide in the next 60 days on top,
+   then the contract vendors against their contracts, the rest of the spend by category, and
+   your exceptions with your notes beside them. A month processed before the report became
+   an Excel sheet has a **Make the report** button that processes it again.
 
 Bank reconciliation, Invoice log and Contracts and spend, further down the menu, are for
 looking closer.
@@ -106,7 +109,7 @@ looking closer.
 |---|---|---|
 | **Open** | You have seen it and it still needs fixing. | It comes back every month, with your note, until the month's files clear it or you close it. |
 | **Disputed** | You have taken it up with the vendor. | The same as Open. |
-| **Accepted** | You are leaving it as it is, on purpose, such as a price difference you have decided to live with. | If the files still show it, it stays on the list, lower down, with your note, and asks to be confirmed again after six months. A price above contract is the exception: it stays at the top of Marcus's page with your note, because whether a price rise stands is his call too. A one-off item is not raised again. |
+| **Accepted** | You are leaving it as it is, on purpose, such as a price difference you have decided to live with. | If the files still show it, it stays on the list, lower down, with your note, and asks to be confirmed again after six months. A price above contract is the exception: it stays at the top of the exceptions on Marcus's report with your note, because whether a price rise stands is his call too. A one-off item is not raised again. |
 | **Resolved** | It was dealt with outside the tool, such as a credit received. | It is not carried forward. If the files still show it, it stays at the bottom of the list, marked Resolved. |
 
 Things to know:
@@ -116,7 +119,7 @@ Things to know:
   carry out the suggested step: Accepted means "known, and left as it is", not "done what
   the tool suggested". The suggested step is only a suggestion; you decide what to do.
 - **A note never changes a number.** If you agreed a price with a vendor by phone, write
-  that in the note. The item still shows as above contract, in red on Marcus's page as a
+  that in the note. The item still shows as above contract, in red on Marcus's report as a
   price rise without a signed amendment, until a signed amendment is in the contracts
   folder. That is on purpose: the report shows what the paperwork supports.
 - **Nothing drops off the list by itself.** An item goes away when the month's files clear
@@ -184,7 +187,7 @@ refused, and the same invoice saved again under another name is counted once.
 | What happened | What the tool does |
 |---|---|
 | No ledger export | Stops and says so. Nothing else can be checked without it. |
-| A bank statement is missing | Skips that account, says so, and does everything else. Marcus's page counts it as not reconciled ("1 of 2"), so a missing statement never reads as a clean bank reconciliation. |
+| A bank statement is missing | Skips that account, says so, and does everything else. The missing statement is among the exceptions on Marcus's report, so it never reads as a clean bank reconciliation. |
 | A statement is missing a page | Reconciles what it has, checks that the ledger entries on the missing page add up to the statement's totals, and asks for the full statement. |
 | The same statement is in the folder twice | Uses the more complete copy once and names the one it left out. |
 | A statement for a different month is in the folder | Sets it aside and says which month it belongs to. To replace an incomplete statement from an earlier month, add the full one to that month's files and run that month again. |
@@ -284,7 +287,7 @@ leaves a note in the old `workspace` folder saying where the memory went.
 - **"The tool was closed before these files were finished".** The tool stopped while a month
   was being processed: the computer restarted or was shut down, say. Process the files again.
 - **An exception says the tool could not finish one of its checks.** The month was completed
-  without that check, and the rest is as usual. If the check feeds Marcus's page, his page says
+  without that check, and the rest is as usual. If the check feeds Marcus's report, his report says
   so too. Do that part by hand for the month, and send the details to whoever supports the
   tool. A document or a contract the tool trips on is set aside the same way, with an
   exception of its own: an invoice set aside still counts through its ledger entry, and

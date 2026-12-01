@@ -1,4 +1,4 @@
-"""Outputs: the completed workbook, the one-page report, and the entries to book."""
+"""Outputs: the completed workbook, the vendor spend report for the operating partner, and the entries to book."""
 
 from __future__ import annotations
 
@@ -8,12 +8,13 @@ from ..results import MonthResult
 
 
 def write_outputs(result: MonthResult, out_dir: Path) -> dict[str, Path]:
-    """Write the workbook, the one-page PDF and the machine-readable result. Returns their paths.
+    """Write the workbook, the vendor spend report (an Excel sheet of its own) and the machine-readable result.
+    Returns their paths.
 
     Each output is written on its own: if one fails, the others are still produced and the
     failure is reported under the key "errors".
     """
-    from .report_pdf import write_report_pdf
+    from .report_sheet import write_report_xlsx
     from .workbook import write_workbook
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -22,7 +23,7 @@ def write_outputs(result: MonthResult, out_dir: Path) -> dict[str, Path]:
     template = Path(result.template_path) if result.template_path else None
     for name, make in (
         ("workbook", lambda: write_workbook(result, template, out_dir)),
-        ("report", lambda: write_report_pdf(result, out_dir)),
+        ("report", lambda: write_report_xlsx(result, out_dir)),
     ):
         try:
             written[name] = make()

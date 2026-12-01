@@ -55,7 +55,7 @@ def write_workbook(result: MonthResult, template: Path | None, out_dir: Path) ->
     _invoice_log(roles.get("invoice_log") or book.create_sheet("Invoice log"), result, style)
     _open_payables(book, roles.get("open_payables"), result, style)
     _bank_rec(roles.get("bank_rec") or book.create_sheet("Bank rec"), result, style)
-    _report_tab(roles.get("report") or book.create_sheet("Vendor spend report"), result, style)
+    _report_tab(roles.get("report") or book.create_sheet("Vendor spend report"), result)
     _exceptions_tab(_fresh(book, "Exceptions"), result, style)
     _entries_tab(_fresh(book, "Entries to book"), result, style)
     _bridge_tab(_fresh(book, "Bridge"), result, style)
@@ -86,8 +86,17 @@ class _HeaderStyle:
 
     def apply(self, sheet: Worksheet, row: int, labels: list[str]) -> None:
         for column, label in enumerate(labels, 1):
-            cell = sheet.cell(row=row, column=column, value=label)
+            cell = _as_text(sheet.cell(row=row, column=column, value=label))
             cell.font, cell.fill, cell.alignment = copy.copy(self.font), copy.copy(self.fill), _WRAP
+
+
+def _as_text(cell):
+    """Text stays text, whatever it starts with. openpyxl stores a string that begins with "=" as a formula: a
+    vendor's name as a document prints it could put a live formula (a link, say) into the workbook, and a note
+    that starts with "=" would show blank in a viewer that does not calculate. Excel keeps such a cell as text."""
+    if isinstance(cell.value, str):
+        cell.data_type = "s"
+    return cell
 
 
 def _blank_book() -> Workbook:
@@ -112,7 +121,7 @@ def _put(sheet: Worksheet, row: int, column: int, value, number_format: str | No
         value = float(value)
     elif isinstance(value, str):
         value = printable(tidy(value))      # one stray control character would lose the whole workbook
-    cell = sheet.cell(row=row, column=column, value=value)
+    cell = _as_text(sheet.cell(row=row, column=column, value=value))
     if number_format:
         cell.number_format = number_format
     if wrap:
@@ -235,7 +244,7 @@ def _open_payables(book: Workbook, earlier: Worksheet | None, result: MonthResul
         base = earlier.max_column + 1
         if str(earlier.cell(row=header_row, column=earlier.max_column).value or "").strip().lower() != "payment entry":
             for offset, label in enumerate(["Paid on (bank date)", "Amount paid", "Payment entry"]):
-                cell = earlier.cell(row=header_row, column=base + offset, value=label)
+                cell = _as_text(earlier.cell(row=header_row, column=base + offset, value=label))
                 cell.font, cell.fill, cell.alignment = copy.copy(style.font), copy.copy(style.fill), _WRAP
                 earlier.column_dimensions[get_column_letter(base + offset)].width = 16
             for row in range(header_row + 1, earlier.max_row + 1):
@@ -344,67 +353,11 @@ def _bank_rec(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -> Non
     sheet.freeze_panes = "A2"
 
 
-def _report_tab(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -> None:
-    report = result.report
-    for merged in list(sheet.merged_cells.ranges):
-        sheet.unmerge_cells(str(merged))
-    _clear(sheet, 1)
-    _put(sheet, 1, 1, report.title, font=Font(bold=True, size=12))
-    _put(sheet, 2, 1, report.subtitle)
-    style.apply(sheet, 4, ["Contract vendor", "Monthly amount per contract", "Invoiced this month", "Above / (below) contract",
-                           "Paid this month (including HST)", "Source (file and page, or GL entry)", "Note"])
-    row_number = 5
-    for row in report.contract_rows:
-        _put(sheet, row_number, 1, row.vendor)
-        _put(sheet, row_number, 2, row.contract_amount, MONEY)
-        _put(sheet, row_number, 3, row.invoiced, MONEY)
-        _put(sheet, row_number, 4, row.variance, MONEY, font=_FLAG_FONT if row.variance else None)
-        _put(sheet, row_number, 5, row.paid, MONEY)
-        _put(sheet, row_number, 6, row.source_text(), wrap=True)
-        _put(sheet, row_number, 7, row.note, wrap=True)
-        row_number += 1
-    row_number += 2
-    style.apply(sheet, row_number, ["Other spend by category", "Invoiced this month", "Number of invoices", "Largest vendor",
-                                    "", "Source", "Note"])
-    row_number += 1
-    for row in report.category_rows:
-        _put(sheet, row_number, 1, row.label)
-        _put(sheet, row_number, 2, row.invoiced, MONEY)
-        _put(sheet, row_number, 3, row.count)
-        _put(sheet, row_number, 4, row.largest_vendor)
-        _put(sheet, row_number, 6, row.source_text(), wrap=True)
-        _put(sheet, row_number, 7, row.note, wrap=True)
-        row_number += 1
-    row_number += 1
-    _put(sheet, row_number, 1, "Total vendor spend this month (before HST)", font=Font(bold=True))
-    _put(sheet, row_number, 2, report.report_spend, MONEY, font=Font(bold=True))
-    _put(sheet, row_number, 6, "Sum of the rows above; see the Bridge tab for how it ties to the ledger")
-    row_number += 2
-    _put(sheet, row_number, 1, "Exceptions the controller needs to look at", font=Font(bold=True))
-    row_number += 1
-    if not report.exceptions:
-        _put(sheet, row_number, 1, "None this month.")
-    for number, finding in enumerate(report.exceptions, 1):
-        _put(sheet, row_number, 1, f"{number}. {finding.title}", wrap=True)
-        _put(sheet, row_number, 6, finding.source_text(), wrap=True)
-        _put(sheet, row_number, 7, _status_text(finding)
-             or (f"Suggested step: {finding.suggestion}" if finding.suggestion else ""), wrap=True)
-        row_number += 1
-    _widths(sheet, [44, 16, 16, 16, 16, 46, 60])
-    sheet.page_setup.orientation = "landscape"
-    sheet.page_setup.fitToWidth = 1
-    sheet.page_setup.fitToHeight = 1
-    sheet.sheet_properties.pageSetUpPr.fitToPage = True
-    sheet.print_area = f"A1:G{row_number}"
+def _report_tab(sheet: Worksheet, result: MonthResult) -> None:
+    """The report tab is the operating partner's report itself, so what Dana checks is what he gets."""
+    from .report_sheet import fill_report_sheet
 
-
-def _status_text(finding) -> str:
-    """How an exception stands with the controller, for the report: blank for one she has not seen yet."""
-    if finding.status == "New":
-        return ""
-    since = f" since {finding.first_seen}" if finding.first_seen else ""
-    note = f" Controller's note: {finding.note}" if finding.note else ""
-    return f"{finding.status}{since}.{note}"
+    fill_report_sheet(sheet, result)
 
 
 # --------------------------------------------------------------------------- added tabs

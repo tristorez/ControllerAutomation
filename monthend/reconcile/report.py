@@ -182,7 +182,6 @@ def _categories(standard: list[Category], payables: Payables, findings: list[Fin
             order.append(key)
         members.setdefault(key, []).append(record)
 
-    booked = {p.entry: p for p in payables.postings + payables.adjustments}
     duplicates = [f for f in findings if f.rule == "likely_duplicate"]
     for key, records in members.items():
         row = rows[key]
@@ -201,19 +200,9 @@ def _categories(standard: list[Category], payables: Payables, findings: list[Fin
                 # The exception list quotes the ledger's total, tax and all; say it here too, so the two agree.
                 notes.append(f"No invoice on file for {record.vendor}; amount from ledger entry {record.posting_entry}"
                              f"{_with_tax(record.total, record.spend, record.other_tax, ' ({} with HST)')}.")
-            if record.other_tax:
-                notes.append(f"Includes {fmt(record.other_tax)} of sales tax that is not recoverable.")
-            if len(record.gl_accounts) > 1:
-                notes.append(f"{record.number or record.vendor} is split across accounts in the ledger; shown here in full.")
-            posting = booked.get(record.posting_entry or "")
-            if posting is not None and record.amounts_from == "document" and posting.spend != (record.spend or ZERO):
-                over = posting.spend - (record.spend or ZERO)
-                with_tax = posting.total - record.total if record.total is not None else None
-                # When the totals agree, only the split between expense and tax differs: there is no "with HST" gap to give.
-                both = (f" before HST, {fmt(abs(with_tax))} with HST"
-                        if with_tax is not None and with_tax != ZERO and abs(with_tax) != abs(over) else "")
-                notes.append(f"{record.number} is {fmt(abs(over))} {'too high' if over > 0 else 'too low'} in the "
-                             f"ledger{both} (entry {posting.entry}); this figure is from the invoice.")
+            # Tax that cannot be recovered, an invoice split across accounts and a ledger entry that differs
+            # from its invoice are the controller's: the invoice log notes each one against its invoice,
+            # and the Bridge tab carries the ledger's differences. The operating partner's report does not.
             if record.service_month and record.date and (record.service_month.year, record.service_month.month) != (
                     record.date.year, record.date.month):
                 notes.append(f"{record.vendor}'s bill covers {record.service_month:%B} usage.")

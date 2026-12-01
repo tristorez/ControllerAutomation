@@ -26,7 +26,8 @@ from ..names import plain, same_vendor, vendor_key
 from ..readers.workbook import ContractVendorRow, TrackingWorkbook
 from .payables import InvoiceRecord
 
-KEY_DATE_DAYS = 90      # how far ahead a notice deadline is mentioned
+KEY_DATE_DAYS = 90      # how far ahead a notice deadline is mentioned to the controller
+RENEWAL_DAYS = 60       # how far ahead the operating partner's report lists a renewal to decide on
 
 # The ways a contract vendor can be billed above its contract this month. The operating partner
 # asked about anything above contract, so the report shows these in red and counts them.
@@ -72,7 +73,7 @@ def _first_of(date: dt.date) -> dt.date:
     return date.replace(day=1)
 
 
-# Steps of a month's run, by name, whose failure the report's figures across the top must show as "not checked".
+# Steps of a month's run, by name, whose failure Marcus's report must show as "not checked" (report_sheet.py).
 NOTICE_DATES_STEP = "looking for contract notice dates"
 CONTRACT_STEP = "checking the contract vendors against their contracts"
 MERGE_STEP = "combining this month's contracts with those on file"
@@ -338,17 +339,57 @@ def _extra_lines(mine: list[InvoiceRecord], contract_amount: Decimal | None, con
     return text
 
 
+def _term_end(contract: Contract, period_end: dt.date) -> dt.date | None:
+    """The last day of the fixed term running at month-end, renewals rolled forward; None if there is no such term."""
+    if not contract.terms or not contract.initial_term_months:
+        return None
+    start = min(term.effective for term in contract.terms)
+    term_end = _add_months(start, contract.initial_term_months) - dt.timedelta(days=1)
+    while term_end < period_end and contract.renewal_months:
+        term_end = _add_months(term_end + dt.timedelta(days=1), contract.renewal_months) - dt.timedelta(days=1)
+    return term_end if term_end >= period_end else None
+
+
+class Renewal(BaseModel):
+    """A fixed-term contract that renews unless notice is given, and the last day to give it."""
+
+    vendor: str
+    deadline: dt.date                    # the last day notice can be given
+    term_end: dt.date
+    renewal_months: int
+    monthly: Decimal | None = None       # the price in force at month-end, before tax
+    contract_file: str = ""
+
+
+def renewals_due(contracts: list[Contract], period_end: dt.date, within_days: int = RENEWAL_DAYS) -> list[Renewal]:
+    """Fixed-term contracts that renew unless notice is given, whose last day for notice falls within
+    ``within_days`` of month-end, soonest first. A contract with no fixed term, or one that simply ends,
+    is not one: there is no renewal to decide on."""
+    due: list[Renewal] = []
+    for contract in contracts:
+        if not contract.renewal_months or not contract.notice_days:
+            continue
+        term_end = _term_end(contract, period_end)
+        if term_end is None:
+            continue
+        deadline = term_end - dt.timedelta(days=contract.notice_days)
+        if not (0 <= (deadline - period_end).days <= within_days):
+            continue
+        current = contract.rate_for(period_end)
+        due.append(Renewal(vendor=contract.vendor, deadline=deadline, term_end=term_end,
+                           renewal_months=contract.renewal_months, monthly=current.amount if current else None,
+                           contract_file=contract.file))
+    return sorted(due, key=lambda renewal: (renewal.deadline, renewal.vendor))
+
+
 def key_date_findings(contracts: list[Contract], period_end: dt.date) -> list[Finding]:
     """Notice deadlines coming up: when a contract renews unless someone says otherwise."""
     findings: list[Finding] = []
     for contract in contracts:
-        if not contract.terms or not contract.initial_term_months or not contract.notice_days:
+        if not contract.notice_days:
             continue
-        start = min(term.effective for term in contract.terms)
-        term_end = _add_months(start, contract.initial_term_months) - dt.timedelta(days=1)
-        while term_end < period_end and contract.renewal_months:
-            term_end = _add_months(term_end + dt.timedelta(days=1), contract.renewal_months) - dt.timedelta(days=1)
-        if term_end < period_end:
+        term_end = _term_end(contract, period_end)
+        if term_end is None:
             continue
         deadline = term_end - dt.timedelta(days=contract.notice_days)
         days = (deadline - period_end).days

@@ -18,13 +18,16 @@ def test_the_workbook_calls_it_a_suggested_step(september, tmp_path):
 
     book = openpyxl.load_workbook(str(write_outputs(september, tmp_path)["workbook"]))
     assert [cell.value for cell in book["Exceptions"][1]][5] == "Suggested step"
-    notes = {row[6] for row in book["Vendor spend report"].iter_rows(values_only=True) if row[6]}
+    suggestions = {row[5] for row in book["Exceptions"].iter_rows(min_row=2, values_only=True) if row[5]}
     new = [f for f in september.report.exceptions if f.status == "New" and f.suggestion]
     assert new
-    # An item not yet looked at shows its suggestion on the report, marked as a suggestion.
-    assert all(f"Suggested step: {f.suggestion}" in notes for f in new)
-    assert ("Suggested step: If the contract price is in force, an accrual of 170.00 would bring the month to the "
-            "contract cost. The difference may come on a later invoice.") in notes
+    # An item not yet looked at has its suggestion in the Exceptions tab, under that heading.
+    assert all(f.suggestion in suggestions for f in new)
+    assert ("If the contract price is in force, an accrual of 170.00 would bring the month to the contract cost. The "
+            "difference may come on a later invoice.") in suggestions
+    # The report's notes column is the controller's own: a suggestion never shows there as if it were a note.
+    notes = [str(row[6]) for row in book["Vendor spend report"].iter_rows(values_only=True) if row[6]]
+    assert not any(f.suggestion in note for f in new for note in notes)
 
 
 def _screen(ui: str) -> None:

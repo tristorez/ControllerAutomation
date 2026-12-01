@@ -250,7 +250,7 @@ class ClinicMemory:
         self.store.write_bytes(self._key("months", month, "workbook.xlsx"), Path(workbook).read_bytes())
 
     def save_output(self, month: str, name: str, path: Path) -> None:
-        """Keep a month's finished output (``workbook.xlsx``, ``report.pdf``) with the month, for download later."""
+        """Keep a month's finished output (``workbook.xlsx``, ``report.xlsx``) with the month, for download later."""
         self.store.write_bytes(self._key("months", month, name), Path(path).read_bytes())
 
     def output_status(self, month: str) -> dict[str, dict[str, str]]:

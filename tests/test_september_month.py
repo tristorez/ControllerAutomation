@@ -137,8 +137,9 @@ def test_spend_by_category(september):
     for code, (invoiced, count) in expected.items():
         assert (rows[code].invoiced, rows[code].count) == (D(invoiced), count), code
     assert rows["6300"].without_document == 1 and rows["6300"].largest_vendor == "QF Plumbing"
-    assert "176.80" in rows["6600"].note
-    assert "442.48" in rows["5020"].note
+    # The insurance's unrecoverable tax and the ledger's 442.48 on CDL-06120 are the controller's: the invoice log
+    # notes each against its invoice, so the report's rows for the operating partner do not.
+    assert rows["6600"].note == "" and rows["5020"].note == ""
 
 
 def test_bridge_from_ledger_to_report(september):
@@ -177,20 +178,20 @@ def outputs(september, tmp_path_factory):
 
 def test_outputs_are_written(outputs):
     assert "errors" not in outputs
-    assert outputs["workbook"].suffix == ".xlsx" and outputs["report"].suffix == ".pdf" and outputs["result"].exists()
+    assert outputs["workbook"].suffix == ".xlsx" and outputs["report"].suffix == ".xlsx" and outputs["result"].exists()
+    assert not list(outputs["report"].parent.glob("*.pdf"))
 
 
-def test_report_pdf_is_exactly_one_page(outputs):
-    import pypdfium2
+def test_the_report_is_one_sheet_that_prints_on_one_page(outputs):
+    import openpyxl
 
-    document = pypdfium2.PdfDocument(str(outputs["report"]))
-    try:
-        assert len(document) == 1
-        text = document[0].get_textpage().get_text_range()
-    finally:
-        document.close()
-    assert "vendor spend report, September 2026" in text
-    assert "42,240.34" in text and "(170.00)" in text and "MedWaste" in text
+    book = openpyxl.load_workbook(str(outputs["report"]))
+    assert book.sheetnames == ["Vendor spend report"]
+    sheet = book.active
+    assert sheet["A1"].value.endswith("vendor spend report, September 2026")
+    assert sheet.page_setup.fitToWidth == 1 and sheet.page_setup.fitToHeight == 1 and sheet.sheet_properties.pageSetUpPr.fitToPage
+    values = [cell.value for row in sheet.iter_rows() for cell in row if cell.value is not None]
+    assert 42240.34 in values and -170 in values and "MedWaste Solutions Canada" in values
 
 
 def test_workbook_keeps_danas_tabs_and_adds_ours(outputs):
@@ -209,7 +210,8 @@ def test_workbook_keeps_danas_tabs_and_adds_ours(outputs):
     assert pawprint[4] == "Y" and pawprint[5] == 1620          # the amendment Dana's tab did not have
     report = book["Vendor spend report"]
     assert report["A1"].value.endswith("September 2026")
-    assert report["D5"].value == -170 and report["D6"].value == 25
+    contracts = next(row[0].row for row in report.iter_rows(max_col=1) if row[0].value == "Contract vendor")
+    assert report.cell(row=contracts + 1, column=4).value == -170 and report.cell(row=contracts + 2, column=4).value == 25
     # Values, not formulas: the figures must show in any viewer.
     assert not any(isinstance(c.value, str) and c.value.startswith("=") for row in report.iter_rows() for c in row)
 
@@ -220,6 +222,14 @@ def test_the_tool_can_read_its_own_workbook_next_month(outputs):
     from monthend.readers.workbook import read_workbook
 
     again = read_workbook(outputs["workbook"], month_start=dt.date(2026, 10, 1))
+    # Its report tab is next month's layout: the same title, contract vendors and categories, and nothing the
+    # tool wrote for the reader (a renewal, the total, an exception) taken for one of them.
+    assert again.layout.title.endswith("vendor spend report, September 2026")
+    assert again.layout.contract_vendors == ["PawPrint Practice Software Ltd.", "MedWaste Solutions Canada",
+                                             "Lakeshore Property Holdings", "CleanSlate Janitorial Services",
+                                             "Brightline Equipment Leasing"]
+    assert [category.code for category in again.layout.categories] == [
+        "5010", "5020", "5030", "6210", "6220", "6300", "6340", "6350", "6360", "6500", "6600"]
     assert again.sheets["open_payables"] == "Open payables Sep 30"
     assert again.open_payables_as_of == dt.date(2026, 9, 30)
     assert sum(item.total for item in again.open_payables) == D("7841.19")

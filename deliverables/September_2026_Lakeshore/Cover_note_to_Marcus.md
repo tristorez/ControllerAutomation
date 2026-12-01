@@ -1,7 +1,7 @@
 # Lakeshore clinic, September 2026: what the close shows
 
 **To:** Marcus Lee, Alderpoint Capital Partners
-**Attached:** `Vendor_Spend_Report_Lakeshore_2026-09.pdf` (one page) and
+**Attached:** `Vendor_Spend_Report_Lakeshore_2026-09.xlsx` (the report, one sheet in your layout) and
 `Tracking_Workbook_Lakeshore_2026-09.xlsx` (Dana's workbook, filled in)
 
 ## The short version
@@ -31,7 +31,8 @@ One thing for the cost plan: Dana's tracking sheet still showed PawPrint at 1,45
 it is light by 370.00 a month on those two lines.
 
 PawPrint's term ends December 31, 2026 and renews for 12 months unless notice is given by
-November 1.
+November 1: renewing commits 19,440.00 a year at the contract price. It heads the report,
+under the renewals to decide.
 
 ## What needs fixing, largest first
 

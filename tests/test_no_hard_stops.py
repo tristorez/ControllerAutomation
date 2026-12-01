@@ -16,7 +16,6 @@ from decimal import Decimal
 from pathlib import Path
 
 import openpyxl
-import pdfplumber
 import pytest
 
 from monthend import engine, service
@@ -47,8 +46,9 @@ def _month(tmp_path: Path, change=None) -> Path:
 
 
 def _report_text(written: dict) -> str:
-    with pdfplumber.open(written["report"]) as pdf:
-        return "\n".join(page.extract_text() for page in pdf.pages)
+    """The operating partner's report, row by row: every word and figure on the sheet."""
+    sheet = openpyxl.load_workbook(written["report"]).active
+    return "\n".join(" ".join(str(value) for value in row if value is not None) for row in sheet.iter_rows(values_only=True))
 
 
 def _password_zip(entries: list[tuple[str, bytes]]) -> bytes:
@@ -158,8 +158,9 @@ def test_a_runaway_exception_title_does_not_lose_the_report(september, tmp_path)
     result.report.exceptions[0].title = "word " * 3000
     written = write_outputs(result, tmp_path)
     assert "errors" not in written
-    with pdfplumber.open(written["report"]) as pdf:
-        assert len(pdf.pages) == 1
+    sheet = openpyxl.load_workbook(written["report"]).active
+    line = next(row for row in sheet.iter_rows() if str(row[0].value).startswith("1. word word"))
+    assert sheet.row_dimensions[line[0].row].height <= 409                # Excel's tallest row: taller is refused
 
 
 # --------------------------------------------------------------------------- the memory
@@ -252,7 +253,7 @@ def test_with_no_contract_to_blame_the_month_goes_without_the_contract_table_and
     assert failed.for_marcus and "contract" in failed.title and "no contract table this month" in failed.detail
     text = _report_text(written)
     assert "could not finish checking the contract vendors" in text
-    assert "Not checked" in text                         # the figure across the top never reads as a clean check
+    assert "Not checked" in text                         # the contract table never reads as a clean check
 
 
 def test_with_no_document_to_blame_the_run_stops_rather_than_report_wrong_figures(own, tmp_path, monkeypatch):
@@ -300,8 +301,12 @@ def test_marcus_is_not_told_1_of_1_when_one_of_two_accounts_had_no_statement(own
     result, written = service.run_now(own, _month(tmp_path, lambda f: (f / OPERATING).unlink()))
     assert (result.reconciled_count, result.bank_accounts_count) == (1, 2)
     assert result.unreconciled_accounts == ["1000 Operating bank account"]
+    # The report has no bank count since it became Marcus's layout in Excel: it never says "1 of 1". The account
+    # with no statement reaches him through its exception, which no limit on the list can cut.
     text = _report_text(written)
-    assert "1 of 2" in text and "1 of 1" not in text
+    assert "1 of 1" not in text
+    missing = next(f for f in result.report.exceptions if "1000" in f.title or "Operating" in f.title)
+    assert not missing.for_marcus and missing.title in text
 
 
 def _without_opening_balances(ledger: Path) -> None:
@@ -476,7 +481,7 @@ def test_notice_dates_not_checked_read_as_not_checked(own, tmp_path, monkeypatch
     result, written = service.run_now(own, _month(tmp_path))
     assert not result.notice_dates_checked and result.contracts_checked      # what any report of the month reads
     text = _report_text(written)
-    assert "Not checked" in text and "No contract renewal or notice date" not in text
+    assert "Not checked" in text and "None in the next 60 days" not in text
     assert "Contract notice dates are not checked" in next(f for f in result.findings if f.rule == "step_failed").detail
 
 
@@ -594,8 +599,8 @@ def test_contracts_that_could_not_be_combined_are_not_checked_against_anything_e
     assert not result.contracts_checked and not result.notice_dates_checked
     assert result.report.report_spend == september.report.report_spend
     text = _report_text(written)
-    assert text.count("Not checked") == 2                             # the contract figure and the notice date
-    assert "No contract renewal or notice date" not in text and "Price rise" not in text
+    assert text.count("Not checked") == 2                             # the contract table and the renewals
+    assert "None in the next 60 days" not in text and "Price rise" not in text
     contracts = own.workspace / "clinics" / result.clinic_key / "contracts.json"
     assert not contracts.exists()                                     # nothing saved in place of what was not combined
 
@@ -606,11 +611,17 @@ def test_contracts_that_could_not_be_combined_are_not_checked_against_anything_e
 PHONED = "The rep said prices went up and I agreed on the phone."
 
 
+def _contract_row_in_workbook(written: dict, vendor: str) -> tuple:
+    """A contract vendor's row in the contract table of the workbook's Vendor spend report tab (the renewals above it
+    can name the same vendor)."""
+    rows = list(openpyxl.load_workbook(written["workbook"])["Vendor spend report"].iter_rows(values_only=True))
+    start = next(index for index, row in enumerate(rows) if row[0] == "Contract vendor")
+    return next(row for row in rows[start + 1:] if isinstance(row[0], str) and row[0].startswith(vendor))
+
+
 def _row_note_in_workbook(written: dict, vendor: str) -> str:
-    """A contract vendor's note on the workbook's Vendor spend report tab: the last cell of its row."""
-    sheet = openpyxl.load_workbook(written["workbook"])["Vendor spend report"]
-    row = next(r for r in sheet.iter_rows(values_only=True) if isinstance(r[0], str) and r[0].startswith(vendor))
-    return [value for value in row if value not in (None, "")][-1]
+    """A contract vendor's note on the workbook's Vendor spend report tab: the Note column of its row."""
+    return _contract_row_in_workbook(written, vendor)[6]
 
 
 def _medwaste(result):
@@ -641,7 +652,7 @@ def test_a_recorded_contract_price_changes_no_figure_and_is_shown_beside_the_pri
     assert [f.identity for f in recorded.report.exceptions] == [f.identity for f in second.report.exceptions]
     mine = next(f for f in recorded.findings if f.rule == "contract_price_recorded")
     assert mine.severity == "info" and not mine.for_marcus
-    assert "1 of 5" in _report_text(written)                                  # the count above contract: unchanged
+    assert _contract_row_in_workbook(written, "MedWaste")[3] == 25             # still 25.00 above contract on his sheet
     # Marcus reads it in the row's note, which a report prints as the month made it (a narrow PDF column wraps it).
     assert _row_note_in_workbook(written, "MedWaste") == f"{was.note} The controller records the contract price as " \
         f"410.00 a month from Aug 1, 2026 (the price read from the contract on file is 385.00). Reason: {PHONED} This " \

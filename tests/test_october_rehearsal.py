@@ -13,6 +13,7 @@ A failing test there is a question for the tool, not a fault in the test.
 
 from __future__ import annotations
 
+import datetime as dt
 from collections import Counter
 from decimal import Decimal
 from pathlib import Path
@@ -281,13 +282,16 @@ def test_october_outputs(october, tmp_path_factory):
     written = write_outputs(october, tmp_path_factory.mktemp("october-out"))
     assert "errors" not in written
     import openpyxl
-    import pypdfium2
 
-    document = pypdfium2.PdfDocument(str(written["report"]))
-    try:
-        assert len(document) == 1
-    finally:
-        document.close()
+    report = openpyxl.load_workbook(str(written["report"])).active
+    assert report["A1"].value.endswith("October 2026")
+    # PawPrint's notice is due Nov 1, the day after month-end, and its letter names the renewal price. CleanSlate's
+    # notice (Jan 29) is 90 days off: Dana's list mentions it, Marcus's report does not yet.
+    renewals = [row for row in report.iter_rows(values_only=True) if row[0] == "PawPrint Practice Software Ltd."][0]
+    assert renewals[1].date() == dt.date(2026, 11, 1)
+    assert renewals[4].endswith("Their letter puts it up to 1,780.00 a month from Jan 1, 2027.")
+    assert not any(row[0] == "CleanSlate Janitorial Services" and isinstance(row[1], dt.datetime)
+                   for row in report.iter_rows(values_only=True))
     book = openpyxl.load_workbook(str(written["workbook"]))
     # Last month-end's list (with what was paid since) and this month-end's. Older lists stay in older workbooks.
     payables_tabs = [name for name in book.sheetnames if name.startswith("Open payables")]

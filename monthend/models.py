@@ -360,7 +360,7 @@ class Finding(BaseModel):
     sources: list[SourceRef] = Field(default_factory=list)
     suggestion: str = ""
     entry: SuggestedEntry | None = None
-    for_marcus: bool = False     # belongs on the operating partner's one-page report
+    for_marcus: bool = False     # belongs on the operating partner's report
     # Filled in from the clinic's memory, after the rules have run:
     status: str = "New"          # New, Open, Accepted, Disputed, Changed, Review due
     note: str = ""               # the controller's note

@@ -45,7 +45,9 @@ from monthend.models import SourceRef  # noqa: E402
 from monthend.money import fmt  # noqa: E402
 from monthend.names import slug  # noqa: E402
 from monthend.outputs import previews  # noqa: E402
+from monthend.outputs import report_sheet as sheet  # noqa: E402
 from monthend.readers.ledger import looks_like_ledger, read_ledger  # noqa: E402
+from monthend.reconcile.contracts import RENEWAL_DAYS  # noqa: E402
 from monthend.readers.ocr import IMAGE_SUFFIXES, pages_with_hidden_text  # noqa: E402
 from monthend.readers.statement import looks_like_statement, missing_pages, own_page_count, read_statement  # noqa: E402
 from monthend.readers.words import pdf_pages  # noqa: E402
@@ -70,7 +72,7 @@ STATUS_MEANING = {
             "change its status.",
     "Disputed": "Taken up with the vendor. It comes back every month, like Open.",
     "Accepted": "Left as it is, on purpose. It moves lower down the list with your note, and asks to be confirmed "
-                "again after {months}. A price above contract stays at the top of Marcus's page.",
+                "again after {months}. A price above contract stays at the top of the exceptions on Marcus's report.",
     "Resolved": "Dealt with outside the tool. It is not carried forward; if the files still show it, it sits at the "
                 "bottom of the list.",
 }
@@ -477,12 +479,13 @@ def contract_controls(result: MonthResult, contract, key: str, focus: tuple[str,
 
 
 def downloads(result: MonthResult, key: str, primary: bool = False) -> None:
-    """The month's one-page report and completed workbook, as last produced."""
+    """The month's vendor spend report and completed workbook, both Excel files, as last produced."""
     names = service.output_names(result)
     report = service.month_output(settings(), result, "report")
     workbook = service.month_output(settings(), result, "workbook")
-    for name, label in (("report", "The one-page report"), ("workbook", "The workbook")):
-        problem = service.output_problems(settings(), result).get(name)
+    problems = service.output_problems(settings(), result)
+    for name, label in (("report", "The vendor spend report"), ("workbook", "The workbook")):
+        problem = problems.get(name)
         if problem:
             made = problem.get("made", "")
             kept = (f"The download is the copy made {dt.datetime.fromisoformat(made):%b %d at %H:%M}, before your "
@@ -493,12 +496,18 @@ def downloads(result: MonthResult, key: str, primary: bool = False) -> None:
     if not workbook and not report:
         st.caption("Process the month's files again to produce its workbook and report.")
         return
+    if workbook and not report and "report" not in problems:
+        # Processed before the report became an Excel sheet: its old PDF is not offered in its place.
+        st.caption("This month was processed before the report became an Excel sheet. Process it again to make it.")
+        if st.button("Make the report", key=f"remake-{key}", icon=":material/refresh:", disabled=files_gone(result)):
+            update_month(result, "The month's report has been made.", recorded=False)
     left, right = st.columns(2)
     if report:
-        left.download_button("Report (PDF)", report, file_name=names["report"], mime="application/pdf",
-                             help="The one-page vendor spend report.", icon=":material/picture_as_pdf:",
-                             type="primary" if primary else "secondary", on_click="ignore", key=f"pdf-{key}",
-                             width="stretch")
+        left.download_button("Report (Excel)", report, file_name=names["report"],
+                             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                             help="The vendor spend report for the fund's operating partner: one sheet, in his layout.",
+                             icon=":material/summarize:", type="primary" if primary else "secondary", on_click="ignore",
+                             key=f"report-{key}", width="stretch")
     if workbook:
         right.download_button("Workbook (Excel)", workbook, file_name=names["workbook"],
                               mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1518,19 +1527,13 @@ def review_page() -> None:
     with right:
         st.markdown("**Download**")
         downloads(result, "review", primary=True)
-        st.caption("The one-page report is for the fund's operating partner; every number on it names its source. The "
-                   "workbook is your tracking workbook, filled in, with added tabs for the exceptions, the entries to "
-                   "book and how the report ties to the ledger.")
+        st.caption("The report is for the fund's operating partner: his layout, with the contract renewals to decide "
+                   "on top, and every number naming its source. The workbook is your tracking workbook, filled in, "
+                   "with the same report as its report tab and added tabs for the exceptions, the entries to book and "
+                   "how the report ties to the ledger.")
 
     st.subheader("The report")
     report_sheet(result)
-    with st.expander("The report as it prints (the PDF)", icon=":material/picture_as_pdf:"):
-        data = service.month_output(settings(), result, "report")
-        image = previews.page_image(data, 1, width=2000) if data else None
-        if image is None:
-            st.caption("Process the month's files again to produce the report.")
-        else:
-            st.image(previews.png_bytes(image), width="stretch")
 
     with st.expander(f"The {plural(len(result.inventory), 'file')} read, and how they were processed",
                      icon=":material/folder_open:"):
@@ -1565,51 +1568,69 @@ def money_text(amount) -> str:
 
 
 def report_sheet(result: MonthResult) -> None:
-    """The one-page report as a spreadsheet: the rows of the workbook's report tab, from the same figures."""
+    """The report as it is sent: the sections, rows and wording of the Excel sheet, from the same figures."""
     report = result.report
     figure = st.column_config.TextColumn(alignment="right")
     wide = st.column_config.TextColumn(width="large")
     st.markdown(f"**{md(report.title)}**")
     if report.subtitle:
         st.caption(md(report.subtitle))
-    contracts = report.contract_rows
-    if contracts:
+    st.markdown(f"**Upcoming renewals (notice due in the next {RENEWAL_DAYS} days)**")
+    due = sheet.renewals(result)
+    if due is None:
+        st.warning(sheet.RENEWALS_NOT_CHECKED, icon=":material/warning:")
+    elif not due:
+        st.caption(f"None in the next {RENEWAL_DAYS} days.")
+    else:
+        st.dataframe(
+            [{"Vendor": renewal.vendor, "Decide by": _day_text(renewal.deadline),
+              "Current term ends": _day_text(renewal.term_end),
+              "A year at the contract price": money_text(renewal.monthly * 12 if renewal.monthly is not None else None),
+              "What to decide": decide} for renewal, decide in due],
+            hide_index=True, width="stretch", row_height=56,
+            column_config={"A year at the contract price": figure, "What to decide": wide})
+    if not result.contracts_checked:
+        st.warning(sheet.CONTRACTS_NOT_CHECKED, icon=":material/warning:")
+    elif report.contract_rows:
+        contracts = report.contract_rows
         st.dataframe(
             [{"Contract vendor": row.vendor, "Monthly amount per contract": money_text(row.contract_amount),
               "Invoiced this month": money_text(row.invoiced), "Above / (below) contract": money_text(row.variance),
               "Paid this month (including HST)": money_text(row.paid),
-              "Source (file and page, or GL entry)": row.source_text(), "Note": row.note} for row in contracts],
+              "Source (file and page, or GL entry)": sheet.sources(row.sources, row.contract_file),
+              "Note": sheet.contract_note(row, report)} for row in contracts],
             hide_index=True, width="stretch", row_height=72, height=72 * len(contracts) + 38,
             column_config={"Monthly amount per contract": figure, "Invoiced this month": figure,
                            "Above / (below) contract": figure, "Paid this month (including HST)": figure,
                            "Source (file and page, or GL entry)": wide, "Note": wide})
+        if sheet.contracts_set_aside(result):
+            st.caption(sheet.contracts_set_aside(result))
     categories = [{"Other spend by category": row.label, "Invoiced this month": money_text(row.invoiced),
-                   "Number of invoices": row.count, "Largest vendor": row.largest_vendor, "Source": row.source_text(),
-                   "Note": row.note} for row in report.category_rows]
+                   "Number of invoices": row.count, "Largest vendor": row.largest_vendor,
+                   "Source": sheet.category_source(row), "Note": row.note} for row in report.category_rows]
     categories.append({"Other spend by category": "Total vendor spend this month (before HST)",
                        "Invoiced this month": money_text(report.report_spend), "Number of invoices": None,
                        "Largest vendor": "", "Source": "Contract vendors and the categories above",
-                       "Note": "The workbook's Bridge tab ties it to the ledger"})
+                       "Note": "Ties to the ledger: see the Bridge tab of the tracking workbook."})
     st.dataframe(categories, hide_index=True, width="stretch", height=35 * len(categories) + 38, placeholder="",
                  column_config={"Invoiced this month": figure, "Source": wide, "Note": wide})
     st.markdown("**Exceptions the controller needs to look at**")
-    if not report.exceptions:
+    lines = [{"No.": str(number), "Exception": finding.title, "Source": sheet.sources(finding.sources),
+              "Notes": sheet.exception_notes(finding)} for number, finding in enumerate(report.exceptions, 1)]
+    lines += [{"No.": "i", "Exception": f"For information: {finding.title}", "Source": sheet.sources(finding.sources),
+               "Notes": sheet.exception_notes(finding)} for finding in sheet.for_information(result)]
+    if not lines:
         st.caption("None this month.")
         return
-    st.dataframe(
-        [{"No.": number, "Exception": finding.title, "Source": finding.source_text(), "Note": standing(finding)}
-         for number, finding in enumerate(report.exceptions, 1)],
-        hide_index=True, width="stretch", row_height=72, height=72 * len(report.exceptions) + 38,
-        column_config={"No.": st.column_config.NumberColumn(width="small"), "Exception": wide, "Source": wide,
-                       "Note": wide})
+    st.dataframe(lines, hide_index=True, width="stretch", row_height=72, height=72 * len(lines) + 38,
+                 column_config={"No.": st.column_config.TextColumn(width="small"), "Exception": wide, "Source": wide,
+                                "Notes": wide})
+    st.caption("Notes are yours, from the exceptions screen: the report shows them as you wrote them. A suggested step "
+               "stays in the workbook's Exceptions tab.")
 
 
-def standing(finding) -> str:
-    """How an exception stands, as the report puts it: the controller's status and note, or a suggested step while it is new."""
-    if finding.status == "New":
-        return f"Suggested step: {finding.suggestion}" if finding.suggestion else ""
-    since = f" since {_month_name(finding.first_seen)}" if finding.first_seen else ""
-    return f"{finding.status}{since}." + (f" Controller's note: {finding.note}" if finding.note else "")
+def _day_text(date) -> str:
+    return f"{date:%b} {date.day}, {date.year}"
 
 
 def check(ok: bool, good: str, bad: str, page: str | None = None, label: str = "", key: str = "") -> None:
@@ -1792,7 +1813,7 @@ def contracts_page() -> None:
         return
     heading(result, "Contracts and spend")
     report = result.report
-    st.caption("What the one-page report is built from: each contract vendor against its contract, everything else by "
+    st.caption("What the vendor spend report is built from: each contract vendor against its contract, everything else by "
                "category, and how the report's total ties to the ledger.")
 
     st.subheader("Contract vendors")

@@ -120,13 +120,10 @@ def test_slow_ai_calls_do_not_hold_up_the_month(ai_settings, tmp_path, monkeypat
 
 
 def test_report_says_what_part_of_the_spend_has_no_invoice(september):
-    from monthend.outputs.report_pdf import _headline
-
     end = next(line for line in september.report.bridge if line.kind == "end")
     assert end.label == "Vendor spend on this report" and end.amount == Decimal("42240.34")
     assert "From 32 invoices on file: 40,965.34." in end.note
     assert "no invoice on file yet: 1,275.00 (QF Plumbing, ledger entry JE-4136)" in end.note
-    headline = _headline(september)
-    # The total is split, not added to: 40,965.34 + 1,275.00 = 42,240.34.
-    assert ("42,240.34 before HST</b>: 40,965.34 from 32 invoices on file, and 1,275.00 booked in the ledger "
-            "with no invoice yet (QF Plumbing)") in headline
+    # On the operating partner's report it is said beside the figure, in the category it is counted in.
+    repairs = next(row for row in september.report.category_rows if row.code == "6300")
+    assert repairs.invoiced == Decimal("1275.00") and repairs.note.startswith("No invoice on file for QF Plumbing")

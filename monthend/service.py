@@ -679,12 +679,16 @@ def earlier_files(settings: Settings, result: MonthResult) -> Path | None:
 def output_names(result: MonthResult) -> dict[str, str]:
     clinic = "".join(ch for ch in (result.clinic.split()[0] if result.clinic else "Clinic") if ch.isalnum())
     return {"workbook": f"Tracking_Workbook_{clinic}_{result.month}.xlsx",
-            "report": f"Vendor_Spend_Report_{clinic}_{result.month}.pdf"}
+            "report": f"Vendor_Spend_Report_{clinic}_{result.month}.xlsx"}
 
 
 def month_output(settings: Settings, result: MonthResult, name: str) -> bytes | None:
-    """The month's completed workbook ("workbook") or one-page report ("report"), as last produced."""
-    stored = {"workbook": "workbook.xlsx", "report": "report.pdf"}[name]
+    """The month's completed workbook ("workbook") or vendor spend report ("report"), as last produced.
+
+    The report has been an Excel sheet since the PDF was retired. A month processed before then
+    keeps only its old report.pdf, so there is no report to give until it is processed again.
+    """
+    stored = {"workbook": "workbook.xlsx", "report": "report.xlsx"}[name]
     return memory_of(settings, result).output(result.month, stored)
 
 

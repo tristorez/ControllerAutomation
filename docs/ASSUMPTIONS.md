@@ -97,10 +97,10 @@ Each one says what would change it. I put some of them to Dana and Marcus by ema
 21. **A price rise without paperwork is always flagged to Marcus.** Whether a price rise
     stands is his question as much as Dana's, and the cost plan is his. So a price above
     contract with no signed amendment is named as such on every line that shows it, in red in
-    the figures across the top and the contract table, with what it adds up to over a year.
-    It stays at the top of the exception list whatever status Dana gives it, with her note
-    beside it, until a signed amendment is in the contracts folder. Only marking it Resolved
-    moves it down the list; it stays in the table and the figures across the top regardless.
+    the contract table, with what it adds up to over a year. It stays at the top of the
+    exception list whatever status Dana gives it, with her note beside it, until a signed
+    amendment is in the contracts folder. Only marking it Resolved moves it down the list; it
+    stays red in the table regardless.
 22. **Contract differences lead the exception list**, above bank and ledger items, because
     the report's reader asked about anything above contract. A bill below contract is listed
     too, after any above it, in amber: it usually means a catch-up bill is coming.
@@ -128,9 +128,16 @@ Each one says what would change it. I put some of them to Dana and Marcus by ema
     earlier job, is counted in that month, the tool points out that the amount is the same,
     and Dana decides. If a late invoice has also been entered in the ledger again, the tool
     says the cost is now in two months.
-27. **Marcus's items that are not exceptions are printed too.** A contract notice date in the
-    next 90 days is in the figures across the top. A document Dana leaves out is listed for
-    information with her reason, and the reason is also printed beside the figure it changed.
+27. **Marcus's report is an Excel sheet in his own layout, and his items are all on it.** It is
+    the layout from Dana's workbook: contract vendors against their contracts, the rest of the
+    spend by category, then the controller's exceptions, each with Dana's note. Dana's workbook
+    carries the same sheet as its report tab. Above it are the renewals to decide: a fixed-term
+    contract that renews unless notice is given is listed once the last day for notice is 60
+    days away, with a vendor's letter about the renewal price beside it. Dana's exception list
+    mentions the notice date from 90 days, so she sees it a month before Marcus. A contract with
+    no fixed term, or one that simply ends, has no renewal to list. A document Dana leaves out is
+    listed for information with her reason, and the reason is also printed beside the figure it
+    changed.
 
 ## Added after a harder rehearsal October
 

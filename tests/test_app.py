@@ -427,8 +427,23 @@ def test_the_report_is_shown_as_a_spreadsheet_with_septembers_figures(app_worksp
     total = spend[spend["Other spend by category"] == "Total vendor spend this month (before HST)"]
     assert list(total["Invoiced this month"]) == ["42,240.34"]
     exceptions = next(grid for grid in grids if "Exception" in grid.columns)
-    assert len(exceptions) == 9
-    assert any("The report as it prints" in expander.label for expander in at.expander)
+    assert len(exceptions) == 9 and "Notes" in exceptions.columns
+    assert not any(str(note).startswith("Suggested step") for note in exceptions["Notes"])
+    # The renewal to decide on top, as on the sheet; and no PDF any more.
+    renewals = next(grid for grid in grids if "Decide by" in grid.columns)
+    assert list(renewals["Vendor"]) == ["PawPrint Practice Software Ltd."]
+    assert list(renewals["Decide by"]) == ["Nov 1, 2026"]
+    assert not any("PDF" in expander.label for expander in at.expander)
+
+
+def test_a_month_processed_before_the_report_became_a_sheet_offers_to_make_it(app_workspace):
+    """Such a month keeps only its old report.pdf. Its PDF is not offered as the report: the page offers to remake it."""
+    month = app_workspace / "clinics" / "lakeshore-clinic" / "months" / "2026-09"
+    (month / "report.xlsx").rename(month / "report.pdf")
+    at = _open("review_page", "2026-09")
+    assert not at.exception, [str(e.value) for e in at.exception]
+    assert any("before the report became an Excel sheet" in str(caption.value) for caption in at.caption)
+    assert any(button.label == "Make the report" for button in at.button)
 
 
 def _close_button(at: AppTest):

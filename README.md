@@ -5,7 +5,7 @@ they arrive:
 
 1. **Reconcile the bank accounts to the general ledger.**
 2. **Log every vendor invoice** and check the contract vendors against their contracts.
-3. **Build the one-page vendor spend report** for the fund's operating partner.
+3. **Build the vendor spend report** for the fund's operating partner: one Excel sheet, in his layout.
 
 It was built on the Lakeshore clinic's September 2026 files and is meant to be run by the
 controller, without us, on any month and any of the six clinics.
@@ -16,8 +16,8 @@ In [`deliverables/September_2026_Lakeshore/`](deliverables/September_2026_Lakesh
 
 | File | What it is |
 |---|---|
-| `Vendor_Spend_Report_Lakeshore_2026-09.pdf` | The one-page report for Marcus. Every number names its source. |
-| `Tracking_Workbook_Lakeshore_2026-09.xlsx` | Dana's own workbook, filled in: contract vendors, invoice log, unpaid invoices, bank reconciliation and report, plus four added tabs (Exceptions, Entries to book, Bridge, Run notes). |
+| `Vendor_Spend_Report_Lakeshore_2026-09.xlsx` | The report for Marcus: one sheet in his layout. Contracts with a renewal to decide in the next 60 days on top, then the contract vendors against their contracts, the rest of the spend by category, and the controller's exceptions with her notes. Every number names its source. |
+| `Tracking_Workbook_Lakeshore_2026-09.xlsx` | Dana's own workbook, filled in: contract vendors, invoice log, unpaid invoices, bank reconciliation and the same report as Marcus's, plus four added tabs (Exceptions, Entries to book, Bridge, Run notes). |
 | `Cover_note_to_Marcus.md` | One page on what the close shows and what needs fixing. |
 
 What it found:
@@ -114,7 +114,7 @@ used, with a request for a .docx, .xlsx or PDF copy. Nothing extra is installed 
 
 ```
 the month's files ─► intake ─► readers ─► self-checks ─► linking ─► rules ─► outputs
- (folder or zip)    (sorted by  (exact,    (sums and      (bank ↔    (find-   (workbook, PDF,
+ (folder or zip)    (sorted by  (exact,    (sums and      (bank ↔    (find-   (workbook, report,
                      content)   OCR, AI)   balances)      ledger ↔   ings)    entries, JSON)
                                                           invoices ↔
                                                           contracts)
@@ -154,7 +154,7 @@ the month's files ─► intake ─► readers ─► self-checks ─► linking
   a damaged or password-protected zip, or a file it cannot read becomes an exception on the
   list, and anything the tool could not read can be entered by hand in the tool.
 - **A fault in the tool is kept small.** A check that fails is skipped, and the list (and
-  Marcus's page, if the check feeds it) says it did not run. A document or contract the tool
+  Marcus's report, if the check feeds it) says it did not run. A document or contract the tool
   fails on is set aside with an exception and the month is made without it. Only if no single
   item is to blame does the run stop, naming the step and saving the details, because the
   report would otherwise show wrong figures. A damaged file in the tool's memory is kept aside
@@ -170,7 +170,7 @@ the month's files ─► intake ─► readers ─► self-checks ─► linking
 | `monthend/reconcile/` | Bank matching, payables, contracts, the report and its bridge to the ledger. |
 | `monthend/rules/` | Checks on invoices and payroll. |
 | `monthend/memory.py` | What is remembered between months, behind one storage interface. |
-| `monthend/outputs/` | The workbook, the PDF, the page previews. |
+| `monthend/outputs/` | The workbook, Marcus's report sheet, the page previews. |
 | `app/ui.py` | The web app's screens. |
 | `tests/` | More than 160 tests. September is the golden month; `make_october.py` builds a second month with the situations a second month brings; `test_review_fixes.py` holds the cases two outside reviews turned up; `test_no_hard_stops.py` the ways a gap in the tool could stop the month's work. |
 | `docs/` | [`HANDOVER.md`](docs/HANDOVER.md) for Dana, [`ASSUMPTIONS.md`](docs/ASSUMPTIONS.md), [`HOSTING.md`](docs/HOSTING.md). |

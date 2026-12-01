@@ -192,7 +192,7 @@ def run_month(source: Path | str, settings: Settings, progress: Progress | None 
     as_read = _step(result, MERGE_STEP, None, _merge_contracts,
                     _not_left_out(readings.contracts, exclusions, result), remembered, result, for_marcus=True,
                     affects=("No contract vendor is checked against its contract this month, and the contract notice "
-                             "dates are not checked: Marcus's page says so where it would show them."))
+                             "dates are not checked: Marcus's report says so where it would show them."))
     contracts_known = as_read is not None
     as_read = as_read if contracts_known else []
     result.contracts = _not_left_out(as_read, exclusions, result)
@@ -314,7 +314,7 @@ def remember_outputs(settings: Settings, result: MonthResult, written: dict[str,
     memory = memory_of(settings, result)
     errors = Path(files["errors"]).read_text(encoding="utf-8").splitlines() if files.get("errors") else []
     status = memory.output_status(result.month)
-    for name, stored in (("workbook", "workbook.xlsx"), ("report", "report.pdf")):
+    for name, stored in (("workbook", "workbook.xlsx"), ("report", "report.xlsx")):
         path = files.get(name)
         if path is not None and Path(path).exists():
             memory.save_output(result.month, stored, Path(path))
@@ -359,7 +359,7 @@ def _step(result: MonthResult, what: str, fallback, call, *args, for_marcus: boo
 
     Only for steps whose loss leaves every figure right: a check that raises exceptions, or the
     bank reconciliation (an account it could not reconcile is counted as not reconciled).
-    ``for_marcus``: the step feeds Marcus's page, so he is told it did not run. ``affects``: what is
+    ``for_marcus``: the step feeds Marcus's report, so he is told it did not run. ``affects``: what is
     missing from the month because it did not run, in a sentence, so nothing left out reads as complete.
     """
     try:
@@ -415,7 +415,7 @@ def _contracts_without_failures(result: MonthResult, contract_check, history: di
     A contract it fails on is set aside with an exception. Its vendor's invoices are still counted
     (against the workbook's contract tab if that lists the vendor, otherwise with the other spend),
     so the month's total stays right. If no contract is to blame, the month
-    is reported with no contract table, and Marcus's page says the check was not done.
+    is reported with no contract table, and Marcus's report says the check was not done.
     """
     def clean_slate() -> None:          # what a failed try may have marked on the invoices
         for record in result.payables.records:
