@@ -215,12 +215,28 @@ def test_a_letters_own_deadline_is_a_notice_date_until_it_has_passed():
                      identity="price_change_notice:medwaste:450.00",
                      facts={"new": "450.00", "from": "2027-01-01", "deadline": "2026-11-30"},
                      title="MedWaste Solutions Canada: a letter announces a new price of 450.00 a month from Jan 1, 2027")
-    report = SimpleNamespace(notes=[], exceptions=[letter])
+    in_force = ContractRow(vendor="MedWaste Solutions Canada", contract_amount=D("410.00"))
+    report = SimpleNamespace(notes=[], exceptions=[letter], contract_rows=[in_force])
     value, caption = report_pdf._notice_tile(report, _tile, dt.date(2026, 10, 31))
     assert value == "Nov 30, 2026"
     assert "MedWaste Solutions Canada's letter puts the price up to 450.00 a month from Jan 1, 2027 unless notice" in caption
     # Once the day has passed, the figure no longer offers it as a date to act by. The letter stays on the list.
     assert report_pdf._notice_tile(report, _tile, dt.date(2026, 12, 31))[0] == "None"
+
+
+def test_a_letter_announcing_a_lower_price_does_not_read_as_a_rise():
+    """A letter is raised for any price other than the one in force, so its wording follows the direction."""
+    letter = Finding(rule="price_change_notice", family="contracts", for_marcus=True, amount=D("390.00"),
+                     identity="price_change_notice:medwaste:390.00",
+                     facts={"new": "390.00", "from": "2027-01-01", "deadline": "2026-11-30"},
+                     title="MedWaste Solutions Canada: a letter announces a new price of 390.00 a month from Jan 1, 2027")
+    in_force = ContractRow(vendor="MedWaste Solutions Canada", contract_amount=D("410.00"))
+    _, caption = report_pdf._notice_tile(SimpleNamespace(notes=[], exceptions=[letter], contract_rows=[in_force]), _tile,
+                                         dt.date(2026, 10, 31))
+    assert "MedWaste Solutions Canada's letter puts the price down to 390.00 a month from Jan 1, 2027" in caption
+    # With no price in force to compare it with, the figure says what the letter says, and no more.
+    _, caption = report_pdf._notice_tile(SimpleNamespace(notes=[], exceptions=[letter]), _tile, dt.date(2026, 10, 31))
+    assert "MedWaste Solutions Canada's letter puts the price at 390.00 a month from Jan 1, 2027" in caption
 
 
 def test_a_contract_paper_that_could_not_be_applied_is_named_beside_its_vendor():

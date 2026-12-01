@@ -355,24 +355,33 @@ def _day(date: dt.date) -> str:
     return f"{date:%b} {date.day}, {date.year}"
 
 
-def _new_price(letter: Finding) -> str:
-    """What a vendor's letter says the price becomes, as "1,780.00 a month from Jan 1, 2027"; blank if it cannot say."""
+def _new_price(letter: Finding, now: Decimal | None = None) -> str:
+    """What a vendor's letter says the price becomes, as "up to 1,780.00 a month from Jan 1, 2027"; blank if it cannot say.
+
+    A letter is raised for any price other than the one in force, lower as well as higher, so it
+    reads "up to" or "down to" against the price in force, and "at" when that is not known.
+    """
     try:
         amount = Decimal(letter.facts.get("new", ""))
     except ArithmeticError:
         return ""
     starts = _when(letter.facts.get("from"))
-    return f"{fmt(amount)} a month" + (f" from {_day(starts)}" if starts else "")
+    way = "at" if now is None or amount == now else ("up to" if amount > now else "down to")
+    return f"{way} {fmt(amount)} a month" + (f" from {_day(starts)}" if starts else "")
 
 
 def _notice_tile(report, tile, period_end: dt.date | None = None) -> list:
     """The next date by which notice must be given on a contract, or none in the next 90 days.
 
-    A vendor's letter announcing a new price is a price rise with no signed amendment behind it.
+    A vendor's letter announcing a new price is a price change with no signed amendment behind it.
     Its new price is given beside the notice date it goes with, and a deadline the letter sets
     itself counts as a notice date, unless it has already passed (it is on the list either way).
     """
     letters = [finding for finding in report.exceptions + report.notes if finding.rule == "price_change_notice"]
+    rows = getattr(report, "contract_rows", [])
+
+    def in_force(vendor: str) -> Decimal | None:
+        return next((row.contract_amount for row in rows if same_vendor(row.vendor, vendor)), None)
     dated: list[tuple[dt.date | None, str, str]] = []          # (last day for notice, vendor, caption)
     for notice in (finding for finding in report.notes if finding.rule == "contract_notice_date"):
         found = _NOTICE.match(notice.title)
@@ -385,8 +394,9 @@ def _notice_tile(report, tile, period_end: dt.date | None = None) -> list:
             caption = _clean(notice.title)
         caption += f" at {fmt(notice.amount)} a month." if notice.amount else "."
         letter = next((letter for letter in letters if same_vendor(letter.title.split(": ", 1)[0], vendor)), None)
-        if letter is not None and _new_price(letter):
-            caption += f" Their letter puts it up to {_new_price(letter)}."
+        price = _new_price(letter, notice.amount or in_force(vendor)) if letter is not None else ""
+        if price:
+            caption += f" Their letter puts it {price}."
         dated.append((_when(notice.facts.get("deadline")), vendor, caption))
     for letter in letters:
         vendor = letter.title.split(": ", 1)[0]
@@ -394,8 +404,8 @@ def _notice_tile(report, tile, period_end: dt.date | None = None) -> list:
         if (deadline is None or (period_end is not None and deadline < period_end)
                 or any(same_vendor(vendor, other) for _, other, _ in dated)):
             continue
-        dated.append((deadline, vendor, f"Last day to give notice: {_clean(vendor)}'s letter puts the price up to "
-                                        f"{_new_price(letter) or 'a new amount'} unless notice is given."))
+        dated.append((deadline, vendor, f"Last day to give notice: {_clean(vendor)}'s letter puts the price "
+                                        f"{_new_price(letter, in_force(vendor)) or 'at a new amount'} unless notice is given."))
     if not dated:
         return tile("None", "No contract renewal or notice date in the next 90 days.")
     dated.sort(key=lambda item: (item[0] is None, item[0] or dt.date.max))
