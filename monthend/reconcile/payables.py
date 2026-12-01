@@ -28,7 +28,8 @@ from ..names import payee_score, same_vendor, vendor_key
 from ..profile import Profile, account_label
 from .bank import AccountRec, Cleared
 
-_NUMBER_IN_MEMO = re.compile(r"\b([A-Z]{1,6}-?\d{2,}[A-Z0-9\-]*)\b")
+# AAH-04963, LH-02516, and credit notes with a second letter group such as FLS-CN-0012.
+_NUMBER_IN_MEMO = re.compile(r"\b([A-Z]{1,6}(?:-[A-Z]{1,6})*-?\d{2,}[A-Z0-9\-]*)\b")
 _ADJUSTMENT_WORDS = re.compile(r"credit note|credit memo|correct|revers|adjust|void|write.?off", re.IGNORECASE)
 
 
@@ -191,6 +192,7 @@ class Payables(BaseModel):
     ledger_closing: Decimal = ZERO       # opening + booked - paid
     documents_closing: Decimal = ZERO    # sum of the unpaid list
     unexplained: Decimal = ZERO
+    awaited_arrived: list[str] = Field(default_factory=list)      # ledger entries whose invoice has now turned up
     findings: list[Finding] = Field(default_factory=list)
 
 
@@ -260,12 +262,20 @@ def build_payables(
     opening: list[OpenItem],
     known_numbers: dict[str, str] | None = None,
     carried_corrections: list[OpenCorrection] | None = None,
+    excluded: dict[str, str] | None = None,
+    awaiting: list[tuple[str, str, Decimal, str]] | None = None,
+    not_ours: dict[str, str] | None = None,
 ) -> Payables:
     """Tie invoices, ledger and payments together for the month.
 
     ``known_numbers`` maps invoice keys already logged in earlier months to the month they
-    were logged in, so a late copy of an old invoice is not counted twice.
+    were logged in, so a late copy of an old invoice is not counted twice. ``excluded`` maps a
+    document's hash to the controller's reason for leaving it out. ``awaiting`` lists ledger
+    entries from earlier months still waiting for an invoice, as (vendor, entry, total, month).
     """
+    excluded = excluded or {}
+    awaiting = awaiting or []
+    not_ours = not_ours or {}     # file -> why it is not this clinic's (set aside unless the ledger booked it here)
     known_numbers = known_numbers or {}
     carried_corrections = [c.model_copy() for c in (carried_corrections or [])]
     result = Payables(opening=list(opening), opening_total=sum((item.total for item in opening), ZERO),
@@ -292,14 +302,22 @@ def build_payables(
             used_postings.add(posting.entry)
         record = _record_from(doc, posting, ledger, profile)
         why_not = _why_set_aside(doc, posting, ledger, known_numbers, record.key)
+        if doc.sha and doc.sha in excluded:
+            why_not = f"Excluded by the controller: {excluded[doc.sha]}"
+            if posting:
+                result.findings.append(_excluded_but_booked(doc, posting, record, ledger, profile, result))
+        elif why_not:
+            why_not = _awaited(doc, record, why_not, awaiting, result)
+        elif posting is None and doc.file in not_ours:
+            why_not = not_ours[doc.file]
         if why_not:
             record.counts_this_month, record.set_aside = False, why_not
             result.set_aside.append(record)
         else:
             result.records.append(record)
-        if posting:
+        if posting and not why_not:
             result.findings.extend(_compare_with_ledger(doc, posting, record, ledger, profile, result))
-        elif not why_not:
+        elif not posting and not why_not:
             result.findings.append(_not_in_ledger(doc, record, ledger, profile))
 
     for posting in postings:
@@ -427,6 +445,62 @@ def _why_set_aside(doc: InvoiceDoc, posting: Posting | None, ledger: Ledger, kno
     if doc.date > ledger.period_end:
         return f"Dated {doc.date:%b %d, %Y}, after this month."
     return ""
+
+
+def _excluded_but_booked(doc: InvoiceDoc, posting: Posting, record: InvoiceRecord, ledger: Ledger,
+                         profile: Profile, result: Payables) -> Finding:
+    """The controller excluded a document that is in the ledger: the entry should come out too."""
+    payables_name = account_label(ledger, profile.payables_account or "")
+    tax_name = account_label(ledger, profile.tax_accounts[0]) if profile.tax_accounts else "Recoverable tax"
+    lines = [(payables_name, posting.total, ZERO)] + [(leg.label, ZERO, leg.amount) for leg in posting.expense]
+    if posting.tax:
+        lines.append((tax_name, ZERO, posting.tax))
+    result.corrections.append(OpenCorrection(
+        key=f"excluded:{record.key}", amount=posting.total,
+        description=f"{record.vendor} {doc.number}: excluded by the controller, but ledger entry {posting.entry} still books it",
+    ))
+    return Finding(
+        rule="excluded_but_in_ledger", family="ledger", scope="document",
+        identity=f"excluded_but_in_ledger:{record.key}",
+        facts={"total": str(posting.total)}, amount=posting.total,
+        title=f"{record.vendor} {doc.number} was excluded, but it is still in the ledger ({posting.entry}, {fmt(posting.total)})",
+        detail="It is left out of this month's spend. The ledger entry needs reversing so the books agree.",
+        suggestion="Book the reversing entry.",
+        entry=SuggestedEntry(date=ledger.period_end, memo=f"Reverse {doc.number}: excluded", lines=lines,
+                             reason="Document excluded by the controller."),
+        sources=[doc.ref(), posting.ref()],
+    )
+
+
+def _awaited(doc: InvoiceDoc, record: InvoiceRecord, why_not: str, awaiting: list[tuple[str, str, Decimal, str]],
+             result: Payables) -> str:
+    """Is this late document the invoice an earlier ledger entry was waiting for? If so, say that instead."""
+    for vendor, entry, total, month in awaiting:
+        if not (same_vendor(vendor, doc.vendor) or payee_score(doc.vendor, vendor) >= 0.6):
+            continue
+        result.awaited_arrived.append(entry)
+        if doc.total == total:
+            result.findings.append(Finding(
+                rule="awaited_invoice_arrived", family="ledger", scope="document", severity="info",
+                identity=f"awaited_invoice_arrived:{vendor_key(vendor)}:{entry}",
+                title=f"{vendor}: the invoice for ledger entry {entry} ({month}) has arrived and agrees ({fmt(total)})",
+                detail=f"{doc.file} matches what was booked and paid. It was already counted in {month}.",
+                sources=[doc.ref(), SourceRef(kind="ledger", locator=f"{entry} ({month})")],
+            ))
+            return f"This is the invoice for ledger entry {entry}, booked in {month}. Already counted then."
+        result.findings.append(Finding(
+            rule="awaited_invoice_differs", family="ledger", scope="document",
+            identity=f"awaited_invoice_differs:{vendor_key(vendor)}:{entry}",
+            facts={"booked": str(total), "invoice": str(doc.total)},
+            amount=abs((doc.total or ZERO) - total),
+            title=(f"{vendor}: the invoice that has now arrived totals {fmt(doc.total)}, but {fmt(total)} was booked "
+                   f"and paid in {month} ({entry})"),
+            detail=f"A difference of {fmt(abs((doc.total or ZERO) - total))}. The spend counted in {month} came from the ledger entry.",
+            suggestion="Ask the vendor for a refund or a further invoice, and correct the ledger for the difference.",
+            sources=[doc.ref(), SourceRef(kind="ledger", locator=f"{entry} ({month})")],
+        ))
+        return f"This is the invoice for ledger entry {entry}, booked in {month}; its total differs from what was booked."
+    return why_not
 
 
 def _compare_with_ledger(doc: InvoiceDoc, posting: Posting, record: InvoiceRecord, ledger: Ledger,
@@ -686,6 +760,17 @@ def _roll_forward(result: Payables, ledger: Ledger, carried: list[OpenCorrection
     not_booked = sum((r.total or ZERO for r in result.records if r.posting_entry is None and r.amounts_from == "document"), ZERO)
     unapplied = sum((p.unallocated for p in result.payments), ZERO)
     result.unexplained = result.ledger_closing - result.documents_closing - explained + not_booked + unapplied
+    for item in result.closing:
+        if item.due is not None and item.due < ledger.period_end and item.total > 0:
+            days = (ledger.period_end - item.due).days
+            result.findings.append(Finding(
+                rule="invoice_overdue", family="payments", scope="document",
+                identity=f"invoice_overdue:{vendor_key(item.vendor)}:{norm_number(item.number)}",
+                facts={"total": str(item.total)}, amount=item.total,
+                title=f"{item.vendor} {item.number}: {fmt(item.total)} is unpaid and {days} days past its due date ({item.due:%b %d})",
+                suggestion="Pay it, or note why it is being held.",
+                sources=[SourceRef(kind="memory", locator=item.origin)] if item.origin else [],
+            ))
     if result.unexplained != ZERO:
         result.findings.append(Finding(
             rule="payables_do_not_roll", family="ledger", scope="month",

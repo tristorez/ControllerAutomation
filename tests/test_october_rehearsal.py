@@ -1,0 +1,241 @@
+"""The second month: a made-up October run against September's memory.
+
+September's files cannot test what only a second month brings: last month's open items
+being settled, opening balances rolling, late paperwork, catch-up billing, and a month
+that arrives without its contracts or workbook. `make_october.py` builds a month with
+those situations planted in it. This is the rehearsal for the live run.
+"""
+
+from __future__ import annotations
+
+import sys
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from make_october import build_october  # noqa: E402
+
+from monthend import service  # noqa: E402
+from monthend.engine import remember_outputs, run_month  # noqa: E402
+from monthend.outputs import write_outputs  # noqa: E402
+
+D = Decimal
+
+
+@pytest.fixture(scope="module")
+def figures(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("october")
+    return folder, build_october(folder)
+
+
+@pytest.fixture(scope="module")
+def october(september, settings, figures):
+    """October, run after September in the same workspace, with Dana's two September notes recorded."""
+    medwaste = next(f for f in september.findings if f.rule == "above_contract")
+    plumbing = next(f for f in september.findings if f.rule == "no_invoice_on_file")
+    service.save_review(settings, september, medwaste.identity, "Open",
+                        "Dana (Oct 1 email): the rep said prices went up and she agreed. No signed amendment yet.", user="test")
+    service.save_review(settings, september, plumbing.identity, "Open", "Dana (Oct 1 email): invoice to follow.", user="test")
+    # September's completed workbook becomes the clinic's template, as it does after any real run.
+    written = write_outputs(september, settings.workspace / "september-outputs")
+    remember_outputs(settings, september, written["workbook"])
+    folder, _ = figures
+    return run_month(folder, settings)
+
+
+def _account(result, word):
+    return next(a for a in result.accounts if word in a.label.lower())
+
+
+def _rules(result):
+    return [f.rule for f in result.findings]
+
+
+def _finding(result, rule, contains=""):
+    matches = [f for f in result.findings if f.rule == rule and contains.lower() in f.title.lower()]
+    assert matches, f"no {rule} finding containing {contains!r}; have {sorted(set(_rules(result)))}"
+    return matches[0]
+
+
+def test_october_is_built_on_september(october):
+    assert october.month == "2026-10" and october.previous_month == "2026-09"
+    assert october.clinic == "Lakeshore Clinic"
+
+
+def test_files_are_classified_whatever_they_are_called(october):
+    kinds = {}
+    for row in october.inventory:
+        kinds[row.kind] = kinds.get(row.kind, 0) + 1
+    assert kinds == {"ledger": 1, "statement": 2, "invoice": 21, "cover_note": 1}
+
+
+def test_no_contracts_and_no_workbook_came_with_the_month(october):
+    # Both come from the clinic's memory: the five contracts, and the layout Dana's report uses.
+    assert len(october.contracts) == 5
+    assert all("Carried from an earlier month" in c.reading_note for c in october.contracts)
+    assert [row.vendor for row in october.report.contract_rows][0] == "PawPrint Practice Software Ltd."
+    assert [row.code for row in october.report.category_rows][:3] == ["5010", "5020", "5030"]
+
+
+def test_opening_balances_roll_and_both_accounts_reconcile(october, figures):
+    _, expected = figures
+    operating, payroll = _account(october, "operating"), _account(october, "payroll")
+    assert not [f for f in october.findings if f.rule == "opening_balance_differs"]
+    assert operating.bank_closing == expected["operating_bank_closing"]
+    assert operating.ledger_closing == expected["operating_ledger_closing"]
+    assert operating.reconciled and payroll.reconciled
+    assert payroll.bank_closing == D("24569.85")
+
+
+def test_septembers_bank_items_booked_as_one_net_entry_are_settled(october):
+    operating = _account(october, "operating")
+    net = [m for m in operating.matches if m.kind == "carry_in"]
+    assert len(net) == 1 and len(net[0].bank_ids) == 3 and len(net[0].ledger_ids) == 1
+    # None of September's three bank items is still open; October has three of its own, plus the duplicate payment.
+    assert not [line for line in operating.open_bank if line.carried_from]
+    assert sorted(line.amount for line in operating.open_bank) == [D("-1750.00"), D("-1356.00"), D("-42.50"), D("15.20")]
+    cleared = {memo.rule for memo in october.resolved}
+    assert "bank_only" in cleared
+
+
+def test_new_ledger_accounts_do_not_stop_the_run_or_enter_vendor_spend(october):
+    assert not [f for f in october.findings if f.rule == "ledger_accounts"]
+    outside = {line.label.split(":")[0] for line in october.report.bridge if line.kind == "info"}
+    assert "6710 Bank charges" in outside and "6720 Merchant fees" in outside
+    assert not [row for row in october.report.category_rows if row.code in {"6710", "6720", "4900"}]
+
+
+def test_matching_situations_september_did_not_have(october):
+    operating = _account(october, "operating")
+    by_description = {}
+    for row in operating.rows:
+        by_description.setdefault(row.description, []).append(row)
+    # An automatic debit that reached the bank five days before its ledger date.
+    debit = by_description["PRE-AUTHORIZED DEBIT TELNORTH COMMUNICATIO"][0]
+    assert debit.status == "Matched" and "days apart" in debit.reason
+    # A card settlement net of a chargeback: one bank line, two ledger entries of opposite sign.
+    net = next(row for row in by_description["MERCHANT SETTLEMENT KMS"] if row.deposit == D("4880.00"))
+    assert net.status == "Matched" and len(net.ledger_entries) == 2
+    # A bank error and its reversal: set aside, nothing to book.
+    assert by_description["DEBIT ADJUSTMENT"][0].status == "Matched"
+    assert by_description["DEBIT ADJUSTMENT REVERSAL"][0].status == "Matched"
+    # The same payment taken twice.
+    duplicate = _finding(october, "bank_only", "PAWS & PRINT")
+    assert "duplicate payment" in duplicate.detail
+
+
+def test_items_in_transit_over_the_weekend_month_end(october):
+    operating = _account(october, "operating")
+    assert sorted(line.amount for line in operating.open_ledger) == [D("-904.00"), D("7600.00")]
+    assert len([f for f in october.findings if f.rule == "in_transit"]) == 2
+
+
+def test_late_paperwork_and_corrections_clear_septembers_open_items(october):
+    arrived = _finding(october, "awaited_invoice_arrived", "QF Plumbing")
+    assert arrived.severity == "info"
+    booked = _finding(october, "correction_booked")
+    assert booked.severity == "info"
+    assert october.payables.corrections == []
+    cleared = {memo.rule for memo in october.resolved}
+    assert {"no_invoice_on_file", "ledger_amount_differs"} <= cleared
+    # The plumber's invoice is not counted again in October.
+    assert not [r for r in october.payables.records if r.vendor == "QF Plumbing"]
+
+
+def test_nothing_drops_off_the_list_by_itself(october):
+    still_open = [f for f in october.findings if f.rule == "still_open_from_earlier"]
+    titles = " | ".join(f.title for f in still_open)
+    assert "statement is incomplete" in titles          # September's missing page was never supplied
+    assert "FLS-03561" in titles                        # the duplicate linen invoice was never closed
+    assert all(f.title.startswith("Still open from September 2026") for f in still_open)
+
+
+def test_documents_that_are_not_octobers_are_set_aside(october):
+    reasons = {record.number: record.set_aside for record in october.payables.set_aside}
+    assert "Riverside Clinic" in reasons["AAH-05007"]
+    assert "before this month" in reasons["QS-08970"]
+    assert "JE-4136" in reasons["QF-1182"]
+    _finding(october, "wrong_clinic", "AAH-05007")
+    assert not [r for r in october.payables.records if r.number in reasons]
+
+
+def test_payables_roll_forward_through_a_credit_note(october):
+    payables = october.payables
+    assert payables.opening_total == D("7841.19") and payables.opening_corrections == D("500.00")
+    assert payables.unexplained == D("0.00")
+    assert sorted(item.number for item in payables.closing) == ["CDL-06150", "DS-08736", "HV-2231", "TN-06270"]
+    credit = next(r for r in payables.records if r.number == "FLS-CN-0012")
+    assert credit.total == D("-122.04") and credit.kind == "credit_note"
+    paid = next(r for r in payables.records if r.number == "FLS-03580")
+    assert paid.outstanding == D("0.00") and "FLS-CN-0012" in paid.payments[0].with_others
+    linen = next(row for row in october.report.category_rows if row.code == "6340")
+    assert linen.invoiced == D("108.00")                # two invoices of 108.00 less the credit of 108.00
+    overdue = _finding(october, "invoice_overdue", "DS-08736")
+    assert overdue.amount == D("367.76")
+
+
+def test_contract_vendors_in_the_second_month(october):
+    rows = {row.vendor: row for row in october.report.contract_rows}
+    pawprint = rows["PawPrint Practice Software Ltd."]
+    assert (pawprint.contract_amount, pawprint.invoiced, pawprint.variance) == (D("1620.00"), D("1790.00"), D("170.00"))
+    assert pawprint.running_variance == D("0.00")
+    caught_up = _finding(october, "contract_caught_up", "PawPrint")
+    assert caught_up.severity == "info"                 # the catch-up nets September's shortfall to nil
+
+    medwaste = _finding(october, "above_contract", "MedWaste")
+    assert medwaste.status == "Open" and medwaste.first_seen == "2026-09" and "rep said prices went up" in medwaste.note
+    assert rows["MedWaste Solutions Canada"].running_variance == D("50.00")
+
+    cleanslate = _finding(october, "above_contract", "CleanSlate")
+    assert cleanslate.status == "New" and cleanslate.amount == D("85.00")
+    assert "Consumables" in cleanslate.detail and "consumables" in cleanslate.detail.lower().split("the contract says")[-1]
+
+
+def test_other_findings_planted_in_october(october):
+    _finding(october, "late_fee", "Lakeshore Hydro")
+    _finding(october, "new_vendor", "Northside HVAC")
+    assert not [f for f in october.findings if f.rule in {"remittance_differs", "remittance_missing"}]
+    assert october.payroll_deductions == D("24000.00")
+
+
+def test_the_photographed_invoice_is_in_the_log(october):
+    lab = next(r for r in october.payables.records if r.number == "CDL-06150")
+    assert lab.total == D("2260.00") and lab.gl_accounts == ["5020 Lab fees"]
+
+
+def test_report_ties_to_the_ledger(october):
+    assert not [f for f in october.findings if f.rule == "bridge_does_not_tie"]
+    adjustments = [line for line in october.report.bridge if line.kind == "adjust"]
+    assert any("CDL" in line.label or "Clearwater" in line.label for line in adjustments)     # September's correction, not October spend
+
+
+def test_the_cover_note_is_shown_and_changes_nothing(october):
+    assert len(october.cover_notes) == 1 and "PawPrint billed the new rate" in october.cover_notes[0][1]
+
+
+def test_october_outputs(october, tmp_path_factory):
+    written = write_outputs(october, tmp_path_factory.mktemp("october-out"))
+    assert "errors" not in written
+    import openpyxl
+    import pypdfium2
+
+    document = pypdfium2.PdfDocument(str(written["report"]))
+    try:
+        assert len(document) == 1
+    finally:
+        document.close()
+    book = openpyxl.load_workbook(str(written["workbook"]))
+    assert "Open payables Oct 31" in book.sheetnames and "Open payables Sep 30" in book.sheetnames
+    assert book["Vendor spend report"]["A1"].value.endswith("October 2026")
+
+
+def test_rerunning_september_marks_october_stale_only_if_september_changed(september, october, settings):
+    from monthend.engine import clinic_memory
+
+    memory = clinic_memory(settings, "Lakeshore Clinic")
+    assert memory.months() == ["2026-09", "2026-10"]
+    assert memory.stale_months() == []
+    assert memory.snapshot("2026-10").based_on_hash == memory.snapshot("2026-09").fingerprint()

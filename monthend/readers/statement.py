@@ -71,6 +71,7 @@ def read_statement(pages: list[Page], file: str, reader: str, default_year: int 
             date_text, description, amount_word, balance_word = parsed
             date = _line_date(date_text, statement, year_hint)
             amount = parse_money(amount_word.text)
+            amount = abs(amount) if amount is not None else None    # its column says which way it went
             balance = parse_money(balance_word.text) if balance_word else None
             if date is None or amount is None:
                 statement.problems.append(f"Page {printed_page}: could not read the line '{' '.join(w.text for w in row)}'.")

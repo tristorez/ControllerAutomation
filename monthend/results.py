@@ -7,6 +7,9 @@ import datetime as dt
 from pydantic import BaseModel, Field
 
 from . import __version__
+from decimal import Decimal
+
+from .memory import FindingMemo
 from .models import Contract, Finding, InvoiceDoc
 from .profile import Profile
 from .reconcile.bank import AccountRec
@@ -49,6 +52,12 @@ class MonthResult(BaseModel):
     ai_cost: float | None = None
     ai_notes: list[str] = Field(default_factory=list)
     findings: list[Finding] = Field(default_factory=list)
+    # From the clinic's memory:
+    previous_month: str = ""                 # the month this one was built from ("" on a clinic's first run)
+    resolved: list[FindingMemo] = Field(default_factory=list)     # last month's exceptions that have gone away
+    stale_months: list[str] = Field(default_factory=list)         # later months that need running again
+    payroll_deductions: Decimal | None = None                     # held back this month, to be remitted next
+    snapshot_hash: str = ""
     seconds: float = 0.0
 
     def findings_for(self, family: str) -> list[Finding]:

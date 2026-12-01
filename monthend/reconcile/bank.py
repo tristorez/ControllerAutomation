@@ -194,6 +194,7 @@ def reconcile_account(
     _pass_one_to_one(state, need_name=False, window=WINDOW, kind="amount_date")
     _pass_wide_window(state)
     _pass_groups(state, rec)
+    _pass_reversals(state)
     near_misses = _pass_near_misses(state)
     _confirm_gaps(state, statement, rec)
 
@@ -523,6 +524,36 @@ def _ambiguous(rec: AccountRec, what: str, source: SourceRef) -> Finding:
     )
 
 
+def _pass_reversals(state: _State) -> None:
+    """A bank line and the bank's own reversal of it (an error put right): pair them and set both aside.
+
+    Only when neither is in the ledger, the amounts are equal and opposite, they are within a
+    week of each other, and the wording says so (a reversal, correction or adjustment) or is
+    the same on both lines.
+    """
+    open_ids = [i for i in state.open_bank() if not state.bank_is_carried(i)]
+    for index, first_id in enumerate(open_ids):
+        if first_id in state.bank_match:
+            continue
+        first = state.bank[first_id]
+        for second_id in open_ids[index + 1:]:
+            if second_id in state.bank_match:
+                continue
+            second = state.bank[second_id]
+            if first.amount != -second.amount or abs((second.date - first.date).days) > 7:
+                continue
+            words_a = {w for w in first.description.upper().split() if not any(ch.isdigit() for ch in w)}
+            words_b = {w for w in second.description.upper().split() if not any(ch.isdigit() for ch in w)}
+            says_so = any(key in f"{first.description} {second.description}".upper()
+                          for key in ("REVERS", "CORRECTION", "ADJUST", "ERROR", "RETURN"))
+            shared = len(words_a & words_b) >= max(1, min(len(words_a), len(words_b)) - 1)
+            if says_so and shared or words_a == words_b:
+                later = max(first, second, key=lambda line: (line.date, line.seq))
+                state.record(Match(kind="reversal", bank_ids=[first_id, second_id],
+                                   note=f"The bank reversed this itself ({later.date:%b %d}: {later.description}). Nothing to book."))
+                break
+
+
 def _pass_near_misses(state: _State) -> list[tuple[str, str]]:
     """Same payee and close dates but a different amount: probably one transaction keyed wrongly."""
     wants: dict[str, list[str]] = {}
@@ -824,7 +855,7 @@ def _rows(state: _State, statement: BankStatement, rec: AccountRec, near_misses:
         if match:
             entries = [state.books[i] for i in match.ledger_ids]
             row.ledger_entries = [e.entry for e in entries]
-            row.ledger_amount = abs(sum((e.amount for e in entries), ZERO))
+            row.ledger_amount = abs(sum((e.amount for e in entries), ZERO)) if entries else None
             row.status = "Matched"
             row.reason = match.note
             if match.kind == "carry_in" and line.carried_from:

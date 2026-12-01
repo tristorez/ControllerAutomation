@@ -306,6 +306,7 @@ MatchKind = Literal[
     "group",          # one line on one side equals several on the other
     "carry_in",       # settles an item carried in from an earlier month
     "gap_total",      # ledger entry inside a missing statement page, proven in total only
+    "reversal",       # a bank line and the bank's own reversal of it: nothing to book
 ]
 
 
@@ -348,6 +349,11 @@ class Finding(BaseModel):
     suggestion: str = ""
     entry: SuggestedEntry | None = None
     for_marcus: bool = False     # belongs on the operating partner's one-page report
+    # Filled in from the clinic's memory, after the rules have run:
+    status: str = "New"          # New, Open, Accepted, Disputed, Changed, Review due
+    note: str = ""               # the controller's note
+    first_seen: str = ""         # month this was first raised, e.g. "2026-09"
+    carried_hash: str = ""       # for an item carried from an earlier month: the facts hash it had then
 
     @field_validator("title", "detail", "suggestion")
     @classmethod
@@ -356,6 +362,8 @@ class Finding(BaseModel):
 
     @property
     def facts_hash(self) -> str:
+        if self.carried_hash:
+            return self.carried_hash
         payload = json.dumps(self.facts, sort_keys=True, default=str)
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
 

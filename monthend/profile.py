@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from .models import Ledger
 from .names import plain, vendor_key
+from .readers.workbook import ContractVendorRow, ReportLayout
 
 _PAYABLES = re.compile(r"accounts?\s+payable|trade\s+payables?|^a/?p\b|vendors?\s+payable|creditors", re.IGNORECASE)
 _TAX = re.compile(
@@ -45,6 +46,10 @@ class Profile(BaseModel):
     aliases: dict[str, str] = Field(default_factory=dict)             # bank wording -> ledger payee
     vendors: dict[str, VendorInfo] = Field(default_factory=dict)      # vendor key -> what we know
     address_markers: list[str] = Field(default_factory=list)          # postal codes and street names seen for this clinic
+    # The controller's own report layout and contract list, remembered from the last workbook seen,
+    # so a month that arrives without a workbook still produces her report in her order.
+    layout: ReportLayout = Field(default_factory=ReportLayout)
+    contract_tab: list[ContractVendorRow] = Field(default_factory=list)
     problems: list[str] = Field(default_factory=list)
 
     def clinic_words(self) -> set[str]:
@@ -62,12 +67,14 @@ def build_profile(ledger: Ledger, remembered: Profile | None = None) -> Profile:
     profile.entity = ledger.entity or profile.entity
     profile.clinic = ledger.clinic or profile.clinic
 
-    # Bank accounts: those the export gives opening balances for, plus any account named as a bank account.
+    # Bank accounts: those the export gives opening balances for. Only if it gives none, fall back
+    # to accounts named as a bank account (and never "Bank charges", which is an expense).
     for account in ledger.opening_balances:
         profile.bank_accounts[account] = ledger.account_names.get(account, profile.bank_accounts.get(account, ""))
-    for account, name in ledger.account_names.items():
-        if re.search(r"\bbank\b", name, re.IGNORECASE):
-            profile.bank_accounts.setdefault(account, name)
+    if not profile.bank_accounts:
+        for account, name in ledger.account_names.items():
+            if re.search(r"\bbank account\b|\bchequing\b|\bchecking\b|\bsavings account\b", name, re.IGNORECASE):
+                profile.bank_accounts[account] = name
 
     payables = [account for account, name in ledger.account_names.items() if _PAYABLES.search(name)]
     if payables:

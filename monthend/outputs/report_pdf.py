@@ -119,8 +119,15 @@ def _build(result: MonthResult, size: float, most_exceptions: int) -> tuple[byte
     lines = []
     for number, finding in enumerate(shown, 1):
         source = _short_source(finding.source_text(), 70)
+        standing = ""
+        if finding.status != "New":
+            note = f': "{finding.note}"' if finding.note else ""
+            if len(note) > 150:
+                note = note[:147].rstrip() + '..."'
+            standing = f' <font color="#175CD3">{_clean(finding.status)}{_clean(note)}</font>'
         lines.append([Paragraph(f"{number}.", body),
-                      Paragraph(_clean(finding.title) + (f' <font color="#667085">[{_clean(source)}]</font>' if source else ""), body)])
+                      Paragraph(_clean(finding.title) + standing
+                                + (f' <font color="#667085">[{_clean(source)}]</font>' if source else ""), body)])
     if lines:
         table = Table(lines, colWidths=[0.25 * inch, 9.85 * inch])
         table.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("TOPPADDING", (0, 0), (-1, -1), 0.6),
@@ -175,8 +182,17 @@ def _headline(result: MonthResult) -> str:
     """One sentence a non-accountant can read: what was spent, and what is off contract."""
     report = result.report
     off = [row for row in report.contract_rows if row.variance]
-    invoices = sum(1 for record in result.payables.records if record.counts_this_month and record.doc_file)
-    parts = [f"<b>Vendor spend for {_clean(result.month_label)}: {fmt(report.report_spend)} before HST</b>, from {invoices} invoices."]
+    counted = [record for record in result.payables.records if record.counts_this_month]
+    invoices = sum(1 for record in counted if record.doc_file)
+    no_document = [record for record in counted if not record.doc_file]
+    if no_document:
+        # Say what part of the figure has no paperwork behind it yet, rather than "from N invoices".
+        held = sum((record.spend or ZERO for record in no_document), ZERO)
+        source = (f"from {invoices} invoices, plus {fmt(held)} booked in the ledger with no invoice on file yet "
+                  f"({_clean(', '.join(record.vendor for record in no_document))})")
+    else:
+        source = f"from {invoices} invoices"
+    parts = [f"<b>Vendor spend for {_clean(result.month_label)}: {fmt(report.report_spend)} before HST</b>, {source}."]
     if report.contract_rows:
         if off:
             listed = "; ".join(

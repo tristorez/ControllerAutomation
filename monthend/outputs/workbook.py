@@ -374,7 +374,7 @@ def _report_tab(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -> N
     for number, finding in enumerate(report.exceptions, 1):
         _put(sheet, row_number, 1, f"{number}. {finding.title}", wrap=True)
         _put(sheet, row_number, 6, finding.source_text(), wrap=True)
-        _put(sheet, row_number, 7, finding.suggestion, wrap=True)
+        _put(sheet, row_number, 7, _status_text(finding) or finding.suggestion, wrap=True)
         row_number += 1
     _widths(sheet, [44, 16, 16, 16, 16, 46, 60])
     sheet.page_setup.orientation = "landscape"
@@ -384,12 +384,21 @@ def _report_tab(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -> N
     sheet.print_area = f"A1:G{row_number}"
 
 
+def _status_text(finding) -> str:
+    """How an exception stands with the controller, for the report: blank for one she has not seen yet."""
+    if finding.status == "New":
+        return ""
+    since = f" since {finding.first_seen}" if finding.first_seen else ""
+    note = f" Controller's note: {finding.note}" if finding.note else ""
+    return f"{finding.status}{since}.{note}"
+
+
 # --------------------------------------------------------------------------- added tabs
 
 
 def _exceptions_tab(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -> None:
     style.apply(sheet, 1, ["#", "Kind", "On Marcus's report?", "What was found", "Detail", "What to do", "Amount", "Source",
-                           "Status", "Controller's note"])
+                           "Status", "Controller's note", "First raised"])
     row_number = 2
     for number, finding in enumerate(result.report.exceptions + result.report.notes, 1):
         _put(sheet, row_number, 1, number)
@@ -401,8 +410,23 @@ def _exceptions_tab(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) 
         if finding.amount is not None:
             _put(sheet, row_number, 7, finding.amount, MONEY)
         _put(sheet, row_number, 8, finding.source_text(), wrap=True)
+        _put(sheet, row_number, 9, finding.status,
+             font=_FLAG_FONT if finding.status in {"New", "Changed", "Review due"} and finding.severity == "action" else None)
+        _put(sheet, row_number, 10, finding.note, wrap=True)
+        _put(sheet, row_number, 11, finding.first_seen)
         row_number += 1
-    _widths(sheet, [5, 14, 12, 60, 70, 50, 12, 50, 14, 40])
+    if result.resolved:
+        row_number += 1
+        _put(sheet, row_number, 1, f"Raised in {result.previous_month} and no longer found this month", font=Font(bold=True))
+        for memo in result.resolved:
+            row_number += 1
+            _put(sheet, row_number, 4, memo.title, wrap=True)
+            _put(sheet, row_number, 9, "Resolved")
+            _put(sheet, row_number, 11, memo.first_seen)
+    row_number += 2
+    _put(sheet, row_number, 1, "Status and notes are set in the month-end tool (the Exceptions page, or `monthend note`). "
+                               "A note explains an item; it never changes a figure.", font=_NOTE_FONT)
+    _widths(sheet, [5, 14, 12, 60, 70, 50, 12, 50, 14, 50, 12])
     sheet.freeze_panes = "A2"
 
 

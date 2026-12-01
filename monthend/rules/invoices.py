@@ -63,6 +63,16 @@ def split_duplicates(documents: list[InvoiceDoc]) -> tuple[list[InvoiceDoc], lis
     return kept, findings
 
 
+def documents_for_other_clinics(documents: list[InvoiceDoc], profile: Profile) -> dict[str, str]:
+    """Documents whose bill-to names a different clinic: file -> reason. Used to set them aside before the month is added up."""
+    _learn_addresses(documents, profile)
+    return {
+        doc.file: f"Addressed to another clinic: \"{doc.bill_to}\"."
+        for doc in documents
+        if doc.kind in {"invoice", "credit_note"} and _bill_to_status(doc, profile) == "other_clinic"
+    }
+
+
 def invoice_findings(
     documents: list[InvoiceDoc],
     payables: Payables,
@@ -105,13 +115,16 @@ def invoice_findings(
 
         status = _bill_to_status(doc, profile)
         if status == "other_clinic":
+            booked_here = record is not None and record.counts_this_month
             findings.append(Finding(
                 rule="wrong_clinic", family="invoices", scope="document",
                 identity=f"wrong_clinic:{vendor_key(doc.vendor)}:{norm_number(doc.number) or doc.file}",
                 amount=abs(doc.total) if doc.total is not None else None,
-                title=f"{who}: addressed to a different clinic",
+                title=(f"{who}: addressed to a different clinic" + (
+                    ", but entered in this clinic's ledger" if booked_here else "; set aside and not counted")),
                 detail=f"Bill-to reads: \"{doc.bill_to}\". This month is for {profile.clinic}.",
-                suggestion="Exclude it with a reason, and reverse the ledger entry if it was booked here.",
+                suggestion=("Exclude it with a reason; the tool will then suggest the reversing entry." if booked_here
+                            else "Pass it to the clinic it belongs to."),
                 sources=[doc.ref()],
             ))
         elif status == "unknown":
@@ -193,6 +206,17 @@ def invoice_findings(
             ))
 
     for record in payables.set_aside:
+        if record.set_aside.startswith("Addressed to another clinic") or record.set_aside.startswith("This is the invoice for"):
+            continue        # already reported, under its own heading
+        if record.set_aside.startswith("Excluded by the controller"):
+            findings.append(Finding(
+                rule="document_excluded", family="invoices", scope="document", severity="info", for_marcus=True,
+                identity=f"document_excluded:{record.key}",
+                amount=abs(record.total) if record.total is not None else None,
+                title=f"{record.vendor} {record.number} ({fmt(record.total)}) is left out of this month. {record.set_aside}",
+                sources=record.sources(),
+            ))
+            continue
         findings.append(Finding(
             rule="invoice_set_aside", family="invoices", scope="document",
             identity=f"invoice_set_aside:{record.key}",

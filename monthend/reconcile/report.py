@@ -31,6 +31,8 @@ _EXPENSE_WORDS = re.compile(
 )
 _NOT_EXPENSE = re.compile(r"payable|receivable|clearing|undeposited|bank account|due from|due to|recoverable|deductions", re.IGNORECASE)
 _FAMILY_ORDER = ["inputs", "bank", "contracts", "ledger", "invoices", "payments", "payroll", "review"]
+# New and changed items lead; ones the controller has already accepted come last.
+_STATUS_ORDER = {"New": 0, "Changed": 0, "Review due": 0, "Open": 1, "Disputed": 1, "Accepted": 2}
 
 
 class CategoryRow(BaseModel):
@@ -119,7 +121,8 @@ def build_report(
     everything = all_findings + report.findings
     report.exceptions = sorted(
         (f for f in everything if f.severity == "action"),
-        key=lambda f: (not f.for_marcus, _FAMILY_ORDER.index(f.family) if f.family in _FAMILY_ORDER else 99, -(f.amount or ZERO)),
+        key=lambda f: (_STATUS_ORDER.get(f.status, 0), not f.for_marcus,
+                       _FAMILY_ORDER.index(f.family) if f.family in _FAMILY_ORDER else 99, -(f.amount or ZERO)),
     )
     report.notes = [f for f in everything if f.severity == "info"]
     return report
@@ -222,7 +225,15 @@ def _bridge(payables: Payables, ledger: Ledger, profile: Profile, report_spend: 
                 label=(f"{record.vendor} {record.number}: entered {fmt(abs(difference))} "
                        f"{'too high' if difference < 0 else 'too low'} in the ledger ({posting.entry})"),
             ))
-    counted = {record.posting_entry for record in payables.records}
+    for record in payables.set_aside:
+        posting = postings.get(record.posting_entry or "")
+        if posting is not None:
+            lines.append(BridgeLine(
+                kind="adjust", amount=-posting.spend,
+                label=f"{record.vendor} {record.number}: in the ledger ({posting.entry}) but left out of this report",
+                note=record.set_aside,
+            ))
+    counted = {record.posting_entry for record in payables.records + payables.set_aside}
     for adjustment in payables.adjustments:
         if adjustment.entry in counted:
             continue
@@ -231,7 +242,18 @@ def _bridge(payables: Payables, ledger: Ledger, profile: Profile, report_spend: 
             label=f"{adjustment.payee}: {adjustment.entry} corrects or credits an earlier entry, so it is not this month's spend",
             note=adjustment.memo,
         ))
-    lines.append(BridgeLine(kind="end", label="Vendor spend on this report (from the invoices)", amount=report_spend))
+    # Say plainly what the report figure is made of: an item with no invoice on file is in it,
+    # taken from its ledger entry, so "from the invoices" alone would overstate the paperwork.
+    counted_records = [r for r in payables.records if r.counts_this_month]
+    on_file = [r for r in counted_records if r.doc_file]
+    no_document = [r for r in counted_records if not r.doc_file]
+    makeup = (f"From {len(on_file)} invoice{'s' if len(on_file) != 1 else ''} on file: "
+              f"{fmt(sum((r.spend or ZERO for r in on_file), ZERO))}.")
+    if no_document:
+        listed = ", ".join(f"{r.vendor} ({r.posting_entry})" for r in no_document)
+        makeup += (f" From the ledger, with no invoice on file yet: "
+                   f"{fmt(sum((r.spend or ZERO for r in no_document), ZERO))} ({listed}).")
+    lines.append(BridgeLine(kind="end", label="Vendor spend on this report", amount=report_spend, note=makeup))
 
     # For information: expense booked by journal, never through a vendor invoice.
     payables_entries = {p.entry for p in payables.postings + payables.adjustments + payables.payments}

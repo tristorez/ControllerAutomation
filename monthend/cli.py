@@ -37,6 +37,19 @@ def main(argv: list[str] | None = None) -> int:
 
     commands.add_parser("doctor", help="Check that this computer is ready to run a month.")
 
+    note = commands.add_parser("note", help="Record the controller's status and note for an exception.")
+    note.add_argument("exception", help="Its number in the latest run's list, or a few words from its title.")
+    note.add_argument("--status", choices=["Open", "Accepted", "Disputed", "Resolved"], default="Open")
+    note.add_argument("--note", default="", help="The controller's note, in her words.")
+    note.add_argument("--by", default="", help="Who is recording it (defaults to the signed-in user).")
+
+    exclude = commands.add_parser("exclude", help="Leave a document out of the month, with a reason that prints on the report.")
+    exclude.add_argument("file", help="The document's file name.")
+    exclude.add_argument("--reason", default="", help="Why it is excluded. Required unless --undo.")
+    exclude.add_argument("--undo", action="store_true", help="Put an excluded document back.")
+
+    commands.add_parser("status", help="Show the clinics and months that have been run, and what is open.")
+
     show = commands.add_parser("show", help="Show how one file reads: the text found in it and the fields taken from it.")
     show.add_argument("file", type=Path)
     show.add_argument("--refresh", action="store_true", help="Read the file again instead of using a saved reading.")
@@ -50,6 +63,12 @@ def main(argv: list[str] | None = None) -> int:
         return _doctor()
     if args.command == "show":
         return _show(args)
+    if args.command == "note":
+        return _note(args)
+    if args.command == "exclude":
+        return _exclude(args)
+    if args.command == "status":
+        return _status()
     return 2
 
 
@@ -88,30 +107,110 @@ def _preflight(args) -> int:
 
 
 def _run(args) -> int:
+    from .service import run_now
+
     settings = get_settings(workspace=args.workspace, use_ai=False if args.no_ai else None)
     try:
-        result = run_month(args.folder, settings, progress=_progress, refresh=args.refresh,
-                           staging=settings.workspace / "staging")
+        result, written = run_now(settings, args.folder, refresh=args.refresh, progress=_progress)
     except NoLedgerError as error:
         print(f"\nCannot run this month: {error}", file=sys.stderr)
         return 1
     print_result(result, show_all=args.all)
 
-    from .names import slug
-    from .outputs import write_outputs
-
-    out_dir = settings.workspace / "outputs" / f"{slug(result.clinic) or 'clinic'}_{result.month}"
-    written = write_outputs(result, out_dir)
-    print(f"\nOutputs in {out_dir}:")
-    for name in ("workbook", "report", "result"):
-        if name in written:
-            print(f"  {written[name].name}")
+    if "workbook" in written or "report" in written:
+        folder = next(iter(written.values())).parent
+        print(f"\nOutputs in {folder}:")
+        for name in ("workbook", "report", "result"):
+            if name in written:
+                print(f"  {written[name].name}")
     if "errors" in written:
         print("\n" + written["errors"].read_text(encoding="utf-8"), file=sys.stderr)
     if args.open:
         for name in ("report", "workbook"):
             if name in written:
                 _open_file(written[name])
+    return 0
+
+
+def _latest(settings):
+    from .service import latest_result
+
+    result = latest_result(settings)
+    if result is None:
+        print("No month has been run yet. Run one first: monthend run <folder>", file=sys.stderr)
+    return result
+
+
+def _note(args) -> int:
+    from .service import save_review
+
+    settings = get_settings()
+    result = _latest(settings)
+    if result is None:
+        return 1
+    listed = result.report.exceptions + result.report.notes
+    wanted = args.exception.strip()
+    if wanted.isdigit() and 1 <= int(wanted) <= len(listed):
+        matches = [listed[int(wanted) - 1]]
+    else:
+        matches = [f for f in listed if wanted.lower() in f.title.lower() or wanted == f.identity]
+    if len(matches) != 1:
+        print(f"{len(matches)} exceptions match '{wanted}' in {result.clinic}, {result.month_label}. "
+              "Use the number from the list, or more of the title.", file=sys.stderr)
+        for finding in matches[:8]:
+            print(f"  {listed.index(finding) + 1}. {finding.title}", file=sys.stderr)
+        return 1
+    finding = matches[0]
+    decision = save_review(settings, result, finding.identity, args.status, args.note, user=args.by)
+    print(f"Recorded for {result.clinic}, {result.month_label}:\n  {finding.title}\n  Status: {decision.status}"
+          + (f"\n  Note: {decision.note}" if decision.note else "")
+          + (f"\n  To be confirmed again after {decision.review_by}" if decision.review_by else ""))
+    print("Run the month again to see it on the report.")
+    return 0
+
+
+def _exclude(args) -> int:
+    from .service import exclude_document, include_document
+
+    settings = get_settings()
+    result = _latest(settings)
+    if result is None:
+        return 1
+    try:
+        if args.undo:
+            include_document(settings, result, args.file)
+            print(f"{args.file} is no longer excluded. Run the month again.")
+        else:
+            decision = exclude_document(settings, result, args.file, args.reason)
+            print(f"Excluded from {result.clinic}, {result.month_label}: {decision.title}\n  Reason: {decision.note}")
+            print("Run the month again: it will be left out, and the report will say so.")
+    except ValueError as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    return 0
+
+
+def _status() -> int:
+    from .service import list_months, load_result
+
+    settings = get_settings()
+    months = list_months(settings)
+    if not months:
+        print("No month has been run yet.")
+        return 0
+    print(f"Workspace: {settings.workspace}\n")
+    for item in months:
+        result = load_result(settings, item.clinic_key, item.month)
+        if result is None:
+            continue
+        waiting = [f for f in result.report.exceptions if f.status in {"New", "Changed", "Review due"}]
+        print(f"{result.clinic}, {result.month_label}"
+              + ("   ** needs running again: an earlier month has changed **" if item.stale else ""))
+        print(f"  run {result.run_at:%Y-%m-%d %H:%M}; built on {result.previous_month or 'no earlier month'}")
+        print(f"  exceptions: {len(result.report.exceptions)} ({len(waiting)} not yet looked at); "
+              f"unpaid invoices at month-end: {fmt(result.payables.documents_closing)}")
+        reconciled = sum(1 for account in result.accounts if account.reconciled)
+        print(f"  bank accounts reconciled: {reconciled} of {len(result.accounts)}")
     return 0
 
 
@@ -255,11 +354,24 @@ def print_result(result: MonthResult, show_all: bool = False) -> None:
                 ])
             print(_table(table, right={3, 4}))
 
-    actions = result.action_findings
-    notes = [f for f in result.findings if f.severity == "info"]
-    print(f"\n{'=' * 78}\nEXCEPTIONS FOR THE CONTROLLER: {len(actions)}   (plus {len(notes)} for information)\n")
+    # Same order and numbering as the workbook's Exceptions tab, so `monthend note 3` means the same row.
+    actions = result.report.exceptions or result.action_findings
+    notes = result.report.notes or [f for f in result.findings if f.severity == "info"]
+    waiting = sum(1 for f in actions if f.status in {"New", "Changed", "Review due"})
+    print(f"\n{'=' * 78}\nEXCEPTIONS FOR THE CONTROLLER: {len(actions)}, of which {waiting} not yet looked at"
+          f"   (plus {len(notes)} for information)")
+    if result.previous_month:
+        print(f"Built on {result.previous_month}. " + (f"{len(result.resolved)} of last month's exceptions have gone away."
+                                                       if result.resolved else ""))
+    if result.stale_months:
+        print("Needs running again because this month changed: " + ", ".join(result.stale_months))
+    print()
     for number, finding in enumerate(actions, 1):
-        print(f"{number:>3}. {finding.title}")
+        standing = "" if finding.status == "New" else f"  [{finding.status}" + (
+            f" since {finding.first_seen}" if finding.first_seen and finding.first_seen != result.month else "") + "]"
+        print(f"{number:>3}. {finding.title}{standing}")
+        if finding.note:
+            print(f"     Controller's note: {finding.note}")
         if finding.detail:
             print(f"     {finding.detail}")
         if finding.suggestion:
@@ -270,8 +382,10 @@ def print_result(result: MonthResult, show_all: bool = False) -> None:
                 print(f"       {side:<18} {account_name}")
         if finding.sources:
             print(f"     Source: {finding.source_text()}")
-    for finding in notes:
-        print(f"  (i) {finding.title}")
+    for number, finding in enumerate(notes, len(actions) + 1):
+        print(f"{number:>3}. (for information) {finding.title}")
+    for memo in result.resolved:
+        print(f"     (gone since {result.previous_month}) {memo.title}")
 
 
 if __name__ == "__main__":

@@ -13,9 +13,10 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 CENT = Decimal("0.01")
 ZERO = Decimal("0.00")
 
-# A printed amount with exactly two decimals, e.g. 1,234.56 or $61,842.17.
+# A printed amount with exactly two decimals, e.g. 1,234.56 or $61,842.17. A negative may be
+# written -1,234.56, 1,234.56- or (1,234.56), as an overdrawn balance or a credit can be.
 # Strict on purpose: "100-4471-882", "13%" and "2026" must not look like money.
-_PRINTED = re.compile(r"^\$?\d{1,3}(?:,\d{3})*\.\d{2}$|^\$?\d+\.\d{2}$")
+_PRINTED = re.compile(r"^\(?-?\$?(?:\d{1,3}(?:,\d{3})*|\d+)\.\d{2}\)?-?$")
 
 
 def money(value) -> Decimal:

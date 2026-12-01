@@ -16,8 +16,9 @@ re-run gives the same answer in seconds.
 
 from __future__ import annotations
 
+import queue
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 
 from ..cache import ReadingCache
@@ -91,26 +92,33 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
     # ---- 3. AI readings, a few at a time, inside a time limit
     if to_call and reader.enabled:
         done_count = 0
+        answers: queue.Queue = queue.Queue()
 
         def job(kind: str, item: Item):
-            if kind == "invoice":
-                return kind, item, reader.read_invoice(item.path, item.name, item.sha)
-            return kind, item, reader.read_contract(item.path, item.name, [p.text() for p in item.pages], item.sha)
+            try:
+                if kind == "invoice":
+                    reading = reader.read_invoice(item.path, item.name, item.sha)
+                else:
+                    reading = reader.read_contract(item.path, item.name, [p.text() for p in item.pages], item.sha)
+            except Exception:
+                reading = None
+            answers.put((kind, item, reading))
 
-        pool = ThreadPoolExecutor(max_workers=max(1, settings.max_ai_parallel))
-        futures = [pool.submit(job, kind, item) for kind, item in to_call]
+        # One daemon thread per document; the reader's own gate lets only a few call at once.
+        # Daemon threads, not a thread pool: Python waits for a pool's threads before it exits,
+        # so a call still running when the time is up would hold the finished run open.
+        for kind, item in to_call:
+            threading.Thread(target=job, args=(kind, item), daemon=True, name=f"ai-reading:{item.name}").start()
         deadline = time.time() + settings.ai_stage_seconds
-        pending = set(futures)
+        pending = len(to_call)
         while pending and time.time() < deadline:
-            finished, pending = wait(pending, timeout=1.0)
-            for future in finished:
-                done_count += 1
-                try:
-                    kind, item, reading = future.result()
-                except Exception:
-                    continue
-                if reading is None:
-                    continue
+            try:
+                kind, item, reading = answers.get(timeout=max(0.05, min(1.0, deadline - time.time())))
+            except queue.Empty:
+                continue
+            pending -= 1
+            done_count += 1
+            if reading is not None:
                 if item.sha:
                     cache.put(item.sha, f"ai-{kind}-{settings.model}", PROMPT_VERSION, reading.model_dump(mode="json"))
                 if kind == "invoice":
@@ -118,11 +126,11 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
                 else:
                     ai_contracts[item.name] = reading
             if progress:
-                progress("Second reading by AI", done_count, len(futures), "")
-        pool.shutdown(wait=False, cancel_futures=True)
+                progress("Second reading by AI", done_count, len(to_call), "")
+        reader.cancel()   # start nothing more; anything still running is left to finish unused
         if pending:
             reader.failures.append(
-                f"{len(pending)} document(s) were not read by the AI within the time limit; the local reading was used."
+                f"{pending} document(s) were not read by the AI within the time limit; the local reading was used."
             )
 
     out.ai_calls, out.ai_cost, out.ai_seconds = reader.calls, reader.cost, round(reader.seconds, 1)

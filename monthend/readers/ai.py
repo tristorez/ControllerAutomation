@@ -29,6 +29,14 @@ from .invoice_text import complete_from_lines
 
 PROMPT_VERSION = "3"
 
+# Retries: a busy service (rate limit, overload, a server error) is asked again up to four
+# times, waiting longer each time (or as long as the service asks); a timeout or a dropped
+# connection is tried once more. Waiting ends early when the reading stage runs out of time.
+BUSY_RETRIES = 4
+TIMEOUT_RETRIES = 1
+FIRST_PAUSE_SECONDS = 2.0
+LONGEST_PAUSE_SECONDS = 30.0
+
 # The largest image side sent. The API reference gives 2576 pixels for the current Opus line and
 # advises leaving documents at full size below that, so only larger photos are scaled down.
 MAX_IMAGE_SIDE = 2576
@@ -141,6 +149,7 @@ class AIReader:
         self._client = None
         self._gate = threading.BoundedSemaphore(max(1, settings.max_ai_parallel))
         self._lock = threading.Lock()
+        self._stop = threading.Event()       # set when the reading stage's time is up
         self.calls = 0
         self.failures: list[str] = []
         self.input_tokens = 0
@@ -155,44 +164,65 @@ class AIReader:
             return None
         return round(self.input_tokens / 1e6 * prices[0] + self.output_tokens / 1e6 * prices[1], 4)
 
+    def cancel(self) -> None:
+        """The reading stage's time is up: start no more calls, and stop waiting to retry.
+        A call already on its way is left to finish on its own; its answer is not used."""
+        self._stop.set()
+
     def _get_client(self):
         if self._client is None:
             import anthropic
 
-            # Rate-limit and overload responses are retried with backoff by the SDK; a single call is
-            # capped so one slow document cannot hold up the month.
-            self._client = anthropic.Anthropic(max_retries=4, timeout=self.settings.ai_timeout_seconds)
+            # Retries are handled in _ask (see BUSY_RETRIES), so they can stop when the stage's
+            # time is up. A single call is capped so one slow document cannot hold up the month.
+            self._client = anthropic.Anthropic(max_retries=0, timeout=self.settings.ai_timeout_seconds)
         return self._client
 
     def _ask(self, content: list[dict], shape: type[BaseModel], what: str):
         """One structured request. Returns the parsed object, or None if the service did not give one."""
-        if not self.enabled:
+        if not self.enabled or self._stop.is_set():
             return None
         import anthropic
 
         started = time.time()
-        try:
-            with self._gate:
-                response = self._get_client().messages.parse(
-                    model=self.model,
-                    max_tokens=8000,
-                    messages=[{"role": "user", "content": content}],
-                    output_format=shape,
-                    output_config={"effort": "low"},   # transcription, not reasoning: low effort halves the wait
-                )
-        except anthropic.AuthenticationError:
-            self._fail(f"{what}: the AI key was not accepted.")
-            self.enabled = False     # no point trying the rest
-            return None
-        except anthropic.APIStatusError as error:
-            self._fail(f"{what}: the AI service returned an error ({error.status_code}).")
-            return None
-        except (anthropic.APIConnectionError, anthropic.APITimeoutError):
-            self._fail(f"{what}: the AI service could not be reached in time.")
-            return None
-        except Exception as error:   # a malformed answer must not stop the month
-            self._fail(f"{what}: the AI answer could not be used ({type(error).__name__}).")
-            return None
+        busy_left, timeouts_left, pause = BUSY_RETRIES, TIMEOUT_RETRIES, FIRST_PAUSE_SECONDS
+        while True:
+            try:
+                with self._gate:
+                    if self._stop.is_set() or not self.enabled:
+                        return None
+                    response = self._get_client().messages.parse(
+                        model=self.model,
+                        max_tokens=8000,
+                        messages=[{"role": "user", "content": content}],
+                        output_format=shape,
+                        output_config={"effort": "low"},   # transcription, not reasoning: low effort halves the wait
+                    )
+                break
+            except anthropic.AuthenticationError:
+                self._fail(f"{what}: the AI key was not accepted.")
+                self.enabled = False     # no point trying the rest
+                return None
+            except (anthropic.RateLimitError, anthropic.InternalServerError) as error:
+                if busy_left == 0:
+                    self._fail(f"{what}: the AI service was still busy ({error.status_code}) after {BUSY_RETRIES} retries.")
+                    return None
+                busy_left -= 1
+                wait = min(_retry_after(error) or pause, LONGEST_PAUSE_SECONDS)
+                pause = min(pause * 2, LONGEST_PAUSE_SECONDS)
+                if self._stop.wait(wait):
+                    return None          # the stage's time ran out while waiting
+            except anthropic.APIStatusError as error:
+                self._fail(f"{what}: the AI service returned an error ({error.status_code}).")
+                return None
+            except anthropic.APIConnectionError:      # includes a timeout
+                if timeouts_left == 0:
+                    self._fail(f"{what}: the AI service could not be reached in time.")
+                    return None
+                timeouts_left -= 1
+            except Exception as error:   # a malformed answer must not stop the month
+                self._fail(f"{what}: the AI answer could not be used ({type(error).__name__}).")
+                return None
         with self._lock:
             self.calls += 1
             self.seconds += time.time() - started
@@ -225,6 +255,15 @@ class AIReader:
         if parsed is None:
             return None
         return contract_from_ai(parsed.model_dump(), name, sha)
+
+
+def _retry_after(error) -> float | None:
+    """The wait, in seconds, a busy service asked for in its Retry-After header, if any."""
+    try:
+        value = error.response.headers.get("retry-after")
+        return max(0.0, float(value)) if value is not None else None
+    except (AttributeError, TypeError, ValueError):
+        return None
 
 
 # --------------------------------------------------------------------------- pictures

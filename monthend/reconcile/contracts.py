@@ -217,6 +217,22 @@ def _row_findings(row: ContractRow, contract: Contract | None, tab: ContractVend
         return findings
 
     extras = _extra_lines(mine, row.contract_amount, contract)
+    if row.running_variance == ZERO and row.months_tracked > 1:
+        # This month is off contract, but it puts right an earlier month: over the months tracked, nothing is over or under.
+        direction = "above" if row.variance > 0 else "below"
+        row.note = (f"{fmt(abs(row.variance))} {direction} the contract price this month, which makes up for earlier months: "
+                    f"over {row.months_tracked} months the vendor has billed exactly the contract amount.")
+        findings.append(Finding(
+            rule="contract_caught_up", family="contracts", scope="standing", severity="info", for_marcus=True,
+            identity=f"contract_variance:{key}",
+            facts={"contract": str(row.contract_amount), "invoiced": str(row.invoiced), "running": "0.00"},
+            amount=abs(row.variance),
+            title=(f"{name}: invoiced {fmt(row.invoiced)} against {fmt(row.contract_amount)} this month; with earlier months "
+                   "it nets to the contract price"),
+            detail=(extras + " " if extras else "") + f"Running total over {row.months_tracked} months: nil.",
+            sources=row.sources,
+        ))
+        return findings
     running = ""
     if row.running_variance is not None and row.months_tracked > 1:
         running = f" Running total over {row.months_tracked} months: {fmt(row.running_variance)}."

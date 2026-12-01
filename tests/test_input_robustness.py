@@ -142,7 +142,9 @@ def test_one_account_failing_does_not_stop_the_month(settings, monkeypatch):
         return real(statement, ledger, ledger_account, **kwargs)
 
     monkeypatch.setattr(engine, "reconcile_account", payroll_fails)
-    result = engine.run_month(SEPTEMBER, settings)
+    # remember=False: this run must not write memory into the shared test workspace, or later
+    # tests would see what it learned (the September fixture would start from it).
+    result = engine.run_month(SEPTEMBER, settings, remember=False)
     assert [account.ledger_account for account in result.accounts] == ["1000"]
     assert result.accounts[0].reconciled
     failed = [f for f in result.findings if f.rule == "account_not_reconciled"]
@@ -221,3 +223,67 @@ def test_a_total_that_cannot_be_read_is_left_blank_not_borrowed_from_another_row
     statement = read_statement([Page(number=1, width=1100, height=300, words=words)], "scan.pdf", "ocr:test", default_year=2026)
     assert statement.stated_withdrawals == Decimal("0.00")
     assert statement.stated_deposits is None
+
+
+# --------------------------------------------------------------------------- finding the clinic's memory
+
+
+def _memory_case(tmp_path, ledger_clinic: str, statement_number: str):
+    from monthend.engine import find_clinic_memory
+    from monthend.intake import Inventory, Item
+    from monthend.memory import ClinicMemory, LocalStore
+    from monthend.profile import Profile
+    from monthend.readers.words import Page, Word
+    from monthend.results import MonthResult
+    from monthend.settings import get_settings
+
+    settings = get_settings(workspace=tmp_path, use_ai=False)
+    ClinicMemory(LocalStore(tmp_path / "clinics"), "Lakeshore Clinic").save_profile(
+        Profile(clinic="Lakeshore Clinic", statement_accounts={"100-4471-882": "1000", "100-4471-890": "1010"}))
+    ledger = Ledger(file="GL_Export_Oct2026.xlsx", clinic=ledger_clinic, period_start=dt.date(2026, 10, 1),
+                    period_end=dt.date(2026, 10, 31))
+    words = [Word(text=text, x0=60.0 * i, x1=60.0 * i + 50, top=10, bottom=20)
+             for i, text in enumerate(["Operating", "account", statement_number])]
+    statement = Item(path=tmp_path / "statement.pdf", name="statement.pdf", sha="", kind="statement", read_by="text",
+                     pages=[Page(number=1, width=600, height=800, words=words)])
+    result = MonthResult(run_at=dt.datetime(2026, 11, 2, 9, 0), source=str(tmp_path))
+    memory = find_clinic_memory(settings, ledger, Inventory(source=tmp_path, items=[statement]), result)
+    return memory, [f.rule for f in result.findings]
+
+
+def test_memory_is_found_by_bank_account_when_the_export_names_the_clinic_differently(tmp_path):
+    memory, rules = _memory_case(tmp_path, ledger_clinic="Lakeshore", statement_number="100-4471-882")
+    assert memory.base == "lakeshore-clinic"
+    assert rules == ["clinic_matched_by_bank_account"]
+
+
+def test_a_clinic_with_no_memory_says_it_starts_fresh(tmp_path):
+    memory, rules = _memory_case(tmp_path, ledger_clinic="Harbourview Clinic", statement_number="200-9999-001")
+    assert memory.base == "harbourview-clinic"
+    assert rules == ["no_earlier_month"]
+
+
+def test_the_named_clinic_is_used_when_it_has_memory(tmp_path):
+    memory, rules = _memory_case(tmp_path, ledger_clinic="Lakeshore Clinic", statement_number="999-0000-000")
+    assert memory.base == "lakeshore-clinic" and rules == []
+
+
+def test_an_overdrawn_balance_is_read_as_negative():
+    from decimal import Decimal
+
+    from monthend.money import is_printed_amount, parse_money
+    from monthend.readers.statement import read_statement
+    from monthend.readers.words import Page
+
+    for text in ("-1,867.18", "1,867.18-", "(1,867.18)"):
+        assert is_printed_amount(text) and parse_money(text) == Decimal("-1867.18")
+    words = []
+    words += _row(0, (40, "Operating"), (130, "account"), (200, "100-4471-882"))
+    words += _row(40, (40, "Opening"), (110, "balance"), (900, "$500.00"))
+    words += _row(80, (40, "Date"), (120, "Description"), (600, "Withdrawals"), (760, "Deposits"), (920, "Balance"))
+    words += _row(120, (40, "Oct"), (75, "27"), (120, "TRANSFER"), (200, "TO"), (240, "100-4471-801"), (608, "2,000.00"), (904, "-1,500.00"))
+    words += _row(160, (40, "Oct"), (75, "29"), (120, "MERCHANT"), (210, "SETTLEMENT"), (752, "1,800.00"), (920, "300.00"))
+    words += _row(200, (40, "Closing"), (110, "balance"), (900, "$300.00"))
+    statement = read_statement([Page(number=1, width=1100, height=300, words=words)], "s.pdf", "text", default_year=2026)
+    assert [line.amount for line in statement.lines] == [Decimal("-2000.00"), Decimal("1800.00")]
+    assert statement.lines[0].balance == Decimal("-1500.00") and statement.gaps == []
