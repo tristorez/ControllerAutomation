@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import io
+import re
 from pathlib import Path
 
 from reportlab.lib import colors
@@ -166,8 +167,12 @@ def _table(rows: list[list], widths_in_inches: list[float], size: float, total_r
     return table
 
 
-def _short_source(text: str, limit: int = 110) -> str:
-    """Sources without their folder names, shortened to fit a cell."""
+def _short_source(text: str, limit: int = 150) -> str:
+    """Sources without their folder names, fitted to a cell.
+
+    A reference is never cut in the middle. If they do not all fit, a bank line's wording is
+    dropped first (the file and page remain), then whole references, with a count of the rest.
+    """
     pieces = []
     for piece in text.split("; "):
         if "/" in piece:
@@ -175,7 +180,18 @@ def _short_source(text: str, limit: int = 110) -> str:
             piece = (head.rsplit(" ", 1)[0] + " " if " " in head else "") + tail
         pieces.append(piece.strip())
     joined = "; ".join(pieces)
-    return joined if len(joined) <= limit else joined[: limit - 3].rstrip() + "..."
+    if len(joined) <= limit:
+        return joined
+    # A bank reference reads "Bank statement <file>, page N: <the line>". The line is already in the title.
+    pieces = [re.sub(r"^Bank statement (.+?, page \d+): .*$", r"\1", piece) for piece in pieces]
+    kept: list[str] = []
+    for index, piece in enumerate(pieces):
+        rest = len(pieces) - index - 1
+        tail = f"; +{rest} more" if rest else ""
+        if kept and len("; ".join(kept + [piece])) + len(tail) > limit:
+            return "; ".join(kept) + f"; +{len(pieces) - index} more"
+        kept.append(piece)
+    return "; ".join(kept)
 
 
 def _headline(result: MonthResult) -> str:

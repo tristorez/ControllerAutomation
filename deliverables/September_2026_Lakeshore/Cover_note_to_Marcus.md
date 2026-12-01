@@ -55,9 +55,11 @@ report total is tied back to the ledger in the workbook's Bridge tab: the ledger
 42,682.82 of vendor spend, the report shows 42,240.34, and the 442.48 between them is the lab
 invoice in item 3.
 
-Scans, phone photos and contracts were each read twice, once on the computer and once by an
-AI model, and the two readings agree. Nothing is calculated or matched by AI. The AI reading
-for the whole month cost about 25 cents.
+Scanned and photographed invoices and the contracts were each read twice, once on the
+computer and once by an AI model, and the two readings agree. The scanned payroll bank
+statement was read once, on the computer, and proven line by line by its own running balance
+and totals. Nothing is calculated or matched by AI. The AI reading for the whole month cost
+about 25 cents.
 
 Five questions are with Dana. None of them holds up this report: for each one I made an
 assumption and wrote it down (`docs/ASSUMPTIONS.md`).

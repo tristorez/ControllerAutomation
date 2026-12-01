@@ -55,7 +55,12 @@ uv run --extra ocr monthend status                         # months run so far, 
 A first run of September takes about 20 seconds and makes 11 AI calls (about 25 cents). After
 that the readings are saved and a run takes about a second.
 
-**The AI key.** Scans, phone photos and contracts get a second reading from an AI model.
+**Run September before October.** A fresh copy of the tool has no memory (the `workspace`
+folder is not in the repository). October builds on September's close, so on a new computer
+run `September_2026_Lakeshore` once first. `docs/HANDOVER.md` has the two notes to record
+after it.
+
+**The AI key.** Scanned and photographed invoices, and contracts, get a second reading from an AI model.
 Copy `.env.example` to `.env` and put an Anthropic API key in it, or paste it on the app's
 Set up page. Without a key the tool still runs, and marks those documents as read once.
 
@@ -77,10 +82,11 @@ the month's files ─► intake ─► readers ─► self-checks ─► linking
   layout are all read from the files. Files are recognised by what is in them, not by their
   names or folders.
 - **Reading is done in the cheapest way that can be proven right.** Spreadsheets and text
-  PDFs are read exactly. Scans and photos are read on the computer (OCR) and then a second
-  time by an AI model, and the two readings are compared. Contracts are read both ways too.
-  Every reading has to pass its own arithmetic: lines add up to the subtotal, tax to the
-  total, each bank line to the running balance.
+  PDFs are read exactly. Scanned and photographed invoices are read on the computer (OCR)
+  and then a second time by an AI model, and the two readings are compared. Contracts are
+  read both ways too. A scanned bank statement is read once, on the computer, and proven
+  line by line by its own running balance and totals. Every reading has to pass its own
+  arithmetic: lines add up to the subtotal, tax to the total.
 - **AI reads; it never calculates or matches.** All matching, totals and comparisons are
   ordinary code working in exact cents.
 - **Each month is built on the last.** The tool keeps, per clinic, what was open at the end
@@ -104,7 +110,7 @@ the month's files ─► intake ─► readers ─► self-checks ─► linking
 | `monthend/memory.py` | What is remembered between months, behind one storage interface. |
 | `monthend/outputs/` | The workbook, the PDF, the page previews. |
 | `app/ui.py` | The web app's screens. |
-| `tests/` | 115 tests. September is the golden month; `make_october.py` builds a second month with the situations a second month brings. |
+| `tests/` | 116 tests. September is the golden month; `make_october.py` builds a second month with the situations a second month brings. |
 | `docs/` | [`HANDOVER.md`](docs/HANDOVER.md) for Dana, [`ASSUMPTIONS.md`](docs/ASSUMPTIONS.md), [`HOSTING.md`](docs/HOSTING.md). |
 | `September_2026_Lakeshore/` | The month's files, as received. |
 

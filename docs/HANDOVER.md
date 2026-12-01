@@ -24,8 +24,17 @@ fills in is a copy.
    - If your computer does not let you install software, your IT team needs to do this step,
      or the tool can be hosted for you instead (see `HOSTING.md`).
 3. Your browser opens on the tool. Go to **Set up** and paste the AI key you were given.
-   The key lets the tool take a second reading of scans, phone photos and contracts. It is
-   saved on your computer only.
+   The key lets the tool take a second reading of scanned and photographed invoices and of
+   contracts. It is saved on your computer only.
+
+4. **Run September once.** The tool on your computer starts with no memory. October builds
+   on September's close (the six unpaid invoices, the three bank items not yet booked, the
+   lab correction, the plumbing invoice still to come), so September has to be run here
+   first. Open **Run a month**, choose **A folder on this computer**, and give it the
+   `September_2026_Lakeshore` folder that came with the tool. It takes under a minute.
+   Then, on the **Exceptions** page, set MedWaste and QF Plumbing to **Open** with your
+   notes from your October 1 email. You do this once. From then on each month builds on
+   the one before.
 
 A black window stays open while the tool runs. Leave it open. Closing it stops the tool.
 

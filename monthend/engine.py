@@ -122,6 +122,18 @@ def run_month(source: Path | str, settings: Settings, progress: Progress | None 
     result.clinic_key = memory.base
     previous = memory.previous_snapshot(result.month)
     result.previous_month = previous.month if previous else ""
+    if previous is None and not any(f.rule == "no_earlier_month" for f in result.findings):
+        # Said every time, because the cure is cheap when it is known and invisible when it is not:
+        # a later month run on a computer that never saw the earlier one starts from nothing.
+        result.findings.append(Finding(
+            rule="no_earlier_month", family="inputs", scope="month", severity="info",
+            identity=f"no_earlier_month:{memory.base}",
+            title="No earlier month is in the tool's memory for this clinic, so nothing is carried forward from an earlier close",
+            detail=("Unpaid invoices at the start of the month come from the tracking workbook, if one was sent. If an "
+                    "earlier month was closed with this tool, run that month on this computer first (or copy its "
+                    "workspace folder here), then run this month again."),
+            sources=[SourceRef(kind="file", file=ledger.file)],
+        ))
 
     profile = build_profile(ledger, remembered=memory.load_profile())
     result.profile = profile

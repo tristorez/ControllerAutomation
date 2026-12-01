@@ -278,3 +278,11 @@ def test_a_first_month_with_last_months_items_points_at_what_explains_the_openin
     assert "JE-4218" in finding.detail and "last month's open items" in finding.detail
     # The run still completes: invoices are logged and the report is built.
     assert len(alone.payables.records) == 18 and alone.report.category_rows
+
+
+def test_a_month_with_nothing_behind_it_says_so_and_the_next_one_does_not(rehearsal):
+    """Dana's own copy starts with no memory. A month run there must say it is building on nothing."""
+    first = [f for f in rehearsal.september.findings if f.rule == "no_earlier_month"]
+    assert len(first) == 1 and first[0].severity == "info"
+    assert "run that month on this computer first" in first[0].detail
+    assert not [f for f in rehearsal.october.findings if f.rule == "no_earlier_month"]

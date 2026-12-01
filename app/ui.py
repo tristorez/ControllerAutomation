@@ -197,7 +197,7 @@ def run_page() -> None:
              "anything else in the folder. Files are recognised by what is in them, not by their names or folders. "
              "The only one it cannot do without is the ledger export.")
     if not config.api_key_present:
-        st.warning("No AI key is set, so scans, photos and contracts will get a local reading only, and the results "
+        st.warning("No AI key is set, so scanned invoices, photos and contracts will get a local reading only, and the results "
                    "will say which ones. Add the key on the **Set up** page.")
 
     how = st.segmented_control("Where are the files?", ["Upload a folder", "Upload files or a zip", "A folder on this computer"],
@@ -218,7 +218,7 @@ def run_page() -> None:
         uploads = st.file_uploader("The month's files, or one zip of them", accept_multiple_files=True, key="upload-files")
 
     with st.expander("Options"):
-        use_ai = st.checkbox("Read scans, photos and contracts with AI as well as locally (recommended)",
+        use_ai = st.checkbox("Read scanned invoices, photos and contracts with AI as well as locally (recommended)",
                              value=config.api_key_present, disabled=not config.api_key_present)
         refresh = st.checkbox("Read every file again, ignoring saved readings", value=False,
                               help="Only needed if a file was replaced by a different one with the same content.")
@@ -235,6 +235,10 @@ def run_page() -> None:
         st.rerun()
 
     months = service.list_months(config)
+    if not months:
+        st.info("Nothing has been run on this computer yet. If you are picking up from an earlier close, run that "
+                "month first, so that this one can carry forward from it. September 2026 for Lakeshore is in the "
+                "`September_2026_Lakeshore` folder beside the tool.")
     if months:
         st.divider()
         st.caption("Already run: " + "; ".join(
@@ -606,9 +610,10 @@ def setup_page() -> None:
                    "Status": "ok" if check.ok else ("needs attention" if check.needed else "not needed")}
                   for check in service.environment(config)], hide_index=True, width="stretch")
     st.subheader("AI key")
-    st.write("Scans, phone photos and contracts are read twice: once on this computer and once by an AI model, and the "
-             "two readings are compared. The AI reading needs a key from Anthropic. Without one the tool still runs, and "
-             "marks those documents as read once.")
+    st.write("Scanned and photographed invoices, and contracts, are read twice: once on this computer and once by an AI "
+             "model, and the two readings are compared. (A scanned bank statement is read once and checked line by line "
+             "against its own running balance.) The AI reading needs a key from Anthropic. Without one the tool still "
+             "runs, and marks those documents as read once.")
     with st.form("key"):
         key = st.text_input("Anthropic API key", type="password", placeholder="sk-ant-...")
         if st.form_submit_button("Save the key on this computer"):

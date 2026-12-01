@@ -331,7 +331,7 @@ def environment(settings: Settings) -> list[Check]:
         Check("Python", sys.version.split()[0], sys.version_info >= (3, 11)),
         Check("Workspace folder", str(settings.workspace) + ("" if writable else " (cannot be written to)"), writable),
         Check("AI key", "found" if settings.api_key_present else
-              "not set: scans, photos and contracts will get a local reading only, and say so", settings.api_key_present),
+              "not set: scanned invoices, photos and contracts will get a local reading only, and say so", settings.api_key_present),
         Check("AI model", settings.model, True),
         Check("Portable OCR (RapidOCR)", "ready" if rapid else "not installed", rapid, needed=not tesseract),
         Check("Tesseract OCR", tesseract or "not installed (not needed when RapidOCR is ready)", bool(tesseract), needed=not rapid),
