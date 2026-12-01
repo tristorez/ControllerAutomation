@@ -53,22 +53,29 @@ MOST_FILES = 5000                                    # more than this in one cho
 # The month's three steps, in order: (screen, what the step is).
 STEPS = [("run", "Add the month's files"), ("exceptions", "Work through the exceptions"), ("review", "Review and send")]
 
-# What a status says about an exception, in the controller's words. docs/HANDOVER.md has the full table.
+# What a status says about an exception, and what happens to it after, in the controller's words.
+# {months} is the review period from the settings, such as "6 months". docs/HANDOVER.md has the full table.
 STATUS_MEANING = {
     "New": "Not looked at yet.",
     "Changed": "The figures behind it have changed since your last decision, so it needs a fresh look.",
     "Review due": "Accepted a while ago. Confirm that it still stands.",
-    "Open": "Seen, and still to fix. It comes back every month, with your note, until it is cleared.",
-    "Disputed": "Being argued with the vendor. It comes back every month, like Open.",
-    "Accepted": "Known and agreed. It stays on the list, lower down, with your note.",
-    "Resolved": "Dealt with outside the tool. It is not carried forward.",
+    "Open": "Still to fix. It comes back every month, with your note, until the month's files clear it or you "
+            "change its status.",
+    "Disputed": "Taken up with the vendor. It comes back every month, like Open.",
+    "Accepted": "Left as it is, on purpose. It moves lower down the list with your note, and asks to be confirmed "
+                "again after {months}. A price above contract stays at the top of Marcus's page.",
+    "Resolved": "Dealt with outside the tool. It is not carried forward; if the files still show it, it sits at the "
+                "bottom of the list.",
 }
+# What choosing each status does, short enough to sit under its button.
 CHOICE_CAPTIONS = {
-    "Open": "Seen, still to fix",
-    "Accepted": "Known and agreed",
-    "Disputed": "Arguing it with the vendor",
-    "Resolved": "Dealt with outside the tool",
+    "Open": "Still to fix: back every month",
+    "Accepted": "Leave as is: lower down, asked again in {months}",
+    "Disputed": "With the vendor: back every month",
+    "Resolved": "Dealt with: not carried forward",
 }
+# What no status does.
+STATUS_LIMIT = "A status changes no figure, books nothing, and does not carry out the suggested step."
 KINDS_PLURAL = {"invoice": "invoices or bills", "info": "read-mes or notes", "other": "not used"}
 STATUS_COLOUR = {"New": "orange", "Changed": "orange", "Review due": "orange", "Open": "blue", "Disputed": "violet",
                  "Accepted": "green", "Resolved": "gray"}
@@ -1015,7 +1022,7 @@ def go_to(identity: str) -> None:
 
 
 def one_at_a_time(result: MonthResult, shown: list, listed: list, notes: list, view: str):
-    """The exception on show, highlighted, with Previous and Next: what was found, what to do, the decision, its document."""
+    """The exception on show, highlighted, with Previous and Next: what was found, a suggested step, the decision, its document."""
     focus = st.session_state.get("exceptions-focus")
     index = next((position for position, f in enumerate(shown) if f.identity == focus), 0)
     finding = shown[index]
@@ -1042,17 +1049,17 @@ def one_at_a_time(result: MonthResult, shown: list, listed: list, notes: list, v
         left, right = st.columns([3, 2], gap="large")
         with left:
             if finding.status in STATUS_MEANING and finding.status != "New":
-                st.caption(f"{finding.status}: {STATUS_MEANING[finding.status]}")
+                st.caption(f"{finding.status}: {status_meaning(finding.status)}")
             if finding.detail:
                 st.markdown(md(finding.detail))
             if finding.suggestion:
-                st.info(md(finding.suggestion), title="What to do", icon=":material/lightbulb:")
+                st.info(md(finding.suggestion), title="Suggested step", icon=":material/lightbulb:")
             if finding.entry:
                 st.markdown(f"**Suggested entry**, dated {finding.entry.date:%b %d, %Y}: {md(finding.entry.memo)}")
                 st.dataframe([{"Account": name, "Debit": number(debit) or None, "Credit": number(credit) or None}
                               for name, debit, credit in finding.entry.lines], hide_index=True, placeholder="",
                              column_config={"Debit": money_column("Debit"), "Credit": money_column("Credit")})
-                st.caption("The tool never posts to the ledger: book the entry yourself once you have confirmed it.")
+                st.caption("The tool never posts to the ledger. Book the entry yourself only if you agree with it.")
             if finding.sources:
                 st.caption("Source: " + md(finding.source_text()))
             if finding in notes:
@@ -1099,13 +1106,14 @@ def decide(result: MonthResult, finding, shown: list, index: int, view: str) -> 
     gone = files_gone(result)
     with st.form(f"decide-{finding.identity}"):
         st.markdown("**Your decision**")
-        st.caption("Remembered from month to month. Your note prints beside the exception in the workbook and on the "
-                   "report.")
+        st.caption("Remembered from month to month. The status decides where the exception sits and whether it "
+                   f"comes back next month. {STATUS_LIMIT} Your note prints beside it in the workbook and on the report.")
         options = service.ALLOWED_STATUSES
+        months = plural(settings().review_months, "month")
         status = st.radio("Status", options, index=status_choice(finding), horizontal=True,
-                          captions=[CHOICE_CAPTIONS.get(option, "") for option in options],
-                          help="Open: seen, still to fix. Accepted: known and agreed; it stays visible. "
-                               "Disputed: being argued with the vendor. Resolved: dealt with outside the tool.")
+                          captions=[CHOICE_CAPTIONS.get(option, "").format(months=months) for option in options],
+                          help="\n\n".join([f"**{option}**: {status_meaning(option)}" for option in options]
+                                           + [STATUS_LIMIT]))
         note = st.text_area("Your note", value=finding.note,
                             placeholder="In your own words: what you found out, who you spoke to, what happens next.")
         if gone:
@@ -1123,6 +1131,11 @@ def decide(result: MonthResult, finding, shown: list, index: int, view: str) -> 
             elif view == "To look at":
                 message += " That was the last one to look at."
             update_month(result, message)
+
+
+def status_meaning(status: str) -> str:
+    """What a status means and what happens after it, with the review period this computer uses."""
+    return STATUS_MEANING.get(status, "").format(months=plural(settings().review_months, "month"))
 
 
 def status_choice(finding) -> int | None:
@@ -1292,9 +1305,9 @@ def report_sheet(result: MonthResult) -> None:
 
 
 def standing(finding) -> str:
-    """How an exception stands, as the report puts it: the controller's status and note, or what to do while it is new."""
+    """How an exception stands, as the report puts it: the controller's status and note, or a suggested step while it is new."""
     if finding.status == "New":
-        return finding.suggestion
+        return f"Suggested step: {finding.suggestion}" if finding.suggestion else ""
     since = f" since {_month_name(finding.first_seen)}" if finding.first_seen else ""
     return f"{finding.status}{since}." + (f" Controller's note: {finding.note}" if finding.note else "")
 

@@ -72,8 +72,8 @@ A black window stays open while the tool runs. Leave it open. Closing it stops t
    same files again takes seconds.
 3. **Work through the exceptions.** When the files are processed, the tool opens
    **Exceptions** with a line saying how it went: accounts reconciled, invoices logged, last
-   month's exceptions cleared. It shows one exception at a time: what was found, what to do
-   about it, any entry to book, and the source document beside it. Set a status, write a
+   month's exceptions cleared. It shows one exception at a time: what was found, a suggested
+   step, any entry to book, and the source document beside it. Set a status, write a
    note in your own words, and press **Save and next**. **Previous**, **Next** and the list
    at the top of the exception move between them, and the whole list is underneath. A cover
    email that came with the files (as a PDF, a text file or a saved .eml) is at the bottom
@@ -91,12 +91,16 @@ looking closer.
 | Status | Use it when | What happens after that |
 |---|---|---|
 | **Open** | You have seen it and it still needs fixing. | It comes back every month, with your note, until the month's files clear it or you close it. |
-| **Disputed** | You are arguing it with the vendor. | The same as Open. |
-| **Accepted** | It is known and agreed, such as a price difference you have decided to live with. | If the files still show it, it stays on the list, lower down, with your note, and asks to be confirmed again after six months. A price above contract is the exception: it stays at the top of Marcus's page with your note, because whether a price rise stands is his call too. A one-off item is not raised again. |
+| **Disputed** | You have taken it up with the vendor. | The same as Open. |
+| **Accepted** | You are leaving it as it is, on purpose, such as a price difference you have decided to live with. | If the files still show it, it stays on the list, lower down, with your note, and asks to be confirmed again after six months. A price above contract is the exception: it stays at the top of Marcus's page with your note, because whether a price rise stands is his call too. A one-off item is not raised again. |
 | **Resolved** | It was dealt with outside the tool, such as a credit received. | It is not carried forward. If the files still show it, it stays at the bottom of the list, marked Resolved. |
 
 Things to know:
 
+- **A status is a record of your decision, not an action.** It decides where the item sits
+  and whether it comes back next month. It changes no figure, books nothing, and does not
+  carry out the suggested step: Accepted means "known, and left as it is", not "done what
+  the tool suggested". The suggested step is only a suggestion; you decide what to do.
 - **A note never changes a number.** If you agreed a price with a vendor by phone, write
   that in the note. The item still shows as above contract, in red on Marcus's page as a
   price rise without a signed amendment, until a signed amendment is in the contracts

@@ -378,7 +378,8 @@ def _report_tab(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -> N
     for number, finding in enumerate(report.exceptions, 1):
         _put(sheet, row_number, 1, f"{number}. {finding.title}", wrap=True)
         _put(sheet, row_number, 6, finding.source_text(), wrap=True)
-        _put(sheet, row_number, 7, _status_text(finding) or finding.suggestion, wrap=True)
+        _put(sheet, row_number, 7, _status_text(finding)
+             or (f"Suggested step: {finding.suggestion}" if finding.suggestion else ""), wrap=True)
         row_number += 1
     _widths(sheet, [44, 16, 16, 16, 16, 46, 60])
     sheet.page_setup.orientation = "landscape"
@@ -401,7 +402,7 @@ def _status_text(finding) -> str:
 
 
 def _exceptions_tab(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -> None:
-    style.apply(sheet, 1, ["#", "Kind", "On Marcus's report?", "What was found", "Detail", "What to do", "Amount", "Source",
+    style.apply(sheet, 1, ["#", "Kind", "On Marcus's report?", "What was found", "Detail", "Suggested step", "Amount", "Source",
                            "Status", "Controller's note", "First raised"])
     row_number = 2
     for number, finding in enumerate(result.report.exceptions + result.report.notes, 1):

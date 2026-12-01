@@ -543,7 +543,7 @@ def _excluded_but_booked(doc: InvoiceDoc, posting: Posting, record: InvoiceRecor
         facts={"total": str(posting.total)}, amount=posting.total,
         title=f"{record.vendor} {doc.number} was excluded, but it is still in the ledger (entry {posting.entry}, {fmt(posting.total)})",
         detail="It is left out of this month's spend. The ledger entry needs reversing so the books agree.",
-        suggestion="Book the reversing entry.",
+        suggestion="The suggested entry would take it out of the ledger.",
         entry=SuggestedEntry(date=ledger.period_end, memo=f"Reverse {doc.number}: excluded", lines=lines,
                              reason="Document excluded by the controller."),
         sources=[doc.ref(), posting.ref()],
@@ -568,7 +568,8 @@ def _excluded_but_paid(doc: InvoiceDoc, posting: Posting, record: InvoiceRecord,
         title=(f"{record.vendor} {doc.number} was excluded, but it was paid straight from the bank "
                f"(ledger entry {posting.entry}, {fmt(posting.total)})"),
         detail="It is left out of this month's spend. The cost is still in the ledger, and the money has left the bank.",
-        suggestion="Ask the vendor for a refund, and book the entry so the cost is out of expense until it arrives.",
+        suggestion=("A refund from the vendor may be due. The suggested entry would keep the cost out of expense until it "
+                    "arrives."),
         entry=SuggestedEntry(date=ledger.period_end, memo=f"{doc.number}: excluded, refund due", lines=lines,
                              reason="Document excluded by the controller; it had been paid straight from the bank."),
         sources=[doc.ref(), posting.ref()],
@@ -671,7 +672,8 @@ def _awaited(doc: InvoiceDoc, why_not: str, awaiting: list[tuple[str, str, Decim
             title=(f"{vendor}: the invoice that has now arrived totals {fmt(doc.total)}, but {fmt(total)} was booked "
                    f"and paid in {_named(month)} (ledger entry {entry})"),
             detail=f"A difference of {fmt(abs((doc.total or ZERO) - total))}. The spend counted in {_named(month)} came from the ledger entry.",
-            suggestion="Ask the vendor for a refund or a further invoice, and correct the ledger for the difference.",
+            suggestion=("Check with the vendor which amount is right. A refund, a further invoice or a ledger correction "
+                        "for the difference may follow."),
             sources=sources,
         ))
         return f"This is the invoice for ledger entry {entry}, booked in {_named(month)}; its total differs from what was booked."
@@ -863,7 +865,7 @@ def _compare_with_ledger(doc: InvoiceDoc, posting: Posting, record: InvoiceRecor
                     f"Invoice: before tax {fmt(doc.subtotal)}, tax {fmt(doc.tax_total)}, total {fmt(doc.total)}."
                     + (" The invoice total is not readable on the document and was worked out from its line items."
                        if any("total" in c for c in doc.computed) else "")),
-            suggestion="Book the correcting entry, so payables and the expense agree with the invoice.",
+            suggestion="If the invoice is right, the suggested entry would bring payables and the expense into line with it.",
             entry=SuggestedEntry(date=ledger.period_end, memo=f"Correct {doc.number} to the invoice amount", lines=lines,
                                  reason="Ledger and invoice differ."),
             sources=[doc.ref(), posting.ref()],
@@ -887,7 +889,8 @@ def _not_in_ledger(doc: InvoiceDoc, record: InvoiceRecord, ledger: Ledger, profi
         facts={"total": str(doc.total)}, amount=abs(doc.total) if doc.total is not None else None,
         title=f"{record.vendor} {doc.number}: this {'credit note' if doc.kind == 'credit_note' else 'invoice'} for {fmt(doc.total)} is not in the ledger",
         detail=" ".join(part for part in (f"Dated {doc.date:%b %d, %Y}." if doc.date else "", hint) if part),
-        suggestion="Enter it, or exclude it with a reason if it should not be here.",
+        suggestion=("If it belongs to this month, the suggested entry would record it. If it does not, it can be left out "
+                    "with a reason."),
         entry=SuggestedEntry(date=doc.date or ledger.period_end, memo=f"Invoice {doc.number}", lines=lines,
                              reason="Invoice on file, not in the ledger."),
         sources=[doc.ref()],
@@ -947,7 +950,8 @@ def _duplicate_postings(postings: list[Posting], result: Payables, ledger: Ledge
                     detail=f"{fmt(first.total)} and {fmt(posting.total)}." + (
                         " It is counted once in the log and the report, and is not on the unpaid list a second time; "
                         "the ledger's payables are overstated by the second entry until it is reversed." if same else ""),
-                    suggestion="Reverse the second entry." if same else "Reverse one of the two entries.",
+                    suggestion=("If it is the same invoice, the second entry would need reversing." if same else
+                                "If it is the same invoice, one of the two would need reversing."),
                     entry=entry,
                     sources=[first.ref(), posting.ref()],
                 ))
@@ -1121,7 +1125,7 @@ def _payment_differs(payment: Payment, named: list[_Target], owed: Decimal) -> F
     already = [t for t in named if t.outstanding <= 0 and t.total > 0]
     if already and difference > 0:
         title = f"{payment.payee}: payment of {fmt(payment.amount)} (ledger entry {payment.entry}) is for {names}, already paid in full"
-        suggestion = "This looks like a duplicate payment. Ask the vendor for a refund or a credit."
+        suggestion = "This may be a duplicate payment. If it is, the vendor owes a refund or a credit."
     elif difference < 0:
         title = f"{payment.payee}: payment of {fmt(payment.amount)} (ledger entry {payment.entry}) is {fmt(-difference)} short of {names}"
         suggestion = "Confirm whether a discount or credit was agreed; otherwise the balance is still owed."
@@ -1167,7 +1171,7 @@ def _roll_forward(result: Payables, ledger: Ledger, carried: list[OpenCorrection
                 identity=f"invoice_overdue:{vendor_key(item.vendor)}:{norm_number(item.number)}",
                 facts={"total": str(item.total)}, amount=item.total,
                 title=f"{item.vendor} {item.number}: {fmt(item.total)} is unpaid and {days} days past its due date ({item.due:%b %d})",
-                suggestion="Pay it, or note why it is being held.",
+                suggestion="It may still need paying. If it is being held on purpose, a note can say why.",
                 sources=[SourceRef(kind="memory", locator=item.origin)] if item.origin else [],
             ))
     if result.unexplained != ZERO:

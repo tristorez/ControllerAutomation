@@ -46,7 +46,11 @@ def main(argv: list[str] | None = None) -> int:
 
     note = commands.add_parser("note", parents=[common], help="Record the controller's status and note for an exception.")
     note.add_argument("exception", help="Its number in the latest run's list, or a few words from its title.")
-    note.add_argument("--status", choices=["Open", "Accepted", "Disputed", "Resolved"], default="Open")
+    note.add_argument("--status", choices=["Open", "Accepted", "Disputed", "Resolved"], default="Open",
+                      help="Open: still to fix, back every month. Disputed: with the vendor, back every month. "
+                           "Accepted: left as it is, lower down the list, asked again after the review period. "
+                           "Resolved: dealt with, not carried forward. A status changes no figure and does not "
+                           "carry out the suggested step.")
     note.add_argument("--note", default="", help="The controller's note, in her words.")
     note.add_argument("--by", default="", help="Who is recording it (defaults to the signed-in user).")
 
@@ -403,7 +407,7 @@ def print_result(result: MonthResult, show_all: bool = False) -> None:
         if finding.detail:
             print(f"     {finding.detail}")
         if finding.suggestion:
-            print(f"     What to do: {finding.suggestion}")
+            print(f"     Suggested step: {finding.suggestion}")
         if finding.entry:
             for account_name, debit, credit in finding.entry.lines:
                 side = f"Dr {fmt(debit)}" if debit else f"    Cr {fmt(credit)}"

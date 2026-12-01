@@ -630,7 +630,7 @@ def _ambiguous(rec: AccountRec, what: str, source: SourceRef) -> Finding:
         identity=f"ambiguous_group:{rec.bank_account}:{slug(what)}",
         title=f"{rec.title}: more than one combination could make up {what}",
         detail="Several different sets of lines add up to this amount, so I did not choose between them.",
-        suggestion="Tick this one by hand.",
+        suggestion="Which lines make it up needs settling by hand.",
         sources=[source],
     )
 
@@ -842,7 +842,7 @@ def _leftovers(state: _State, statement: BankStatement, ledger: Ledger, rec: Acc
             else:
                 detail = (f"{line.date:%b %d} {line.description} on the bank; {entry.payee}, {entry.memo} in the ledger. "
                           f"Same payee and date, different amount (difference {fmt(difference)}).{swapped}")
-                suggestion = "One of the two is wrong. Check the source document and correct the ledger entry if needed."
+                suggestion = "One of the two is probably wrong. The source document should show which."
             rec.findings.append(Finding(
                 rule="bank_amount_differs", family="bank", scope="document",
                 identity=f"bank_amount_differs:{rec.bank_account}:{entry.entry}",
@@ -862,12 +862,12 @@ def _leftovers(state: _State, statement: BankStatement, ledger: Ledger, rec: Acc
                 amount=abs(line.amount),
                 title=f"{rec.title}: {line.description} {fmt(abs(line.amount))} from {line.date:%b %d} is still not in the ledger",
                 detail=f"First reported in {line.carried_from}. It has not been booked since.",
-                suggestion="Book the entry suggested when it was first reported.",
+                suggestion="If it is still unbooked for a reason, a note can say so. Otherwise the suggested entry would book it.",
                 entry=_suggest_entry(line, rec, state.chart, state.history),
                 sources=[SourceRef(kind="memory", locator=line.carried_from)],
             ))
             continue
-        duplicate_hint, what_to_do = "", "Book the suggested entry once you have confirmed it."
+        duplicate_hint, what_to_do = "", "Once the line is confirmed, the suggested entry would book it."
         twin = next((other for other in matched_payments if other.description == line.description
                      and other.amount == line.amount and abs((other.date - line.date).days) <= 7), None)
         if twin is not None and line.amount < 0:
@@ -905,7 +905,8 @@ def _leftovers(state: _State, statement: BankStatement, ledger: Ledger, rec: Acc
                 amount=abs(entry.amount),
                 title=f"{rec.title}: {what} has still not reached the bank",
                 detail=f"Outstanding since {first_open} ({entry.date:%b %d}, {entry.memo}).",
-                suggestion="Check whether the payment was sent or the deposit was made; void and reissue if it was lost.",
+                suggestion=("Check whether the payment was sent or the deposit was made. If it was lost, it may need voiding "
+                            "and reissuing."),
                 sources=[entry.ref()],
             ))
         elif timing:
@@ -931,7 +932,7 @@ def _leftovers(state: _State, statement: BankStatement, ledger: Ledger, rec: Acc
                 detail=f"Dated {entry.date:%b %d} ({entry.memo}). {why}",
                 suggestion=("Find the deposit slip and check with the bank. If the deposit was never made, the cash and "
                             "cheques need finding." if entry.amount > 0 else
-                            "Confirm the payment was sent; if it was not, reverse the entry."),
+                            "Check the payment was sent. If it was not, the entry would need reversing."),
                 sources=[entry.ref()],
             ))
         else:
@@ -945,7 +946,7 @@ def _leftovers(state: _State, statement: BankStatement, ledger: Ledger, rec: Acc
                 detail=(f"Dated {entry.date:%b %d} ({entry.memo}). "
                         + ("It falls where statement lines are missing, and the missing amounts do not add up to the ledger entries there."
                            if in_gap else "No bank line matches it.")),
-                suggestion="Confirm the transaction happened; reverse the entry if it did not.",
+                suggestion="Check the transaction happened. If it did not, the entry would need reversing.",
                 sources=[entry.ref()],
             ))
 
@@ -1187,7 +1188,8 @@ def link_across_accounts(accounts: list[AccountRec]) -> None:
                     detail=(f"The same amount is unbooked on {here.title} and outstanding in the ledger on {there.title} "
                             f"({entry.payee}, {entry.memo}, {entry.date:%b %d}). It is one transaction booked to the wrong "
                             "bank account."),
-                    suggestion="Book the entry below to move it to the right account. Both accounts then reconcile without it.",
+                    suggestion=("The suggested entry would move it to the right account. Both accounts would then reconcile "
+                                "without it."),
                     entry=SuggestedEntry(date=line.date, memo=f"Reclassify {entry.entry}: {entry.payee} went through {here.title}",
                                          lines=lines, reason="Booked against the wrong bank account."),
                     sources=[SourceRef(kind="bank", file=here.statement_file, page=line.page,

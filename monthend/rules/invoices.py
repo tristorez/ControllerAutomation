@@ -74,7 +74,7 @@ def split_duplicates(documents: list[InvoiceDoc]) -> tuple[list[InvoiceDoc], lis
                 title=(f"{doc.vendor} {doc.number}: two documents carry this number with different totals "
                        f"({fmt(twin.total)} in {twin.file}, {fmt(doc.total)} in {doc.file})"),
                 detail=f"{twin.file} was counted. The other may be a revised invoice.",
-                suggestion="Ask the vendor which one stands, and exclude the other.",
+                suggestion="Ask the vendor which one stands. The other can then be left out with a reason.",
                 sources=[twin.ref(), doc.ref()],
             ))
     return kept, findings
@@ -170,7 +170,8 @@ def invoice_findings(
                 title=(f"{who}: addressed to a different clinic" + (
                     ", but entered in this clinic's ledger" if booked_here else "; set aside and not counted")),
                 detail=f"Bill-to reads: \"{doc.bill_to}\". This month is for {profile.clinic}.",
-                suggestion=("Exclude it with a reason; the tool will then suggest the reversing entry." if booked_here
+                suggestion=("If it is not this clinic's, leaving it out with a reason makes the tool suggest the reversing "
+                            "entry." if booked_here
                             else "Pass it to the clinic it belongs to."),
                 sources=[doc.ref()],
             ))
@@ -272,7 +273,7 @@ def invoice_findings(
                     facts={"months": str(months), "amount": str(line.amount)}, amount=abs(line.amount),
                     title=f"{who}: {fmt(line.amount)} covers {months} months, not just this one",
                     detail=f"\"{line.description}\". Booked in full this month, it overstates this month's spend.",
-                    suggestion=(f"Book it as a prepaid expense and expense {fmt(line.amount / months)} a month over the "
+                    suggestion=(f"It could be booked as a prepaid expense, at {fmt(line.amount / months)} a month over the "
                                 f"{months} months it covers."),
                     sources=[doc.ref()],
                 ))
@@ -412,7 +413,7 @@ def _against_vendor_statements(documents: list[InvoiceDoc], payables: Payables) 
                     facts={"amount": str(amount)}, amount=amount,
                     title=f"{doc.vendor} {printed}: on the vendor's statement ({fmt(amount)}) but not in the folder or the ledger",
                     detail=f"{doc.file} lists it as owing at {when}. Nothing in this month's files or the ledger records it.",
-                    suggestion="Ask the vendor for the invoice. If the goods or service came this month, it is a cost to accrue.",
+                    suggestion="Ask the vendor for the invoice. If the goods or service came this month, it may be a cost to accrue.",
                     sources=[doc.ref(printed)],
                 ))
             elif record is not None and record.payments and record.outstanding <= ZERO:

@@ -622,7 +622,8 @@ def _earlier_open_items(memory: ClinicMemory, result: MonthResult, decisions: di
                 rule="still_open_from_earlier", family="review", scope="document",
                 identity=memo.identity, carried_hash=memo.facts_hash,
                 title=f"Still open from {raised}: {memo.title}",
-                suggestion="Deal with it, or set its status to Resolved or Accepted with a note.",
+                suggestion=("It comes back every month until the files clear it, or until it is marked Resolved, or Accepted "
+                            "with a note."),
                 sources=[SourceRef(kind="memory", locator=raised)],
             )
             reminder.first_seen = memo.first_seen
@@ -798,8 +799,8 @@ def _unsigned_amendment_findings(contracts: list[Contract], result: MonthResult)
                     f"The contract says: \"{contract.change_rule}\"" if contract.change_rule else "",
                     f"The price in force stays {in_force.amount:,.2f}." if in_force else "",
                 ) if part),
-                suggestion=("Get it signed and dated by both parties and put the signed copy in the contracts folder. "
-                            "If this copy is signed, check that the signatures and the date are legible on it."),
+                suggestion=("If it is meant to stand, a copy signed and dated by both parties belongs in the contracts "
+                            "folder. If this copy is signed, check that the signatures and the date are legible on it."),
                 sources=[SourceRef(kind="file", file=term.file or contract.file, page=term.page, locator=term.label)],
             ))
 

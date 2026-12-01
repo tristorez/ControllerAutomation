@@ -209,7 +209,7 @@ def _row_findings(row: ContractRow, contract: Contract | None, tab: ContractVend
                 facts={"contract": str(row.contract_amount)}, amount=row.contract_amount,
                 title=f"{name}: no invoice this month (contract price {fmt(row.contract_amount)})",
                 detail="The service is under contract, so this cost is still to come.",
-                suggestion="Ask the vendor for the invoice, and accrue the contract amount if the month is closing.",
+                suggestion="Ask the vendor for the invoice. If the service was provided this month, the contract amount may need accruing.",
                 sources=row.sources[:1],
             ))
         row.note = "No invoice received this month."
@@ -226,7 +226,7 @@ def _row_findings(row: ContractRow, contract: Contract | None, tab: ContractVend
             identity=f"contract_billed_twice:{key}:{month}",
             facts={"invoices": ",".join(r.number for r in recs)}, amount=sum((r.subtotal or ZERO for r in recs), ZERO),
             title=f"{name}: {len(recs)} invoices cover {month} ({', '.join(r.number for r in recs)})",
-            suggestion="Confirm with the vendor which one stands, and ask for a credit for the other.",
+            suggestion="Check with the vendor whether both stand. If only one does, a credit for the other is due.",
             sources=[ref for r in recs for ref in r.sources()[:1]],
         ))
 
@@ -286,7 +286,8 @@ def _row_findings(row: ContractRow, contract: Contract | None, tab: ContractVend
                    + f"invoiced {fmt(row.invoiced)} against a contract price of {fmt(row.contract_amount)} "
                    f"({fmt(row.variance)} above)"),
             detail=(on_file + (f" {extras}" if extras else "") + running).strip(),
-            suggestion="Get a signed amendment, or ask the vendor to bill at the contract price and credit the difference.",
+            suggestion=("If the new price was agreed, a signed amendment would settle it. If it was not, the vendor could be "
+                        "asked to bill at the contract price and credit the difference."),
             sources=row.sources,
         ))
     else:
@@ -302,7 +303,8 @@ def _row_findings(row: ContractRow, contract: Contract | None, tab: ContractVend
                    f"({fmt(-row.variance)} below)"),
             detail=((f"{row.term_label} raised the price and the vendor has billed the old amount. " if amendment else "")
                     + "A catch-up invoice is likely." + running),
-            suggestion=f"Accrue {fmt(-row.variance)} so the month shows the contract cost, and expect the difference on a later invoice.",
+            suggestion=(f"If the contract price is in force, an accrual of {fmt(-row.variance)} would bring the month to the "
+                        "contract cost. The difference may come on a later invoice."),
             sources=row.sources,
         ))
 
@@ -355,7 +357,7 @@ def key_date_findings(contracts: list[Contract], period_end: dt.date) -> list[Fi
                    f"by {deadline:%b %d, %Y}"),
             detail=(f"{contract.notice_days} days' notice is required. "
                     + (f"The price in force is {fmt(current.amount)} a month." if current else "")),
-            suggestion="Decide before the notice date whether to renew, renegotiate or give notice.",
+            suggestion="Whether to renew, renegotiate or give notice needs deciding before the notice date.",
             sources=[contract.ref()],
         ))
     return findings
@@ -408,8 +410,8 @@ def price_notices(papers: list[tuple[str, str]], contracts: list[Contract], peri
             title=(f"{contract.vendor}: a letter announces a new price of {fmt(new)} a month"
                    + (f" from {start:%b %d, %Y}" if start else "")),
             detail=" ".join(detail),
-            suggestion=("Decide whether to accept the new price or give notice. If accepted, a copy of the amendment "
-                        "signed by both parties belongs in the contracts folder."),
+            suggestion=("The choice is between accepting the new price and giving notice. If it is accepted, a copy of the "
+                        "amendment signed by both parties belongs in the contracts folder."),
             sources=[SourceRef(kind="file", file=name)],
             for_marcus=True,
         ))
