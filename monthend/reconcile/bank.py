@@ -18,6 +18,7 @@ confirmed in total against the statement's own totals, and marked as not ticked 
 from __future__ import annotations
 
 import datetime as dt
+import re
 from decimal import Decimal
 from itertools import combinations
 from typing import Literal
@@ -35,6 +36,24 @@ NAME_OK = 0.6             # payee score needed to call two names the same
 MAX_GROUP = 4             # most lines in a grouped match
 MAX_POOL = 14             # most candidates searched for a group
 IN_TRANSIT_DAYS = 5       # a ledger entry this close to month-end is normal timing
+CHEQUE_WINDOW = (-3, 180) # a cheque can be cashed months after it is written; it is stale after six
+_CHEQUE = re.compile(r"\b(?:cheque|check|chq|cheq)\b\.?\s*(?:no\.?|number|#)?\s*(\d{3,})", re.IGNORECASE)
+
+
+def _cheque_number(text: str) -> str | None:
+    """The cheque number in a bank description or a ledger memo: 'CHEQUE 1045', 'Cheque 1045, invoice ...'."""
+    found = _CHEQUE.search(text or "")
+    return found.group(1) if found else None
+
+
+def _business_days_after(day: dt.date, end: dt.date) -> int:
+    """Weekdays after ``day`` up to and including ``end``: the bank's chances to post an item before month-end."""
+    count, current = 0, day
+    while current < end:
+        current += dt.timedelta(days=1)
+        if current.weekday() < 5:
+            count += 1
+    return count
 
 
 class RecRow(BaseModel):
@@ -116,35 +135,73 @@ def pair_accounts(statements: list[BankStatement], ledger: Ledger, known: dict[s
                   bank_accounts: list[str] | None = None) -> list[tuple[BankStatement, str | None]]:
     """Decide which ledger account each statement belongs to.
 
-    ``known`` is the mapping remembered from earlier months. Otherwise a statement is paired
-    with the ledger bank account whose name it shares a word with ("Operating account" and
-    "Operating bank account"), with equal opening balances as the tie-breaker.
+    ``known`` is the mapping remembered from earlier months, and it is used first. Any other
+    statement goes to the ledger bank account it fits best: one whose name it shares a word
+    with ("Operating account" and "Operating bank account"), whose opening balance it shares,
+    and above all whose entries its own lines repeat. Each ledger account takes one statement.
+
+    A statement is left unpaired (``None``) when every account it could fit has been taken,
+    or when its lines are plainly not in the ledger at all. That is how another clinic's
+    statement, sent by mistake, is kept out of this clinic's reconciliation: it may share a
+    bank, a holder and the word "Operating", but none of its activity is in this ledger.
     """
     known = known or {}
     candidates = bank_accounts or list(ledger.opening_balances) or [
         account for account, name in ledger.account_names.items() if "bank" in name.lower()
     ]
-    pairs: list[tuple[BankStatement, str | None]] = []
+    paired: dict[int, str] = {}
     taken: set[str] = set()
-    for statement in statements:
-        if statement.account in known and known[statement.account] in candidates:
-            pairs.append((statement, known[statement.account]))
-            taken.add(known[statement.account])
+    for index, statement in enumerate(statements):
+        account = known.get(statement.account)
+        if account in candidates and account not in taken:
+            paired[index] = account
+            taken.add(account)
+
+    options: list[tuple[float, int, str]] = []
+    for index, statement in enumerate(statements):
+        if index in paired:
             continue
-        best, best_score = None, 0.0
         for account in candidates:
-            if account in taken:
+            share = _share_in_ledger(statement, ledger, account)
+            if share is None:
                 continue
-            name = ledger.account_names.get(account, "")
-            score = payee_score(statement.label.replace("account", ""), name)
+            score = payee_score(statement.label.replace("account", ""), ledger.account_names.get(account, "")) + 2 * share
             if statement.opening is not None and ledger.opening_balances.get(account) == statement.opening:
                 score += 0.5
-            if score > best_score:
-                best, best_score = account, score
-        if best is not None:
-            taken.add(best)
-        pairs.append((statement, best))
-    return pairs
+            if score > 0:
+                options.append((score, index, account))
+    # Best fit first; of equal fits, the statement that came first, so the result never depends on chance.
+    for _, index, account in sorted(options, key=lambda option: (-option[0], option[1], option[2])):
+        if index not in paired and account not in taken:
+            paired[index] = account
+            taken.add(account)
+    return [(statement, paired.get(index)) for index, statement in enumerate(statements)]
+
+
+def _share_in_ledger(statement: BankStatement, ledger: Ledger, account: str) -> float | None:
+    """The share of the statement's lines whose amount the ledger account has too, each ledger line used once.
+
+    ``None`` when the statement plainly belongs elsewhere: it has a fair number of lines, the
+    ledger account has a fair number of entries, and almost none of them agree. A real
+    statement shares most of its amounts with its own account, even with a page missing or
+    a month of unbooked items; another account's shares next to none.
+    """
+    lines = [line for line in statement.lines if not line.carried_from]
+    if not lines:
+        return 0.0
+    entries = [line.amount for line in ledger.lines if line.account == account]
+    left: dict[Decimal, int] = {}
+    for amount in entries:
+        left[amount] = left.get(amount, 0) + 1
+    hits = 0
+    for line in lines:
+        if left.get(line.amount, 0) > 0:
+            left[line.amount] -= 1
+            hits += 1
+    share = hits / len(lines)
+    if len(lines) >= 5 and len(entries) >= 5 and share < 0.1:
+        return None
+    return share
 
 
 # --------------------------------------------------------------------------- the reconciliation
@@ -212,6 +269,7 @@ def reconcile_account(
                 last = max(bank_lines, key=lambda line: line.date)
                 rec.cleared[ledger_id] = Cleared(how="bank", date=last.date, page=last.page,
                                                  description=last.description, file=statement.file)
+    state.history = _booked_by_wording(state, ledger, ledger_account)
     _leftovers(state, statement, ledger, rec, near_misses)
     _explain_opening_difference(rec)
     _statement_findings(statement, rec, state)
@@ -271,6 +329,7 @@ class _State:
         self.bank_match: dict[str, Match] = {}
         self.ledger_match: dict[str, Match] = {}
         self.matches: list[Match] = []
+        self.history: dict[str, str] = {}
 
     def bank_is_carried(self, bank_id: str) -> bool:
         return self.bank[bank_id].carried_from is not None
@@ -294,9 +353,16 @@ class _State:
     def days(self, bank_id: str, ledger_id: str) -> int:
         return (self.bank[bank_id].date - self.books[ledger_id].date).days
 
+    def same_cheque(self, bank_id: str, ledger_id: str) -> bool:
+        number = _cheque_number(self.bank[bank_id].description)
+        entry = self.books[ledger_id]
+        return number is not None and number == _cheque_number(f"{entry.memo} {entry.payee}")
+
     def name(self, bank_id: str, ledger_id: str) -> float:
         entry = self.books[ledger_id]
         description = self.bank[bank_id].description
+        if self.same_cheque(bank_id, ledger_id):
+            return 1.0                  # 'CHEQUE 1045' names no payee, but the number is the cheque's identity
         score = payee_score(description, entry.payee, entry.memo)
         # A transfer says "transfer" on both sides and names an account number, not a payee.
         if "transfer" in description.lower() and "transfer" in f"{entry.payee} {entry.memo}".lower():
@@ -313,6 +379,8 @@ class _State:
             return False   # both were open against each other last month and did not match then
         if bank_carried or ledger_carried:
             return True    # an older open item can settle at any later date
+        if self.same_cheque(bank_id, ledger_id):
+            window = CHEQUE_WINDOW
         return window[0] <= self.days(bank_id, ledger_id) <= window[1]
 
 
@@ -581,6 +649,12 @@ def _pass_reversals(state: _State) -> None:
             second = state.bank[second_id]
             if first.amount != -second.amount or abs((second.date - first.date).days) > 7:
                 continue
+            earlier, later = sorted((first, second), key=lambda line: (line.date, line.seq))
+            if earlier.amount > 0 and "RETURN" in earlier.description.upper() and later.amount < 0:
+                state.record(Match(kind="reversal", bank_ids=[first_id, second_id], note=(
+                    f"Returned to the account on {earlier.date:%b %d} ({earlier.description}) and sent again on "
+                    f"{later.date:%b %d} ({later.description}). The two cancel out; nothing to book.")))
+                break
             words_a = {w for w in first.description.upper().split() if not any(ch.isdigit() for ch in w)}
             words_b = {w for w in second.description.upper().split() if not any(ch.isdigit() for ch in w)}
             says_so = any(key in f"{first.description} {second.description}".upper()
@@ -606,7 +680,7 @@ def _pass_near_misses(state: _State) -> list[tuple[str, str]]:
                 continue
             if (entry.amount > 0) != (line.amount > 0):
                 continue
-            if WINDOW[0] <= state.days(bank_id, ledger_id) <= WINDOW[1] and state.name(bank_id, ledger_id) >= NAME_OK:
+            if state.eligible(bank_id, ledger_id, WINDOW) and state.name(bank_id, ledger_id) >= NAME_OK:
                 wants.setdefault(bank_id, []).append(ledger_id)
     claimed: dict[str, list[str]] = {}
     for bank_id, ledger_ids in wants.items():
@@ -661,11 +735,11 @@ _ENTRY_HINTS = (
     (("interest",), True, "Interest income"),
     (("interest",), False, "Interest expense"),
     (("merchant", "fee"), False, "Merchant (card processing) fees"),
-    (("nsf",), False, "Accounts receivable (returned item)"),
-    (("returned",), False, "Accounts receivable (returned item)"),
     (("chargeback",), False, "Card settlements clearing (chargeback)"),
     (("fee",), False, "Bank charges"),
     (("charge",), False, "Bank charges"),
+    (("nsf",), False, "Accounts receivable (returned item)"),
+    (("returned",), False, "Accounts receivable (returned item)"),
 )
 
 
@@ -688,19 +762,52 @@ def _named_in_chart(label: str, chart: dict[str, str]) -> str:
     return label
 
 
-def _suggest_entry(line: BankLine, rec: AccountRec, chart: dict[str, str] | None = None) -> SuggestedEntry:
+def _suggest_entry(line: BankLine, rec: AccountRec, chart: dict[str, str] | None = None,
+                   history: dict[str, str] | None = None) -> SuggestedEntry:
     lowered = line.description.lower()
     is_deposit = line.amount > 0
     other = "Unidentified deposit (to be identified)" if is_deposit else "Unidentified payment (to be identified)"
-    for words, deposit, account in _ENTRY_HINTS:
-        if deposit == is_deposit and all(word in lowered for word in words):
-            other = _named_in_chart(account, chart or {})
-            break
+    reason = "On the bank statement but not in the ledger."
+    booked_before = (history or {}).get(_alias_key(line.description))
+    if booked_before:
+        # The ledger's own practice is the best guide: the same wording, booked by Dana, this month.
+        other = booked_before
+        reason += f" The ledger books the other '{_alias_key(line.description)}' lines this month to {booked_before}."
+    else:
+        for words, deposit, account in _ENTRY_HINTS:
+            if deposit == is_deposit and all(word in lowered for word in words):
+                other = _named_in_chart(account, chart or {})
+                break
     bank_account = f"{rec.ledger_account} {rec.ledger_account_name}".strip()
     amount = abs(line.amount)
     lines = [(bank_account, amount, ZERO), (other, ZERO, amount)] if is_deposit else [(other, amount, ZERO), (bank_account, ZERO, amount)]
     return SuggestedEntry(date=line.date, memo=f"{line.description.title()} per bank statement, {line.date:%b %d}",
-                          lines=lines, reason="On the bank statement but not in the ledger.")
+                          lines=lines, reason=reason)
+
+
+def _booked_by_wording(state: _State, ledger: Ledger, ledger_account: str) -> dict[str, str]:
+    """Bank wordings this month matched to ledger entries that all book the other side to one account.
+
+    'EFT DEPOSIT PAWSURE PET INS' matched to entries crediting 1200 Accounts receivable means
+    an unbooked Pawsure deposit belongs there too. A wording whose entries disagree, or that
+    only matched last month's items, teaches nothing.
+    """
+    legs: dict[str, list[LedgerLine]] = {}
+    for leg in ledger.lines:
+        legs.setdefault(leg.entry, []).append(leg)
+    seen: dict[str, set[str]] = {}
+    for match in state.matches:
+        if match.kind in ("gap_total", "reversal", "carry_in") or not match.bank_ids or not match.ledger_ids:
+            continue
+        wordings = {_alias_key(state.bank[i].description) for i in match.bank_ids}
+        if len(wordings) != 1:
+            continue
+        others = seen.setdefault(wordings.pop(), set())
+        for ledger_id in match.ledger_ids:
+            for leg in legs.get(state.books[ledger_id].entry, []):
+                if leg.account != ledger_account:
+                    others.add(f"{leg.account} {leg.account_name or ledger.account_names.get(leg.account, '')}".strip())
+    return {wording: next(iter(accounts)) for wording, accounts in seen.items() if wording and len(accounts) == 1}
 
 
 def _leftovers(state: _State, statement: BankStatement, ledger: Ledger, rec: AccountRec,
@@ -718,15 +825,28 @@ def _leftovers(state: _State, statement: BankStatement, ledger: Ledger, rec: Acc
                            locator=f"{line.date:%b %d} {line.description}")
         if bank_id in near_bank:
             entry = state.books[near_bank[bank_id]]
+            difference = abs(abs(line.amount) - abs(entry.amount))
+            swapped = (" The difference divides exactly by 9, the usual sign of two digits swapped."
+                       if difference and int(difference * 100) % 9 == 0 else "")
+            cheque = _cheque_number(line.description) if state.same_cheque(bank_id, entry.id) else None
+            if cheque:
+                detail = (f"Cheque {cheque} cleared on {line.date:%b %d} for {fmt(abs(line.amount))}; the ledger records it "
+                          f"as {fmt(abs(entry.amount))} ({entry.payee}, {entry.memo}). Difference {fmt(difference)}.{swapped}")
+                suggestion = (f"Look at the cheque itself (the bank can send an image). If it was written for "
+                              f"{fmt(abs(entry.amount))}, the bank cleared it for the wrong amount: ask the bank to correct it, "
+                              f"and book nothing. If it was written for {fmt(abs(line.amount))}, correct the ledger entry.")
+            else:
+                detail = (f"{line.date:%b %d} {line.description} on the bank; {entry.payee}, {entry.memo} in the ledger. "
+                          f"Same payee and date, different amount (difference {fmt(difference)}).{swapped}")
+                suggestion = "One of the two is wrong. Check the source document and correct the ledger entry if needed."
             rec.findings.append(Finding(
                 rule="bank_amount_differs", family="bank", scope="document",
                 identity=f"bank_amount_differs:{rec.bank_account}:{entry.entry}",
                 facts={"bank": str(line.amount), "ledger": str(entry.amount)},
                 amount=abs(line.amount) - abs(entry.amount),
                 title=f"{rec.title}: the bank shows {fmt(abs(line.amount))} but ledger entry {entry.entry} is {fmt(abs(entry.amount))}",
-                detail=f"{line.date:%b %d} {line.description} on the bank; {entry.payee}, {entry.memo} in the ledger. "
-                       f"Same payee and date, different amount (difference {fmt(abs(abs(line.amount) - abs(entry.amount)))}).",
-                suggestion="One of the two is wrong. Check the source document and correct the ledger entry if needed.",
+                detail=detail,
+                suggestion=suggestion,
                 sources=[source, entry.ref()],
             ))
             continue
@@ -739,7 +859,7 @@ def _leftovers(state: _State, statement: BankStatement, ledger: Ledger, rec: Acc
                 title=f"{rec.title}: {line.description} {fmt(abs(line.amount))} from {line.date:%b %d} is still not in the ledger",
                 detail=f"First reported in {line.carried_from}. It has not been booked since.",
                 suggestion="Book the entry suggested when it was first reported.",
-                entry=_suggest_entry(line, rec, state.chart),
+                entry=_suggest_entry(line, rec, state.chart, state.history),
                 sources=[SourceRef(kind="memory", locator=line.carried_from)],
             ))
             continue
@@ -759,7 +879,7 @@ def _leftovers(state: _State, statement: BankStatement, ledger: Ledger, rec: Acc
             title=f"{rec.title}: {line.description} {fmt(abs(line.amount))} on {line.date:%b %d} is on the bank but not in the ledger",
             detail=("A deposit" if line.amount > 0 else "A withdrawal") + " with no ledger entry." + duplicate_hint,
             suggestion=what_to_do,
-            entry=_suggest_entry(line, rec, state.chart),
+            entry=_suggest_entry(line, rec, state.chart, state.history),
             sources=[source],
         ))
 
@@ -772,6 +892,7 @@ def _leftovers(state: _State, statement: BankStatement, ledger: Ledger, rec: Acc
             continue   # reported once, from the bank side
         days_to_end = (period_end - entry.date).days
         what = f"ledger entry {entry.entry} ({entry.payee}, {fmt(abs(entry.amount))})"
+        timing, why = _timing(state, entry, period_end)
         if state.ledger_is_carried(ledger_id):
             rec.findings.append(Finding(
                 rule="ledger_item_still_outstanding", family="bank", scope="document",
@@ -783,14 +904,30 @@ def _leftovers(state: _State, statement: BankStatement, ledger: Ledger, rec: Acc
                 suggestion="Check whether the payment was sent or the deposit was made; void and reissue if it was lost.",
                 sources=[entry.ref()],
             ))
-        elif 0 <= days_to_end <= IN_TRANSIT_DAYS:
+        elif timing:
+            cheque = _cheque_number(f"{entry.memo} {entry.payee}")
             rec.findings.append(Finding(
                 rule="in_transit", family="bank", scope="document", severity="info",
                 identity=f"ledger_not_on_bank:{rec.ledger_account}:{entry.entry}:{entry.amount}",
                 facts={"amount": str(entry.amount)},
                 amount=abs(entry.amount),
-                title=f"{rec.title}: {what} is in the ledger but had not reached the bank by month-end",
-                detail=f"Dated {entry.date:%b %d}, {days_to_end} day(s) before month-end. Normal timing; it should appear on next month's statement.",
+                title=(f"{rec.title}: cheque {cheque} ({entry.payee}, {fmt(abs(entry.amount))}) had not been cashed by month-end"
+                       if cheque and entry.amount < 0 else
+                       f"{rec.title}: {what} is in the ledger but had not reached the bank by month-end"),
+                detail=f"Dated {entry.date:%b %d}, {days_to_end} day(s) before month-end. {why}",
+                sources=[entry.ref()],
+            ))
+        elif why:
+            rec.findings.append(Finding(
+                rule="ledger_not_on_bank", family="bank", scope="document",
+                identity=f"ledger_not_on_bank:{rec.ledger_account}:{entry.entry}:{entry.amount}",
+                facts={"amount": str(entry.amount)},
+                amount=abs(entry.amount),
+                title=f"{rec.title}: {what} is in the ledger but not on the bank statement",
+                detail=f"Dated {entry.date:%b %d} ({entry.memo}). {why}",
+                suggestion=("Find the deposit slip and check with the bank. If the deposit was never made, the cash and "
+                            "cheques need finding." if entry.amount > 0 else
+                            "Confirm the payment was sent; if it was not, reverse the entry."),
                 sources=[entry.ref()],
             ))
         else:
@@ -807,6 +944,46 @@ def _leftovers(state: _State, statement: BankStatement, ledger: Ledger, rec: Acc
                 suggestion="Confirm the transaction happened; reverse the entry if it did not.",
                 sources=[entry.ref()],
             ))
+
+
+def _usual_lag(state: _State, payee: str) -> int | None:
+    """The most business days this payee's entries took to reach the bank this month, if two or more did."""
+    lags = []
+    for match in state.matches:
+        if match.kind not in ("exact", "amount_date", "wide_window", "group") or not match.bank_ids:
+            continue
+        entries = [state.books[i] for i in match.ledger_ids]
+        if not entries or any(entry.payee != payee for entry in entries):
+            continue
+        posted = max(state.bank[i].date for i in match.bank_ids)
+        lags += [_business_days_after(entry.date, posted) if entry.date <= posted else 0 for entry in entries]
+    return max(lags) if len(lags) >= 2 else None
+
+
+def _timing(state: _State, entry: LedgerLine, period_end: dt.date) -> tuple[bool, str]:
+    """Is an entry missing from the bank at month-end ordinary timing? Returns (timing, the reason in words).
+
+    A cheque can take weeks to be cashed. Anything else is judged by how quickly the same
+    payee's entries reached the bank this month: counter deposits post the same day, so one
+    made three business days before month-end and still missing is not in transit. With no
+    such history, the calendar decides (IN_TRANSIT_DAYS).
+    """
+    days_to_end = (period_end - entry.date).days
+    if days_to_end < 0:
+        return False, ""
+    if _cheque_number(f"{entry.memo} {entry.payee}") and entry.amount < 0:
+        return days_to_end <= CHEQUE_WINDOW[1], ("An outstanding cheque is normal timing; it should clear on a later "
+                                                 "statement. A cheque not cashed within six months is stale.")
+    left = _business_days_after(entry.date, period_end)
+    lag = _usual_lag(state, entry.payee)
+    if lag is not None:
+        if left <= lag + 1:
+            return True, "Normal timing; it should appear on next month's statement."
+        return False, (f"{entry.payee} entries reached the bank within {lag} business day(s) this month; this one had "
+                       f"{left} business days before month-end and is not on the statement, so it is not ordinary timing.")
+    if days_to_end <= IN_TRANSIT_DAYS:
+        return True, "Normal timing; it should appear on next month's statement."
+    return False, ""
 
 
 def _statement_findings(statement: BankStatement, rec: AccountRec, state: _State) -> None:
@@ -959,7 +1136,138 @@ def _rows(state: _State, statement: BankStatement, rec: AccountRec, near_misses:
         elif state.ledger_is_carried(ledger_id):
             row.reason = f"In the ledger since {state.carried_ledger_month[ledger_id]}, still not on the bank."
         else:
-            days_to_end = ((rec.period_end or entry.date) - entry.date).days
+            timing, _ = _timing(state, entry, rec.period_end or entry.date)
             row.reason = ("In the ledger, not yet on the bank at month-end (timing)."
-                          if 0 <= days_to_end <= IN_TRANSIT_DAYS else "In the ledger, not on the bank statement.")
+                          if timing else "In the ledger, not on the bank statement.")
         rec.rows.append(row)
+
+
+# --------------------------------------------------------------------------- across accounts
+
+
+def link_across_accounts(accounts: list[AccountRec]) -> None:
+    """A payment taken from one bank account but booked against another, paired into one exception.
+
+    It shows as an unbooked withdrawal on one account and an outstanding ledger entry on the
+    other: the same amount, the same payee, days apart. Each account reconciles with it as an
+    open item, but the fix is one reclassifying entry, so it is raised once, with that entry,
+    and not as a bank-only item on one side and normal timing on the other.
+    """
+    for here in accounts:
+        for there in accounts:
+            if here is there:
+                continue
+            for line in [line for line in here.open_bank if not line.carried_from]:
+                candidates = [entry for entry in there.open_ledger
+                              if entry.amount == line.amount and abs((line.date - entry.date).days) <= 7
+                              and payee_score(line.description, entry.payee, entry.memo) >= NAME_OK]
+                if len(candidates) != 1:
+                    continue
+                entry = candidates[0]
+                bank_side = f"bank_only:{line.account}:{line.date}:{slug(line.description)}:{line.amount}"
+                ledger_side = f"ledger_not_on_bank:{there.ledger_account}:{entry.entry}:{entry.amount}"
+                here.findings = [f for f in here.findings if f.identity != bank_side]
+                there.findings = [f for f in there.findings if f.identity != ledger_side]
+                right = f"{here.ledger_account} {here.ledger_account_name}".strip()
+                wrong = f"{there.ledger_account} {there.ledger_account_name}".strip()
+                amount = abs(line.amount)
+                lines = ([(wrong, amount, ZERO), (right, ZERO, amount)] if line.amount < 0
+                         else [(right, amount, ZERO), (wrong, ZERO, amount)])
+                here.findings.append(Finding(
+                    rule="booked_to_other_account", family="bank", scope="document",
+                    identity=f"booked_to_other_account:{line.account}:{entry.entry}",
+                    facts={"amount": str(line.amount), "bank_account": line.account, "ledger_account": there.ledger_account},
+                    amount=amount,
+                    title=(f"{line.description} {fmt(amount)} went through {here.title} on {line.date:%b %d}, but ledger "
+                           f"entry {entry.entry} books it against {there.title}"),
+                    detail=(f"The same amount is unbooked on {here.title} and outstanding in the ledger on {there.title} "
+                            f"({entry.payee}, {entry.memo}, {entry.date:%b %d}). It is one transaction booked to the wrong "
+                            "bank account."),
+                    suggestion="Book the entry below to move it to the right account. Both accounts then reconcile without it.",
+                    entry=SuggestedEntry(date=line.date, memo=f"Reclassify {entry.entry}: {entry.payee} went through {here.title}",
+                                         lines=lines, reason="Booked against the wrong bank account."),
+                    sources=[SourceRef(kind="bank", file=here.statement_file, page=line.page,
+                                       locator=f"{line.date:%b %d} {line.description}"), entry.ref()],
+                ))
+                for row in here.rows:
+                    if row.side == "bank" and row.date == line.date and row.description == line.description and row.status == "Exception":
+                        row.reason = f"Booked against {there.title} in the ledger ({entry.entry}). See the reclassifying entry."
+                for row in there.rows:
+                    if row.side == "ledger" and entry.entry in row.ledger_entries and row.status == "Exception":
+                        row.reason = f"Went through {here.title} ({line.date:%b %d} {line.description}). See the reclassifying entry."
+
+
+# --------------------------------------------------------------------------- after month-end
+
+
+def read_later_activity(path) -> list[tuple[str, dt.date, str, Decimal]]:
+    """A bank's download of recent activity (CSV): (account, date, description, signed amount) per row.
+
+    Dana may add the first days of next month to show that the items in transit went through.
+    Only a file with a date, a description and withdrawal and deposit (or debit and credit)
+    columns is read; anything else gives nothing.
+    """
+    import csv
+
+    from ..dates import parse_date
+    from ..money import parse_money
+
+    rows: list[tuple[str, dt.date, str, Decimal]] = []
+    try:
+        with open(path, newline="", encoding="utf-8-sig") as handle:
+            table = list(csv.DictReader(handle))
+    except (OSError, UnicodeDecodeError, csv.Error):
+        return rows
+    if not table:
+        return rows
+
+    def column(*words: str) -> str | None:
+        """The first column whose heading has the first word that any heading has: 'description' before 'transaction'."""
+        for word in words:
+            found = next((name for name in table[0] if name and word in name.lower()), None)
+            if found:
+                return found
+        return None
+
+    date_col, text_col = column("date"), column("description", "details", "narrative", "memo")
+    out_col, in_col = column("withdrawal", "debit"), column("deposit", "credit")
+    account_col = column("account")
+    if not (date_col and text_col and out_col and in_col) or text_col == date_col:
+        return rows
+    for row in table:
+        when = parse_date(row.get(date_col))
+        out, came_in = parse_money(row.get(out_col) or ""), parse_money(row.get(in_col) or "")
+        if when is None or (out is None and came_in is None):
+            continue
+        rows.append(((row.get(account_col) or "").strip() if account_col else "", when,
+                     (row.get(text_col) or "").strip(), (came_in or ZERO) - (out or ZERO)))
+    return rows
+
+
+def confirm_after_month(accounts: list[AccountRec], later: list[tuple[str, str, dt.date, str, Decimal]]) -> None:
+    """Say which items in transit went through in the days after month-end, from a later activity file.
+
+    ``later`` holds (file, account, date, description, signed amount). An item counts as
+    cleared when the same amount, in the same direction, reached the same account within ten
+    days of month-end. Nothing is matched or booked: it is evidence that the timing was timing.
+    """
+    used: set[int] = set()
+    for rec in accounts:
+        if rec.period_end is None:
+            continue
+        for finding in rec.findings:
+            if finding.rule != "in_transit" or finding.amount is None:
+                continue
+            entry = next((line for line in rec.open_ledger
+                          if f"ledger_not_on_bank:{rec.ledger_account}:{line.entry}:{line.amount}" == finding.identity), None)
+            if entry is None:
+                continue
+            for index, (file, account, when, description, amount) in enumerate(later):
+                if index in used or amount != entry.amount or not (rec.period_end < when <= rec.period_end + dt.timedelta(days=10)):
+                    continue
+                if account and account != rec.bank_account:
+                    continue
+                used.add(index)
+                finding.detail += (f" It went through on {when:%b} {when.day} ({description}), per "
+                                   f"{file.replace(chr(92), '/').rsplit('/', 1)[-1]}.")
+                break

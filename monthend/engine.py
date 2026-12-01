@@ -27,8 +27,8 @@ from .readers.ladder import read_documents
 from .readers.ledger import read_ledger
 from .readers.statement import read_statement
 from .readers.workbook import TrackingWorkbook, read_workbook
-from .reconcile.bank import AccountRec, pair_accounts, reconcile_account
-from .reconcile.contracts import check_contracts, key_date_findings
+from .reconcile.bank import AccountRec, confirm_after_month, link_across_accounts, pair_accounts, read_later_activity, reconcile_account
+from .reconcile.contracts import check_contracts, key_date_findings, price_notices
 from .reconcile.payables import OpenItem, build_payables, norm_number
 from .reconcile.report import build_report
 from .results import InventoryRow, MonthResult
@@ -149,6 +149,10 @@ def run_month(source: Path | str, settings: Settings, progress: Progress | None 
     second = _SecondReader(settings, cache)
     statements = _read_statements(inventory, ledger, result, second, progress)
     result.accounts = _reconcile(statements, ledger, profile, result, previous)
+    # A download of the days after month-end, if Dana added one, shows whether the items in transit went through.
+    later = [(item.name, *row) for item in inventory.of("other") if item.name.lower().endswith(".csv")
+             for row in read_later_activity(item.path) if row[1] > ledger.period_end]
+    confirm_after_month(result.accounts, later)
     for account in result.accounts:
         result.findings.extend(account.findings)
 
@@ -172,6 +176,9 @@ def run_month(source: Path | str, settings: Settings, progress: Progress | None 
     result.findings.extend(duplicate_findings)
     result.contracts = _merge_contracts(readings.contracts, memory.load_contracts(), result)
     _unsigned_amendment_findings(result.contracts, result)
+    # A vendor's letter about a new price is raised, never applied: only a signed amendment changes a price.
+    result.findings.extend(price_notices([(item.name, item.text) for item in inventory.of("other")],
+                                         result.contracts, ledger.period_end))
     # Cover emails are shown beside the results for reference. Nothing in them changes a figure.
     result.cover_notes = [(item.name, item.text) for item in inventory.of("cover_note")]
 
@@ -417,7 +424,7 @@ def _read_statements(inventory: Inventory, ledger: Ledger, result: MonthResult,
             result.findings.append(Finding(
                 rule="statement_unreadable", family="inputs", scope="month",
                 identity=f"statement_unreadable:{item.sha[:16] or item.name}",
-                title=f"A bank statement could not be read: {item.name}",
+                title=f"A bank statement could not be read: {item.name.replace(chr(92), '/').rsplit('/', 1)[-1]}",
                 detail=(trouble or item.note) + ("" if second is None or second.switched_on
                                                  else " The AI reader is switched off in settings."),
                 sources=[SourceRef(kind="file", file=item.name)],
@@ -532,6 +539,7 @@ def _reconcile(statements: list[BankStatement], ledger: Ledger, profile: Profile
                 suggestion="Add the statement to the month's folder and run again.",
                 sources=[SourceRef(kind="ledger", locator=f"account {account}")],
             ))
+    link_across_accounts(accounts)
     return accounts
 
 
@@ -542,7 +550,7 @@ def _read_workbook(inventory: Inventory, ledger: Ledger, result: MonthResult) ->
         except Exception as error:
             result.findings.append(Finding(
                 rule="workbook_unreadable", family="inputs", scope="month", identity=f"workbook_unreadable:{item.sha[:16] or item.name}",
-                title=f"The tracking workbook could not be read: {item.name}", detail=str(error),
+                title=f"The tracking workbook could not be read: {item.name.replace(chr(92), '/').rsplit('/', 1)[-1]}", detail=str(error),
                 sources=[SourceRef(kind="file", file=item.name)],
             ))
             continue

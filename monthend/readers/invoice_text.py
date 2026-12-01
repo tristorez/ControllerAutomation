@@ -22,16 +22,17 @@ from .words import Page, Word
 _NOT_A_NAME = re.compile(r"^(tax\s+)?invoice$|^your bill$|^amount due|^credit (note|memo)$|^statement|^page \d", re.IGNORECASE)
 
 _NUMBER = re.compile(
-    r"(?:invoice|bill|credit\s*(?:note|memo)|reference|document)\s*(?:number|no\.?|num\.?|#)\s*[:#]?\s*([A-Za-z0-9][A-Za-z0-9\-/]*\d[A-Za-z0-9\-/]*)",
+    r"(?:(?:invoice|bill|credit\s*(?:note|memo)|reference|document)\s*(?:number|no\.?|num\.?|#)"
+    r"|num[ée]ro\s+de\s+facture|facture\s*(?:n[o°º]\.?|#))\s*[:#]?\s*([A-Za-z0-9][A-Za-z0-9\-/]*\d[A-Za-z0-9\-/]*)",
     re.IGNORECASE,
 )
 _TAX_NUMBER = re.compile(r"\b(\d{5})\s?(\d{4})\s?R\s?T\s?([0-9O]{4})\b", re.IGNORECASE)
-_BILL_TO = re.compile(r"\b(bill(?:ed)?\s+to|invoice\s+to|sold\s+to|customer|service\s+address|client)\b", re.IGNORECASE)
+_BILL_TO = re.compile(r"\b(bill(?:ed)?\s+to|invoice\s+to|sold\s+to|customer|service\s+address|client|factur[ée]r?\s+[àa])(?=\W|$)", re.IGNORECASE)
 
-_SUBTOTAL = re.compile(r"^\s*(sub\s*-?\s*total|net amount|current charges|total before tax|amount before tax)\b", re.IGNORECASE)
+_SUBTOTAL = re.compile(r"^\s*(sub\s*-?\s*total|sous\s*-?\s*total|net amount|current charges|total before tax|amount before tax)\b", re.IGNORECASE)
 _TOTAL = re.compile(r"^\s*(total amount due|total due|balance due|amount due|invoice total|grand total|total payable|total)\b", re.IGNORECASE)
 _TAX = re.compile(r"\b(hst|gst|pst|qst|rst|tvq|tps|vat|sales tax|tax)\b", re.IGNORECASE)
-_RATE = re.compile(r"(\d{1,2}(?:\.\d{1,3})?)\s*%")
+_RATE = re.compile(r"(\d{1,2}(?:[.,]\d{1,3})?)\s*%")
 _TABLE_HEADER = {"description", "item", "items", "details", "qty", "quantity", "rate", "price", "amount", "total"}
 
 _KINDS = (
@@ -39,18 +40,52 @@ _KINDS = (
     ("statement_of_account", re.compile(r"\bstatement of account\b|\baccount statement\b", re.IGNORECASE)),
     ("reminder", re.compile(r"\b(past due|overdue|final notice|payment reminder|reminder notice)\b", re.IGNORECASE)),
     ("quote", re.compile(r"\b(quotation|quote|estimate|pro\s*-?forma)\b", re.IGNORECASE)),
-    ("receipt", re.compile(r"\b(receipt|paid in full)\b", re.IGNORECASE)),
+    ("expense_claim", re.compile(r"\b(expense claim|expense report|claim for expenses|reimbursement claim)\b", re.IGNORECASE)),
+    # "Due on receipt" is payment terms, not a receipt.
+    ("receipt", re.compile(r"(?<!on )(?<!upon )(?<!of )\breceipt\b|\bpaid in full\b", re.IGNORECASE)),
+    # Papers that come with the bills and are not bills: a packing slip, a letter to customers.
+    ("other", re.compile(r"\b(packing (?:slip|list)|delivery (?:note|slip)|bill of lading|to our valued customers|"
+                         r"dear (?:customer|client)s?|updated? banking information)\b", re.IGNORECASE)),
 )
+
+
+def split_invoices(pages: list[Page]) -> list[list[Page]]:
+    """The pages of one file, grouped one invoice to a group: a scan of several invoices fed through together.
+
+    A new invoice starts on a page that names an invoice number different from the one before,
+    once the pages before it have reached their own total. A page with no number of its own
+    (the second page of a long invoice) belongs to the invoice before it.
+    """
+    groups: list[list[Page]] = []
+    number, totalled = None, False
+    for page in pages:
+        texts = [_text(row) for row in page.rows()]
+        found = _NUMBER.search("\n".join(texts))
+        here = found.group(1).upper() if found else None
+        if groups and here and number and here != number and totalled:
+            groups.append([page])
+            number, totalled = here, False
+        else:
+            if not groups:
+                groups.append([])
+            groups[-1].append(page)
+            number = number or here
+        totalled = totalled or any(_TOTAL.match(text) for text in texts)
+    return groups or [pages]
 
 
 def read_invoice(pages: list[Page], file: str, reader: str, sha: str = "") -> InvoiceDoc:
     """Read one document. Whatever could not be read is listed in ``problems``."""
     doc = InvoiceDoc(file=file, sha=sha, reader=reader, pages=len(pages))
     rows: list[list[Word]] = [row for page in pages for row in page.rows()]
+    page_of = [number for number, page in enumerate(pages) for _ in page.rows()]
     texts = [_text(row) for row in rows]
     everything = "\n".join(texts)
 
     doc.kind = _kind(texts)
+    if doc.kind == "expense_claim":
+        _read_expense_claim(doc, pages)
+        return doc
     doc.vendor = _vendor(rows)
     doc.currency = "USD" if re.search(r"\bUSD\b|US\$|U\.S\. dollars", everything) else "CAD"
     if m := _NUMBER.search(everything):
@@ -65,7 +100,7 @@ def read_invoice(pages: list[Page], file: str, reader: str, sha: str = "") -> In
     if m := re.search(r"previous balance:?\s*(nil|none|\$?\s*[\d,]+\.\d{2})", everything, re.IGNORECASE):
         doc.previous_balance = ZERO if m.group(1).lower() in {"nil", "none"} else parse_money(m.group(1))
 
-    _table_and_totals(doc, rows, texts)
+    _table_and_totals(doc, rows, texts, page_of)
     for line in doc.lines:
         if doc.service_month is None:
             doc.service_month = _service_month(line.description, doc.date)
@@ -164,15 +199,16 @@ def _amounts(row: list[Word]) -> list[Word]:
     return [word for word in row if is_printed_amount(word.text)]
 
 
-def _table_and_totals(doc: InvoiceDoc, rows: list[list[Word]], texts: list[str]) -> None:
+def _table_and_totals(doc: InvoiceDoc, rows: list[list[Word]], texts: list[str], page_of: list[int] | None = None) -> None:
     """Find the totals block, the line items directly above it, and the amounts in it."""
 
     def is_noise(row: list[Word]) -> bool:
         """An OCR artefact: a short row of low-confidence scraps with no amount in it (a ruled line read as letters)."""
         return bool(row) and not _amounts(row) and sum(w.conf for w in row) / len(row) < 70 and len(row) <= 8
 
-    kept = [(row, text) for row, text in zip(rows, texts) if not is_noise(row)]
-    rows, texts = [row for row, _ in kept], [text for _, text in kept]
+    page_of = page_of or [0] * len(rows)
+    kept = [(row, text, page) for row, text, page in zip(rows, texts, page_of) if not is_noise(row)]
+    rows, texts, page_of = [row for row, _, _ in kept], [text for _, text, _ in kept], [page for _, _, page in kept]
 
     def ends_with_amount(row: list[Word]) -> bool:
         return bool(row) and is_printed_amount(row[-1].text)
@@ -197,6 +233,8 @@ def _table_and_totals(doc: InvoiceDoc, rows: list[list[Word]], texts: list[str])
     while first - 1 >= 0 and ends_with_amount(rows[first - 1]) and not is_totals_row(texts[first - 1]) \
             and not _is_table_header(rows[first - 1]):
         first -= 1
+    for index in _carried_over(rows, texts, page_of, first, ends_with_amount, is_totals_row):
+        doc.lines.append(_line_item(rows[index]))
     for row in rows[first:anchor]:
         doc.lines.append(_line_item(row))
 
@@ -237,6 +275,78 @@ def _table_and_totals(doc: InvoiceDoc, rows: list[list[Word]], texts: list[str])
             break
 
 
+def _read_expense_claim(doc: InvoiceDoc, pages: list[Page]) -> None:
+    """An employee's expense claim: the form on the first page, the receipts photographed behind it.
+
+    Only the form is read for amounts: the receipts are its evidence, not more spending. The
+    claimant takes the vendor's place, each claimed item is a line (tax included, as paid),
+    and an item marked as having no receipt is noted.
+    """
+    rows = pages[0].rows() if pages else []
+    texts = [_text(row) for row in rows]
+    for text in texts:
+        if m := re.match(r"^\s*(?:employee|claimant|name|submitted by)\s*:\s*(.+)$", text, re.IGNORECASE):
+            doc.vendor = m.group(1).strip()
+            break
+    doc.date = (_labelled_date(texts, r"claimed by|submitted|signed") or _labelled_date(texts, r"approved")
+                or _labelled_date(texts, r"\bdate"))
+    tax = None
+    for row, text in zip(rows, texts):
+        amounts = _amounts(row)
+        if not amounts:
+            continue
+        if re.match(r"^\s*total", text, re.IGNORECASE) or re.search(r"\btotal claimed\b", text, re.IGNORECASE):
+            doc.total = parse_money(amounts[0].text)
+            tax = parse_money(amounts[1].text) if len(amounts) > 1 else None
+            continue
+        words = [word.text for word in row if word not in amounts]
+        # What was bought and where; the GL code and the receipt column are not part of it.
+        description = " ".join(w for w in words if not re.fullmatch(r"\d{4}|attached|lost|missing|none", w, re.IGNORECASE))
+        amount = parse_money(amounts[0].text)
+        doc.lines.append(InvoiceLine(description=description, amount=amount))
+        if amount is not None and re.search(r"\b(lost|missing|no receipt)\b", text, re.IGNORECASE):
+            doc.missing_receipts.append(f"{description} ({amount:,.2f})")
+    if tax:
+        doc.taxes.append(TaxLine(label="HST on the receipts", kind="HST", amount=tax))
+    if doc.total is not None:
+        doc.subtotal = doc.total - (tax or ZERO)
+    if not doc.vendor:
+        doc.problems.append("Could not read who is claiming.")
+    if doc.total is None:
+        doc.problems.append("Could not read the total claimed.")
+    elif doc.lines_total is not None and doc.lines_total != doc.total:
+        doc.problems.append(f"The items claimed add up to {doc.lines_total:,.2f} but the total claimed reads {doc.total:,.2f}.")
+
+
+def _carried_over(rows, texts, page_of, first, ends_with_amount, is_totals_row) -> list[int]:
+    """Line items on earlier pages, when the item table runs over a page break.
+
+    The run of items above the totals starts under a table header. If that header opens a
+    later page, the same table carried on from the page before: its items sit under that
+    page's own header, followed at most by a 'continued' line or a footer.
+    """
+    found: list[int] = []
+    header = first - 1
+    while header > 0 and _is_table_header(rows[header]) and page_of[header] > 0:
+        earlier = [i for i in range(header) if page_of[i] == page_of[header] - 1]
+        if not earlier:
+            break
+        end = earlier[-1]
+        while end >= earlier[0] and not ends_with_amount(rows[end]):
+            if is_totals_row(texts[end]):
+                return found
+            end -= 1
+        start = end
+        while start >= earlier[0] and ends_with_amount(rows[start]) and not is_totals_row(texts[start]) \
+                and not _is_table_header(rows[start]):
+            start -= 1
+        if start == end or start < earlier[0] or not _is_table_header(rows[start]):
+            break
+        found = list(range(start + 1, end + 1)) + found
+        header = start
+    return found
+
+
 def _line_item(row: list[Word]) -> InvoiceLine:
     amounts = _amounts(row)
     amount_word = amounts[-1]
@@ -264,7 +374,7 @@ def _tax_line(text: str, amount: Decimal | None) -> TaxLine:
     if kind == "other" and "tps" in lowered:
         kind = "GST"
     rate_match = _RATE.search(text)
-    rate = Decimal(rate_match.group(1)) if rate_match else None
+    rate = Decimal(rate_match.group(1).replace(",", ".")) if rate_match else None   # 9,975 % in French
     if rate_match:
         label = text[: rate_match.end()].strip() + (")" if text[rate_match.end(): rate_match.end() + 1] == ")" else "")
     else:

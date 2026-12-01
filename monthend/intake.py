@@ -33,7 +33,7 @@ KIND_LABELS = {
 
 _SYSTEM_NAMES = {".ds_store", "thumbs.db", "desktop.ini"}
 _SPREADSHEETS = {".xlsx", ".xlsm"}
-_OCR_VERSION = "4"   # 4: pages turned the right way up, scanners' hidden OCR set aside, every TIFF page
+_OCR_VERSION = "5"   # 4: pages turned the right way up, scanners' hidden OCR set aside, every TIFF page; 5: French amounts (1 234,56) joined and split out
 
 
 @dataclass

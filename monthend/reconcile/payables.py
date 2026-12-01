@@ -196,6 +196,8 @@ class Payables(BaseModel):
     documents_closing: Decimal = ZERO    # sum of the unpaid list
     unexplained: Decimal = ZERO
     awaited_arrived: list[str] = Field(default_factory=list)      # ledger entries whose invoice has now turned up
+    cancelled: list[str] = Field(default_factory=list)            # entries undone by a reversing journal (both sides)
+    entered_again: dict[str, str] = Field(default_factory=dict)   # a second ledger entry for a logged invoice -> its label
     findings: list[Finding] = Field(default_factory=list)
 
 
@@ -288,6 +290,20 @@ def build_payables(
                       opening_corrections=sum((c.amount for c in carried_corrections), ZERO))
     postings, adjustments, payments, bank_legs_of = read_payables_entries(ledger, profile)
     result.postings, result.adjustments, result.payments = postings, adjustments, payments
+    reversed_pairs = _reversed_pairs(postings, adjustments)
+    cancelled = {entry for pair in reversed_pairs for entry in (pair[0].entry, pair[1].entry)}
+    result.cancelled = sorted(cancelled)
+    for posting, reversal in reversed_pairs:
+        result.findings.append(Finding(
+            rule="entry_reversed", family="ledger", scope="document", severity="info",
+            identity=f"entry_reversed:{posting.entry}",
+            title=(f"{posting.payee}: ledger entry {posting.entry} ({fmt(posting.total)}) was reversed by entry "
+                   f"{reversal.entry}, so neither is counted"),
+            detail=f"The reversing entry's memo: \"{reversal.memo}\".",
+            sources=[posting.ref(), reversal.ref()],
+        ))
+    postings = [p for p in postings if p.entry not in cancelled]
+    adjustments = [a for a in adjustments if a.entry not in cancelled]
 
     cleared: dict[str, Cleared] = {}
     for rec in recs:
@@ -297,7 +313,7 @@ def build_payables(
             if leg.id in cleared:
                 payment.cleared = cleared[leg.id]
 
-    invoices = [doc for doc in docs if doc.kind in {"invoice", "credit_note"}]
+    invoices = [doc for doc in docs if doc.kind in {"invoice", "credit_note", "expense_claim"}]
     links = _link_documents(invoices, postings, adjustments)
     paid_direct = _paid_straight_from_bank(invoices, links, ledger, profile, cleared)
 
@@ -344,8 +360,10 @@ def build_payables(
                 identity=f"paid_without_payables:{record.key}",
                 title=(f"{record.vendor} {doc.number}: paid straight from the bank (ledger entry {posting.entry}, {fmt(posting.total)}), "
                        "not entered through accounts payable"),
-                detail=("The invoice is on file and the entry agrees with it. It is counted in this month's spend "
-                        "and is not on the unpaid list."),
+                detail=((f"The invoice is in {doc.currency} ({fmt(doc.total)}); the entry names it and paid "
+                         f"CAD {fmt(posting.total)}, which is the amount counted. " if doc.currency != "CAD" else
+                         "The invoice is on file and the entry agrees with it. ")
+                        + "It is counted in this month's spend and is not on the unpaid list."),
                 sources=[doc.ref(), posting.ref()],
             ))
         elif posting and not why_not:
@@ -357,10 +375,24 @@ def build_payables(
             hint = _still_awaited(doc, awaiting, result, same_every_month)
             result.findings.append(_not_in_ledger(doc, record, ledger, profile, hint))
 
+    logged = {(vendor_key(r.vendor), norm_number(r.number)): r for r in result.records + result.set_aside if r.number}
     for posting in postings:
         if posting.entry in used_postings:
             continue
+        twin = next((logged[(vendor_key(posting.payee), norm_number(n))] for n in posting.numbers
+                     if (vendor_key(posting.payee), norm_number(n)) in logged), None)
+        if twin is not None and twin.total == posting.total:
+            # The same invoice entered again. It is counted once; the extra entry overstates payables
+            # until it is reversed, and that is what the roll-forward is told.
+            result.corrections.append(OpenCorrection(
+                key=f"twice:{twin.key}", amount=posting.total,
+                description=f"{twin.vendor} {twin.number}: entered again as ledger entry {posting.entry}",
+            ))
+            twin.notes.append(f"Entered in the ledger a second time (entry {posting.entry}); counted once.")
+            result.entered_again[posting.entry] = f"{twin.vendor} {twin.number}"
+            continue
         record = _record_from_ledger(posting, ledger)
+        logged.setdefault((vendor_key(record.vendor), norm_number(record.number)), record) if record.number else None
         result.records.append(record)
         result.findings.append(Finding(
             rule="no_invoice_on_file", family="ledger", scope="document",
@@ -378,7 +410,7 @@ def build_payables(
         _apply_adjustment(adjustment, result, carried_corrections)
 
     result.records.sort(key=lambda r: (r.date or dt.date.max, r.vendor, r.number))
-    _duplicate_postings(postings, result)
+    _duplicate_postings(postings, result, ledger, profile)
     _allocate_payments(result, payments, opening)
     _roll_forward(result, ledger, carried_corrections)
     return result
@@ -433,6 +465,13 @@ def _record_from(doc: InvoiceDoc, posting: Posting | None, ledger: Ledger, profi
     )
     if posting:
         record.gl_accounts = [leg.label for leg in posting.expense]
+        if doc.currency != "CAD" and doc.total != posting.total:
+            # Billed in another currency; what it cost is what the ledger paid in Canadian dollars.
+            record.amounts_from = "ledger"
+            record.subtotal, record.hst, record.other_tax = posting.total - posting.tax, posting.tax, ZERO
+            record.total, record.spend = posting.total, posting.spend
+            record.notes.append(f"Billed {doc.currency} {fmt(doc.total)}; paid CAD {fmt(posting.total)} "
+                                f"(ledger entry {posting.entry}: \"{posting.memo}\").")
         if posting.payee and doc.vendor and not same_vendor(doc.vendor, posting.payee) and payee_score(doc.vendor, posting.payee) < 0.5:
             record.notes.append(f"The document's vendor name reads '{doc.vendor}'; the ledger has '{posting.payee}'.")
         if doc.problems and doc.total != posting.total:
@@ -738,16 +777,20 @@ def _paid_straight_from_bank(docs: list[InvoiceDoc], links: dict[str, Posting], 
     found: dict[str, tuple[Posting, Allocation]] = {}
     taken: set[str] = set()
     for doc in docs:
-        if doc.file in links or doc.kind != "invoice" or doc.total is None or doc.total <= ZERO:
+        if doc.file in links or doc.kind not in {"invoice", "expense_claim"} or doc.total is None or doc.total <= ZERO:
             continue
-        free = [(posting, legs) for posting, legs in candidates if posting.entry not in taken and posting.total == doc.total]
         number = norm_number(doc.number)
+        free = [(posting, legs) for posting, legs in candidates if posting.entry not in taken and (
+            posting.total == doc.total
+            or (doc.currency != "CAD" and number and number in {norm_number(n) for n in posting.numbers}))]
         options = [(posting, legs) for posting, legs in free
                    if number and number in {norm_number(n) for n in posting.numbers}]
         if not options and doc.date is not None:
             options = [(posting, legs) for posting, legs in free
                        if -5 <= (posting.date - doc.date).days <= 45
-                       and (same_vendor(doc.vendor, posting.payee) or payee_score(doc.vendor, posting.payee) >= 0.5)]
+                       # An employee's claim is paid to the employee under whatever name Dana gives them.
+                       and (doc.kind == "expense_claim" or same_vendor(doc.vendor, posting.payee)
+                            or payee_score(doc.vendor, posting.payee) >= 0.5)]
         if len(options) != 1:
             continue
         posting, legs = options[0]
@@ -851,23 +894,67 @@ def _apply_adjustment(adjustment: Posting, result: Payables, carried: list[OpenC
     ))
 
 
-def _duplicate_postings(postings: list[Posting], result: Payables) -> None:
+def _duplicate_postings(postings: list[Posting], result: Payables, ledger: Ledger | None = None,
+                        profile: Profile | None = None) -> None:
     seen: dict[tuple[str, str], Posting] = {}
     for posting in postings:
         for number in posting.numbers:
             key = (vendor_key(posting.payee), norm_number(number))
             if key in seen and seen[key].entry != posting.entry:
                 first = seen[key]
+                same = first.total == posting.total
+                entry = None
+                if same and ledger is not None and profile is not None:
+                    payables_name = account_label(ledger, profile.payables_account or "") or "Accounts payable"
+                    lines = [(payables_name, posting.total, ZERO)]
+                    lines += [(leg.label, ZERO, leg.amount) for leg in posting.expense if leg.amount]
+                    if posting.tax:
+                        tax_name = account_label(ledger, profile.tax_accounts[0]) if profile.tax_accounts else "Recoverable tax"
+                        lines.append((tax_name, ZERO, posting.tax))
+                    entry = SuggestedEntry(date=ledger.period_end, memo=f"Reverse {posting.entry}: {number} entered twice",
+                                           lines=lines, reason="The same invoice entered twice.")
                 result.findings.append(Finding(
                     rule="entered_twice", family="ledger", scope="document",
                     identity=f"entered_twice:{key[0]}:{key[1]}",
                     facts={"entries": f"{first.entry},{posting.entry}"}, amount=posting.total,
                     title=f"{posting.payee} {number}: entered in the ledger twice (entries {first.entry} and {posting.entry})",
-                    detail=f"{fmt(first.total)} and {fmt(posting.total)}.",
-                    suggestion="Reverse one of the two entries.",
+                    detail=f"{fmt(first.total)} and {fmt(posting.total)}." + (
+                        " It is counted once in the log and the report, and is not on the unpaid list a second time; "
+                        "the ledger's payables are overstated by the second entry until it is reversed." if same else ""),
+                    suggestion="Reverse the second entry." if same else "Reverse one of the two entries.",
+                    entry=entry,
                     sources=[first.ref(), posting.ref()],
                 ))
             seen.setdefault(key, posting)
+
+
+_ENTRY_NUMBER = re.compile(r"\b[A-Z]{1,4}-?\d{3,}\b")
+
+
+def _reversed_pairs(postings: list[Posting], adjustments: list[Posting]) -> list[tuple[Posting, Posting]]:
+    """Entries undone by a later journal: the journal names the entry it reverses and takes off exactly its amount.
+
+    Dana enters an invoice twice, sees it, and books 'Reverse JE-4219'. Neither is then a cost
+    or a debt. Without a named entry, a reversal of the same vendor's same invoice number for
+    the same amount counts too, if the invoice was entered more than once.
+    """
+    pairs: list[tuple[Posting, Posting]] = []
+    taken: set[str] = set()
+    for adjustment in adjustments:
+        if adjustment.total >= 0 or not _ADJUSTMENT_WORDS.search(adjustment.memo or ""):
+            continue
+        named = set(_ENTRY_NUMBER.findall(adjustment.memo or ""))
+        options = [p for p in postings if p.entry not in taken and p.entry in named and p.total == -adjustment.total]
+        if not options:
+            numbers = {norm_number(n) for n in adjustment.numbers}
+            same = [p for p in postings if p.entry not in taken and p.total == -adjustment.total
+                    and vendor_key(p.payee) == vendor_key(adjustment.payee) and numbers & {norm_number(n) for n in p.numbers}]
+            options = same[1:] if len(same) > 1 else []     # the later of two entries is the one undone
+        if options:
+            posting = options[-1] if len(options) > 1 else options[0]
+            taken.add(posting.entry)
+            pairs.append((posting, adjustment))
+    return pairs
 
 
 # --------------------------------------------------------------------------- payments

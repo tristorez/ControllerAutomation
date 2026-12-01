@@ -340,6 +340,7 @@ def source_path(settings: Settings, result: MonthResult, file: str | None) -> Pa
     """Where a source document is on this computer, if it still is: this month's files first, then earlier months'."""
     if not file:
         return None
+    file = re.sub(r"#p\d+$", "", file)        # the second invoice in a file is that file, at a later page
     seen = 0
     current: MonthResult | None = result
     while current is not None and seen < 12:

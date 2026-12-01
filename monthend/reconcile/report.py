@@ -288,9 +288,16 @@ def _bridge(payables: Payables, ledger: Ledger, profile: Profile, report_spend: 
                 note=record.set_aside,
             ))
     counted = {record.posting_entry for record in payables.records + payables.set_aside}
+    for posting in payables.postings:
+        if posting.entry in payables.entered_again:
+            lines.append(BridgeLine(
+                kind="adjust", amount=-posting.spend,
+                label=(f"{payables.entered_again[posting.entry]}: entered in the ledger a second time (entry {posting.entry}); "
+                       "counted once"),
+            ))
     for adjustment in payables.adjustments:
-        if adjustment.entry in counted:
-            continue
+        if adjustment.entry in counted or adjustment.entry in payables.cancelled:
+            continue           # an entry and its reversal are both in the ledger figure, and cancel there
         lines.append(BridgeLine(
             kind="adjust", amount=-adjustment.spend,
             label=f"{adjustment.payee}: ledger entry {adjustment.entry} corrects or credits an earlier one, so it is not this month's spend",

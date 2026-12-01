@@ -17,6 +17,12 @@ ZERO = Decimal("0.00")
 # written -1,234.56, 1,234.56- or (1,234.56), as an overdrawn balance or a credit can be.
 # Strict on purpose: "100-4471-882", "13%" and "2026" must not look like money.
 _PRINTED = re.compile(r"^\(?-?\$?(?:\d{1,3}(?:,\d{3})*|\d+)\.\d{2}\)?-?$")
+# The French form, as Quebec invoices print it: 420,00 or 1 234,56 (the space may be non-breaking).
+# Exactly two digits after the comma, so it can never be an English thousands group (1,234).
+_SPACES = "  \u00a0\u202f"
+_PRINTED_FR = re.compile(r"^\(?-?(?:\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+),\d{2}(?:[ \u00a0\u202f]?\$)?\)?-?$")
+_FRENCH = re.compile(r"(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+),(\d{2})")
+_ENGLISH = re.compile(r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
 
 
 def money(value) -> Decimal:
@@ -60,7 +66,15 @@ def parse_money(text: str) -> Decimal | None:
         negative, cleaned = True, cleaned[:-1].strip()
     if cleaned.startswith("-"):
         negative, cleaned = True, cleaned[1:].strip()
-    cleaned = cleaned.replace("$", "").replace(",", "").replace(" ", "")
+    cleaned = cleaned.replace("$", "").strip(_SPACES)
+    if french := _FRENCH.fullmatch(cleaned):
+        cleaned = re.sub(f"[{_SPACES}]", "", french.group(1)) + "." + french.group(2)
+    else:
+        cleaned = re.sub(f"[{_SPACES}]", "", cleaned)
+        # Commas only as thousands separators: '1,234,56' is a misread, and it is not guessed at.
+        if not _ENGLISH.fullmatch(cleaned):
+            return None
+        cleaned = cleaned.replace(",", "")
     if not re.fullmatch(r"\d+(?:\.\d+)?", cleaned):
         return None
     try:
@@ -102,7 +116,8 @@ def is_printed_amount(token: str) -> bool:
     A minus printed as the true minus sign (U+2212), as some accounting systems and typeset
     PDFs print it, counts as a minus, as it does in ``parse_money``.
     """
-    return bool(_PRINTED.match(token.strip().replace("\u2212", "-")))
+    token = token.strip().replace("\u2212", "-")
+    return bool(_PRINTED.match(token) or _PRINTED_FR.match(token))
 
 
 def percent_of(amount: Decimal, rate_percent: Decimal | int | str) -> Decimal:

@@ -19,10 +19,10 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from ..dates import month_key
+from ..dates import month_key, parse_date
 from ..models import Contract, Finding, SourceRef
-from ..money import ZERO, fmt
-from ..names import same_vendor, vendor_key
+from ..money import ZERO, fmt, parse_money
+from ..names import plain, same_vendor, vendor_key
 from ..readers.workbook import ContractVendorRow, TrackingWorkbook
 from .payables import InvoiceRecord
 
@@ -357,5 +357,60 @@ def key_date_findings(contracts: list[Contract], period_end: dt.date) -> list[Fi
                     + (f"The price in force is {fmt(current.amount)} a month." if current else "")),
             suggestion="Decide before the notice date whether to renew, renegotiate or give notice.",
             sources=[contract.ref()],
+        ))
+    return findings
+
+
+# --------------------------------------------------------------------------- notices of a new price
+
+
+_NEW_PRICE = re.compile(r"\$\s?([\d,]+\.\d{2})\s*(?:per|a|/|each)\s*month", re.IGNORECASE)
+_FROM_DATE = re.compile(r"\b(?:from|effective|starting|beginning|as of)\s+([A-Za-z]+\.? \d{1,2},? \d{4})", re.IGNORECASE)
+_NOTICE_BY = re.compile(r"notice[^.]{0,80}?\bby\s+([A-Z][a-z]+\.? \d{1,2},? \d{4})", re.IGNORECASE)
+
+
+def price_notices(papers: list[tuple[str, str]], contracts: list[Contract], period_end: dt.date) -> list[Finding]:
+    """A contract vendor's letter announcing a new price: raised, but never applied.
+
+    Every contract here changes price only by an amendment signed by both parties, so a letter
+    is a proposal. It still matters: the new price is coming, and a renewal letter usually sets
+    a date by which notice must be given to avoid it.
+    """
+    findings: list[Finding] = []
+    for name, text in papers:
+        flat = plain(text)
+        contract = next((c for c in contracts if c.vendor and plain(c.vendor) in flat), None)
+        if contract is None:
+            continue
+        current = next((t for t in sorted(contract.terms, key=lambda t: t.effective, reverse=True)
+                        if t.effective <= period_end), None)
+        prices = [parse_money(m.group(1)) for m in _NEW_PRICE.finditer(text)]
+        new = next((p for p in prices if p is not None and (current is None or p != current.amount)), None)
+        if new is None:
+            continue
+        starts = _FROM_DATE.search(text)
+        start = parse_date(starts.group(1)) if starts else None
+        deadline_match = _NOTICE_BY.search(text)
+        deadline = parse_date(deadline_match.group(1)) if deadline_match else None
+        detail = [f"{name} says the price becomes {fmt(new)} a month" + (f" from {start:%b %d, %Y}" if start else "") + "."]
+        if current is not None:
+            detail.append(f"The contract price is {fmt(current.amount)} ({current.label}). A letter is not a signed "
+                          "amendment, so that price stays until one is signed.")
+        if deadline is not None:
+            soon = deadline <= period_end + dt.timedelta(days=15)
+            detail.append(f"Notice must reach them by {deadline:%b %d, %Y}"
+                          + (", which falls at this month-end: decide now." if soon else "."))
+        findings.append(Finding(
+            rule="price_change_notice", family="contracts", scope="document",
+            identity=f"price_change_notice:{vendor_key(contract.vendor)}:{new}",
+            facts={"new": str(new), "from": str(start or ""), "deadline": str(deadline or "")},
+            amount=new,
+            title=(f"{contract.vendor}: a letter announces a new price of {fmt(new)} a month"
+                   + (f" from {start:%b %d, %Y}" if start else "")),
+            detail=" ".join(detail),
+            suggestion=("Decide whether to accept the new price or give notice. If accepted, a copy of the amendment "
+                        "signed by both parties belongs in the contracts folder."),
+            sources=[SourceRef(kind="file", file=name)],
+            for_marcus=True,
         ))
     return findings

@@ -11,7 +11,9 @@ import statistics
 from dataclasses import dataclass, field
 from pathlib import Path
 
-_AMOUNT_INSIDE = re.compile(r"\$?\d{1,3}(?:,\d{3})*\.\d{2}(?!\d)")
+_AMOUNT_INSIDE = re.compile(r"\$?\d{1,3}(?:,\d{3})*\.\d{2}(?!\d)|(?<![\d,.])\d+,\d{2}(?![\d,.])")   # 1,234.56 or 420,00
+_GROUP = re.compile(r"^\d{3}$")
+_FRENCH_TAIL = re.compile(r"^\d{3},\d{2}$")
 
 
 @dataclass
@@ -148,6 +150,39 @@ def _rows_from_text_lines(words: list[Word]) -> list[list[Word]]:
     return rows
 
 
+def join_spaced_thousands(words: list[Word]) -> list[Word]:
+    """Put back together an amount printed with spaces between its thousands: '1 234,56'.
+
+    PDF text and OCR both split it into '1' and '234,56', and the reader would then take
+    234,56 as the amount. Joined only when the first piece is one to three digits, each next
+    piece is a group of three, the last ends in a comma and two decimals, and the gaps are
+    narrow (a space inside a number, not a gap between columns).
+    """
+    result: list[Word] = []
+    index = 0
+    while index < len(words):
+        word = words[index]
+        if re.fullmatch(r"\d{1,3}", word.text):
+            run, end = [word], index + 1
+            while end < len(words) and _GROUP.match(words[end].text) and _narrow(run[-1], words[end]):
+                run.append(words[end])
+                end += 1
+            if end < len(words) and _FRENCH_TAIL.match(words[end].text) and _narrow(run[-1], words[end]):
+                run.append(words[end])
+                result.append(Word(text=" ".join(w.text for w in run), x0=run[0].x0, x1=run[-1].x1, top=word.top,
+                                   bottom=word.bottom, conf=min(w.conf for w in run), line=word.line))
+                index = end + 1
+                continue
+        result.append(word)
+        index += 1
+    return result
+
+
+def _narrow(left: Word, right: Word) -> bool:
+    height = max(left.bottom - left.top, right.bottom - right.top, 1.0)
+    return abs(left.top - right.top) < height * 0.5 and 0 <= right.x0 - left.x1 < height * 0.6
+
+
 def split_glued_amounts(words: list[Word]) -> list[Word]:
     """Split a word that runs text and an amount together, so the amount stands alone.
 
@@ -156,7 +191,7 @@ def split_glued_amounts(words: list[Word]) -> list[Word]:
     Signs and brackets stay attached to their amount ('(1,234.56)', '1,234.56-', '1,234.56CR').
     """
     result: list[Word] = []
-    pending = list(words)
+    pending = join_spaced_thousands(list(words))
     while pending:
         word = pending.pop(0)
         text = word.text
@@ -192,11 +227,11 @@ def pdf_pages(path: Path) -> list[Page]:
     pages: list[Page] = []
     with pdfplumber.open(str(path)) as pdf:
         for number, page in enumerate(pdf.pages, 1):
-            words = [
+            words = join_spaced_thousands([
                 Word(text=w["text"], x0=float(w["x0"]), x1=float(w["x1"]),
                      top=float(w["top"]), bottom=float(w["bottom"]))
                 for w in page.extract_words(keep_blank_chars=False, use_text_flow=False)
-            ]
+            ])
             try:
                 picture = bool(page.images)
             except Exception:

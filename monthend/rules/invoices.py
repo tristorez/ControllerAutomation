@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import re
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
+
+from ..dates import parse_date
 
 from ..models import Finding, InvoiceDoc, Ledger, SourceRef
-from ..money import ZERO, fmt
+from ..money import CENT, ZERO, fmt
 from ..names import plain, same_vendor, vendor_key
 from ..profile import Profile
 from ..readers.workbook import TrackingWorkbook
@@ -17,6 +19,21 @@ _STREET = re.compile(r"\b(\d{1,5}\s+[A-Z]+(?:\s+[A-Z]+)?\s+(?:ROW|STREET|ST|ROAD
 _RISKY_NOTE = re.compile(r"do not pay|don.?t pay|void|disput|hold|duplicate|cancel|wrong|incorrect|short ?pay|credit|overcharg|not received|return", re.IGNORECASE)
 _BANK_CHANGE = re.compile(r"new bank(?:ing)? (?:details|account|information)|chang\w+ (?:of|to|in)? ?(?:our )?bank|updated (?:bank|payment|remittance) (?:details|information|instructions)|remit (?:payment )?to (?:our )?new", re.IGNORECASE)
 _LATE_FEE = re.compile(r"\blate (?:payment )?(?:fee|charge|penalt)|\binterest on (?:overdue|past due)|\boverdue (?:interest|charge|fee)|\bfinance charge", re.IGNORECASE)
+_PERIOD = re.compile(
+    r"([A-Z][a-z]{2,8}\.? \d{1,2},? \d{4})\s*(?:to|through|until|-|\u2013)\s*([A-Z][a-z]{2,8}\.? \d{1,2},? \d{4})")
+_A_YEAR = re.compile(r"\b(annual|yearly|12[- ]month|twelve[- ]month)\b", re.IGNORECASE)
+_HST_RATE = Decimal("0.13")      # Ontario
+
+
+def _announces_bank_change(text: str) -> bool:
+    """A change of banking details is announced, not denied ('we have not changed our banking details')."""
+    for match in _BANK_CHANGE.finditer(text):
+        before = text[max(0, match.start() - 30):match.start()].lower()
+        if not re.search(r"\b(not|never|no)\b|n't", before):
+            return True
+    return False
+
+
 _NOT_INVOICE = {
     "statement_of_account": "a statement of account, not an invoice",
     "reminder": "a payment reminder, not an invoice",
@@ -88,14 +105,30 @@ def invoice_findings(
 
     for doc in documents:
         record = records_by_file.get(doc.file)
-        who = f"{(record.vendor if record else doc.vendor) or doc.file} {doc.number}".strip()
+        short = doc.file.replace("\\", "/").rsplit("/", 1)[-1]
+        who = f"{(record.vendor if record else doc.vendor) or short} {doc.number}".strip()
+
+        text = texts.get(doc.file, "")
+        if _announces_bank_change(text):
+            paid_since = [payment for payment in payables.payments if doc.vendor and doc.date and payment.date >= doc.date
+                          and (same_vendor(doc.vendor, payment.payee) or vendor_key(doc.vendor) == vendor_key(payment.payee))]
+            findings.append(Finding(
+                rule="bank_details_changed", family="invoices", scope="document",
+                identity=f"bank_details_changed:{vendor_key(doc.vendor)}:{norm_number(doc.number)}",
+                title=f"{who}: {'the invoice' if doc.kind in {'invoice', 'credit_note'} else 'a letter in the folder'} announces new bank details",
+                detail=("Changed payment details are a common fraud. " + (
+                    "Paid since then: " + "; ".join(f"{fmt(p.amount)} on {p.date:%b %d} ({p.memo})" for p in paid_since)
+                    + ". Check with the vendor that it arrived." if paid_since else "")).strip(),
+                suggestion="Confirm the change by phoning the vendor on a number you already hold before paying.",
+                sources=[doc.ref()],
+            ))
 
         if doc.kind in _NOT_INVOICE:
             findings.append(Finding(
                 rule="not_an_invoice", family="invoices", scope="document",
                 severity="action" if doc.kind == "reminder" else "info",
                 identity=f"not_an_invoice:{doc.sha[:16] or doc.file}",
-                title=f"{doc.file} is {_NOT_INVOICE[doc.kind]} ({doc.vendor or 'vendor not read'}); it was not logged",
+                title=f"{short} is {_NOT_INVOICE[doc.kind]} ({doc.vendor or 'vendor not read'}); it was not logged",
                 suggestion=("Check the reminder against what has been paid." if doc.kind == "reminder" else ""),
                 sources=[doc.ref()],
             ))
@@ -106,12 +139,25 @@ def invoice_findings(
                 rule="reading_not_reliable", family="invoices", scope="document",
                 identity=f"reading_not_reliable:{doc.sha[:16] or doc.file}",
                 facts={"problems": " ".join(doc.problems)},
-                title=f"{who}: the document could not be read reliably ({doc.file})",
+                title=f"{who}: the document could not be read reliably ({short})",
                 detail=" ".join(doc.problems) + (
                     " The amounts in the log come from the ledger entry." if record and record.amounts_from == "ledger" else ""),
                 suggestion="Check this document by eye and correct the log row if needed.",
                 sources=[doc.ref()],
             ))
+
+        if doc.kind == "expense_claim":
+            if doc.missing_receipts:
+                findings.append(Finding(
+                    rule="receipt_missing", family="invoices", scope="document",
+                    identity=f"receipt_missing:{vendor_key(doc.vendor)}:{doc.sha[:16] or doc.file}",
+                    facts={"items": "; ".join(doc.missing_receipts)},
+                    title=f"{who}: the expense claim has no receipt for {'; '.join(doc.missing_receipts)}",
+                    detail="Without a receipt the expense is unsupported, and no HST can be claimed on it.",
+                    suggestion="Ask for a replacement receipt, or a note signed by the approver, and keep it with the claim.",
+                    sources=[doc.ref()],
+                ))
+            continue
 
         status = _bill_to_status(doc, profile)
         if status == "other_clinic":
@@ -127,6 +173,18 @@ def invoice_findings(
                             else "Pass it to the clinic it belongs to."),
                 sources=[doc.ref()],
             ))
+        elif status == "ours" and doc.bill_to and profile.entity:
+            first = plain(doc.bill_to.split(",")[0]).split()
+            company = [w for w in plain(profile.entity).split() if len(w) > 3 and w not in {"GROUP", "VETERINARY", "INC"}]
+            if company and set(first) & profile.clinic_words() and not set(first) & set(company):
+                findings.append(Finding(
+                    rule="billed_to_other_name", family="invoices", scope="document", severity="info",
+                    identity=f"billed_to_other_name:{vendor_key(doc.vendor)}:{norm_number(doc.number) or doc.file}",
+                    title=f"{who}: billed to \"{doc.bill_to.split(',')[0].strip()}\", not {profile.entity}",
+                    detail=f"Bill-to reads: \"{doc.bill_to}\". The address is the clinic's, so it is counted here.",
+                    suggestion=f"Ask the vendor to bill {profile.entity}: the HST is claimed in the company's name.",
+                    sources=[doc.ref()],
+                ))
         elif status == "unknown":
             findings.append(Finding(
                 rule="bill_to_not_confirmed", family="invoices", scope="document", severity="info",
@@ -137,11 +195,14 @@ def invoice_findings(
             ))
 
         if doc.currency != "CAD":
+            converted = record is not None and record.amounts_from == "ledger" and record.posting_entry
             findings.append(Finding(
-                rule="foreign_currency", family="invoices", scope="document",
+                rule="foreign_currency", family="invoices", scope="document", severity="info" if converted else "action",
                 identity=f"foreign_currency:{vendor_key(doc.vendor)}:{norm_number(doc.number)}",
-                title=f"{who}: billed in {doc.currency}; amounts are shown as printed, not converted",
-                suggestion="Enter the Canadian dollar amount actually paid.",
+                title=(f"{who}: billed in {doc.currency} ({fmt(doc.total)}); the log uses the CAD {fmt(record.total)} the "
+                       f"ledger paid (entry {record.posting_entry})" if converted else
+                       f"{who}: billed in {doc.currency}; amounts are shown as printed, not converted"),
+                suggestion="" if converted else "Enter the Canadian dollar amount actually paid.",
                 sources=[doc.ref()],
             ))
         if doc.previous_balance and doc.previous_balance > 0:
@@ -151,16 +212,6 @@ def invoice_findings(
                 facts={"previous": str(doc.previous_balance)}, amount=doc.previous_balance,
                 title=f"{who}: the bill shows an unpaid previous balance of {fmt(doc.previous_balance)}",
                 suggestion="Check last month's payment reached the vendor.",
-                sources=[doc.ref()],
-            ))
-        text = texts.get(doc.file, "")
-        if _BANK_CHANGE.search(text):
-            findings.append(Finding(
-                rule="bank_details_changed", family="invoices", scope="document",
-                identity=f"bank_details_changed:{vendor_key(doc.vendor)}:{norm_number(doc.number)}",
-                title=f"{who}: the invoice announces new bank details",
-                detail="Changed payment details on an invoice are a common fraud. ",
-                suggestion="Confirm the change by phoning the vendor on a number you already hold before paying.",
                 sources=[doc.ref()],
             ))
         late = [line for line in doc.lines if _LATE_FEE.search(line.description)]
@@ -185,6 +236,46 @@ def invoice_findings(
                 suggestion="Read the note before paying; it may change what is owed." if risky else "",
                 sources=[doc.ref()],
             ))
+        hst = [tax for tax in doc.taxes if tax.kind == "HST" and tax.amount]
+        if doc.kind == "invoice" and len(doc.taxes) == 1 and hst and doc.subtotal and doc.subtotal > 0:
+            expected = (doc.subtotal * _HST_RATE).quantize(CENT, ROUND_HALF_UP)
+            over = hst[0].amount - expected
+            if over > Decimal("0.02"):
+                findings.append(Finding(
+                    rule="tax_overcharged", family="invoices", scope="document",
+                    identity=f"tax_overcharged:{vendor_key(doc.vendor)}:{norm_number(doc.number)}",
+                    facts={"tax": str(hst[0].amount), "expected": str(expected)}, amount=over,
+                    title=f"{who}: HST of {fmt(hst[0].amount)} is more than 13% of {fmt(doc.subtotal)} ({fmt(expected)})",
+                    detail=f"{fmt(over)} too much tax is charged. Only the correct 13% can be claimed back.",
+                    suggestion="Ask the vendor for a corrected invoice before paying it.",
+                    sources=[doc.ref()],
+                ))
+        if any(tax.kind == "QST" for tax in doc.taxes):
+            qst = sum((tax.amount or ZERO for tax in doc.taxes if tax.kind == "QST"), ZERO)
+            findings.append(Finding(
+                rule="quebec_tax_charged", family="invoices", scope="document",
+                identity=f"quebec_tax_charged:{vendor_key(doc.vendor)}:{norm_number(doc.number)}",
+                facts={"qst": str(qst)}, amount=qst,
+                title=f"{who}: charges Quebec sales tax (QST/TVQ) of {fmt(qst)} to an Ontario clinic",
+                detail=("Goods delivered to Ontario carry 13% HST. QST cannot be claimed back here, so as billed it is a "
+                        "cost; only the GST is recoverable."),
+                suggestion="Ask the vendor to reissue the invoice with 13% HST.",
+                sources=[doc.ref()],
+            ))
+        for line in doc.lines:
+            months = _months_covered(line.description)
+            if months >= 3 and line.amount and abs(line.amount) >= Decimal("200"):
+                findings.append(Finding(
+                    rule="covers_several_months", family="invoices", scope="document",
+                    identity=f"covers_several_months:{vendor_key(doc.vendor)}:{norm_number(doc.number)}",
+                    facts={"months": str(months), "amount": str(line.amount)}, amount=abs(line.amount),
+                    title=f"{who}: {fmt(line.amount)} covers {months} months, not just this one",
+                    detail=f"\"{line.description}\". Booked in full this month, it overstates this month's spend.",
+                    suggestion=(f"Book it as a prepaid expense and expense {fmt(line.amount / months)} a month over the "
+                                f"{months} months it covers."),
+                    sources=[doc.ref()],
+                ))
+                break
         known = profile.vendor(record.vendor if record else doc.vendor)
         if known and known.tax_number and doc.vendor_tax_number and known.tax_number != doc.vendor_tax_number:
             findings.append(Finding(
@@ -227,6 +318,7 @@ def invoice_findings(
             sources=record.sources(),
         ))
 
+    findings.extend(_against_vendor_statements(documents, payables))
     findings.extend(_likely_duplicates(payables.records))
     findings.extend(_against_danas_log(payables.records, workbook, ledger))
 
@@ -244,6 +336,75 @@ def invoice_findings(
 
 
 # --------------------------------------------------------------------------- helpers
+
+
+_REFERENCE = re.compile(r"\b([A-Z]{1,5}-?[A-Z]{0,3}-?\d{3,}[A-Z0-9]*)\b")
+
+
+def _against_vendor_statements(documents: list[InvoiceDoc], payables: Payables) -> list[Finding]:
+    """A vendor's statement of account against the clinic's own books, invoice by invoice.
+
+    The statement says what the vendor thinks is owed. Two things matter to a controller: an
+    invoice on it that the clinic has never seen (an unrecorded cost), and an invoice the books
+    show as paid that the vendor still shows as owing (a payment that never arrived).
+    """
+    findings: list[Finding] = []
+    ours = {norm_number(r.number): r for r in payables.records + payables.set_aside if r.number}
+    opening = {norm_number(item.number): item for item in payables.opening}
+    for doc in documents:
+        if doc.kind != "statement_of_account" or not doc.vendor:
+            continue
+        charged: dict[str, tuple[str, Decimal]] = {}
+        settled: set[str] = set()
+        for line in doc.lines:
+            found = _REFERENCE.search(line.description or "")
+            if not found:
+                continue
+            number = norm_number(found.group(1))
+            amount = line.unit_price if line.unit_price is not None else line.amount
+            if re.search(r"\b(payment|paid|received|credit)\b", line.description, re.IGNORECASE):
+                settled.add(number)
+            elif amount is not None:
+                charged[number] = (found.group(1), amount)
+        when = f"{doc.date:%b %d}" if doc.date else "its date"
+        for number, (printed, amount) in charged.items():
+            if number in settled:
+                continue
+            record = ours.get(number)
+            if record is None and number not in opening:
+                findings.append(Finding(
+                    rule="statement_shows_unknown_invoice", family="payments", scope="document",
+                    identity=f"statement_shows_unknown_invoice:{vendor_key(doc.vendor)}:{number}",
+                    facts={"amount": str(amount)}, amount=amount,
+                    title=f"{doc.vendor} {printed}: on the vendor's statement ({fmt(amount)}) but not in the folder or the ledger",
+                    detail=f"{doc.file} lists it as owing at {when}. Nothing in this month's files or the ledger records it.",
+                    suggestion="Ask the vendor for the invoice. If the goods or service came this month, it is a cost to accrue.",
+                    sources=[doc.ref(printed)],
+                ))
+            elif record is not None and record.payments and record.outstanding <= ZERO:
+                paid = "; ".join(f"{fmt(a.amount)} on {a.ledger_date:%b %d} (entry {a.payment_entry})" for a in record.payments)
+                findings.append(Finding(
+                    rule="statement_shows_paid_invoice_owing", family="payments", scope="document",
+                    identity=f"statement_shows_paid_invoice_owing:{vendor_key(doc.vendor)}:{number}",
+                    facts={"amount": str(amount)}, amount=amount,
+                    title=f"{doc.vendor} {printed}: paid per the ledger, but the vendor's statement still shows it owing",
+                    detail=(f"The ledger paid it: {paid}. {doc.file} shows no payment received for it at {when}. "
+                            "The payment may not have reached the vendor."),
+                    suggestion=("Ask the vendor whether the payment arrived, and where it was sent. If the bank details were "
+                                "changed recently, treat it as a possible fraud and call the bank at once."),
+                    sources=[doc.ref(printed)] + [SourceRef(kind="ledger", locator=a.payment_entry) for a in record.payments],
+                ))
+    return findings
+
+
+def _months_covered(description: str) -> int:
+    """How many months a line says it covers: '... November 1, 2026 to October 31, 2027' is 12. One when it says nothing."""
+    match = _PERIOD.search(description)
+    if match:
+        start, end = parse_date(match.group(1)), parse_date(match.group(2))
+        if start and end and end > start:
+            return max(1, (end.year - start.year) * 12 + end.month - start.month + (1 if end.day >= start.day - 1 else 0))
+    return 12 if _A_YEAR.search(description) else 1
 
 
 def _learn_addresses(documents: list[InvoiceDoc], profile: Profile) -> None:

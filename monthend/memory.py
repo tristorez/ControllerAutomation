@@ -139,6 +139,11 @@ class Snapshot(BaseModel):
         forward has changed.
         """
         payload = self.model_dump(mode="json", exclude={"made_at", "input_hashes"})
+        # An exception's wording is not what the next month depends on: its identity, facts and
+        # status are. Titles quote file paths ('October close/bills/...'), which differ by how the
+        # files arrived, and wording changes between versions of the tool.
+        for memo in payload.get("findings", []):
+            memo.pop("title", None)
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 

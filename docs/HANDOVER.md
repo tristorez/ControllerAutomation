@@ -141,6 +141,20 @@ changes a figure. You can put a document back the same way.
 | A scanned bank statement that will not add up | Asks the AI reader for a second reading, and uses it only if it passes the same proof as any reading: every line follows the running balance, and the lines add up to the statement's totals. Otherwise it says what does not add up. |
 | No AI key, or no internet | Runs with the local reading only and marks those documents as read once. |
 | The AI reader or text recognition switched off on Set up | Does not use it at all, and says on each document that it was switched off. |
+| Another clinic's bank statement is in the folder | Leaves it out of this clinic's reconciliation (almost none of its transactions are in this ledger) and says so. |
+| An item in the ledger has not reached the bank by month-end | Calls it timing only when it is: a cheque not yet cashed, or a payment or deposit too close to month-end for that payee's usual speed. A counter deposit days old and still missing is raised. |
+| A cheque the bank cleared for a different amount | Pairs it with its ledger entry by the cheque number, says whether the digits look swapped, and tells you what to check. Nothing is suggested for booking. |
+| A payment taken from one bank account but booked against the other | Raises it once, with the entry that moves it to the right account. |
+| A payment returned and sent again (a payroll deposit, say) | Pairs the two; nothing to book. |
+| The bank's download of the first days of next month (CSV) | Uses it to say which items in transit went through. |
+| An invoice entered in the ledger twice | Counts it once, keeps it off the unpaid list a second time, and suggests the reversing entry. If you have already reversed it, says so and counts neither entry. |
+| An invoice in another currency | Uses the Canadian dollar amount the ledger paid, when the payment names the invoice. |
+| An invoice in French | Reads it (Facture, Sous-total, TPS and TVQ, amounts like 1 234,56). Quebec sales tax charged to the clinic is raised, and only the GST is counted as recoverable. |
+| Several invoices scanned into one file | Reads each one on its own. |
+| An employee's expense claim | Logs it once, tied to its payment, and raises any item with no receipt. The receipts behind the form are not counted again. |
+| A vendor's statement of account | Compares it with the books: an invoice the clinic never received, or a payment the vendor says it never got, is raised. |
+| A letter announcing new bank details or a new price | Raises it. Bank details are to be confirmed by phone; a price changes only with an amendment signed by both parties. |
+| A packing slip, a quote or a payment reminder | Not logged as an invoice; a reminder is raised for you to check. |
 | The workbook is open in Excel | Saves the new copy under a slightly different name. |
 
 ## Processing a month again

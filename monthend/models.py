@@ -201,7 +201,7 @@ class TaxLine(BaseModel):
         return self.kind in {"HST", "GST"}
 
 
-DocKind = Literal["invoice", "credit_note", "statement_of_account", "reminder", "quote", "receipt", "other"]
+DocKind = Literal["invoice", "credit_note", "expense_claim", "statement_of_account", "reminder", "quote", "receipt", "other"]
 
 
 class InvoiceDoc(BaseModel):
@@ -229,6 +229,7 @@ class InvoiceDoc(BaseModel):
     problems: list[str] = Field(default_factory=list)      # failed self-checks, in plain words
     reading_note: str = ""               # how far to trust the reading: two readings agree, single reading, ...
     pages: int = 1
+    missing_receipts: list[str] = Field(default_factory=list)   # an expense claim's items with no receipt
 
     @property
     def lines_total(self) -> Decimal | None:
@@ -255,7 +256,9 @@ class InvoiceDoc(BaseModel):
         return self.total - self.recoverable_tax
 
     def ref(self, locator: str | None = None) -> SourceRef:
-        return SourceRef(kind="file", file=self.file, page=1, locator=locator or self.number or None)
+        # A file holding several invoices names the later ones 'file#p<page>': point at that page of the file.
+        file, _, page = self.file.partition("#p")
+        return SourceRef(kind="file", file=file, page=int(page) if page.isdigit() else 1, locator=locator or self.number or None)
 
 
 # --------------------------------------------------------------------------- contracts

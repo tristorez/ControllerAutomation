@@ -114,3 +114,22 @@ Each one says what would change it. Questions marked **Ask Dana** are the ones t
 27. **Marcus's items that are not exceptions are printed too.** A contract notice date in the
     next 90 days is in the figures across the top. A document Dana leaves out is listed for
     information with her reason, and the reason is also printed beside the figure it changed.
+
+## Added after a harder rehearsal October
+
+28. **HST is 13%, as in Ontario.** Tax above 13% of an invoice's subtotal is raised. Tax below
+    it is not, because some lines are exempt.
+29. **A bill that covers several months is raised, not spread.** A year's subscription booked
+    in one month is counted in the month the ledger booked it, as every invoice is, and Dana
+    is told to treat it as prepaid. The tool never posts the spreading entry itself.
+30. **A statement belongs to this clinic only if its activity is in this ledger.** One whose
+    amounts are almost all missing from the ledger's bank accounts is another clinic's (or
+    another account's) and is left out, whatever its name or account type.
+31. **A vendor's letter is not a contract.** A new price announced by letter is raised every
+    month it is in the folder, and is applied only when an amendment signed by both parties is.
+32. **An employee's expense claim is spend, not a vendor invoice.** It is logged once, against
+    the payment to the employee, with the claimant as the payee. An item with no receipt is
+    raised: it cannot be supported, and no HST can be claimed on it.
+33. **A French amount has exactly two decimals after its comma.** "420,00" is 420.00. A form
+    that is neither English nor French, such as "1,234,56", is not read as an amount at all:
+    the tool flags it rather than guess.

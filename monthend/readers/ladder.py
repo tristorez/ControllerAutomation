@@ -30,7 +30,7 @@ from ..models import Contract, Finding, InvoiceDoc, SourceRef
 from ..settings import Settings
 from .ai import PROMPT_VERSION, AIReader
 from .contract_text import read_contract_text
-from .invoice_text import read_invoice
+from .invoice_text import read_invoice, split_invoices
 from .statement import looks_like_statement  # noqa: F401  (kept for callers that classify)
 
 
@@ -56,9 +56,15 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
 
     # ---- 1. local readings (fast, free)
     local: dict[str, InvoiceDoc | None] = {}
+    more: dict[str, list[InvoiceDoc]] = {}     # the second and later invoices in a file that holds several
     for item in invoice_items:
         try:
-            local[item.name] = read_invoice(item.pages, item.name, item.read_by, sha=item.sha) if item.pages else None
+            groups = split_invoices(item.pages) if item.pages else []
+            local[item.name] = read_invoice(groups[0], item.name, item.read_by, sha=item.sha) if groups else None
+            for group in groups[1:]:
+                first = group[0].number
+                more.setdefault(item.name, []).append(
+                    read_invoice(group, f"{item.name}#p{first}", item.read_by, sha=f"{item.sha}#p{first}"))
         except Exception:
             local[item.name] = None
     local_contracts: dict[str, Contract | None] = {}
@@ -74,6 +80,8 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
     for item in invoice_items:
         reading = local[item.name]
         image_only = item.read_by != "text"
+        if item.name in more:
+            continue       # an AI reading of the whole file would run its invoices together; each is read on its own
         if image_only or reading is None or reading.problems:
             wanted.append(("invoice", item))
     wanted += [("contract", item) for item in contract_items]
@@ -162,7 +170,7 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
             out.findings.append(Finding(
                 rule="document_unreadable", family="inputs", scope="document",
                 identity=f"document_unreadable:{item.sha[:16] or item.name}",
-                title=f"{item.name} could not be read",
+                title=f"{item.name.replace(chr(92), '/').rsplit('/', 1)[-1]} could not be read",
                 detail=(BOTH_SWITCHED_OFF if not settings.ai_enabled and not settings.ocr_enabled and not item.pages else
                         (item.note or "Neither the local reader nor the AI produced a reading.") + switched_off),
                 suggestion="Open the file and enter the invoice by hand, or add a clearer copy to the folder.",
@@ -171,7 +179,16 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
             continue
         if image_only and item.name not in ai_invoices:
             out.single_readings.append(item.name)
+        if item.name in more:
+            document.reading_note = (document.reading_note + " " if document.reading_note else "") + (
+                f"One of {len(more[item.name]) + 1} invoices in {item.name}, read on its own.")
         out.documents.append(document)
+        for extra in more.get(item.name, []):
+            settled = settle_invoice(extra, None, image_only, ai_switched_off=not settings.ai_enabled)
+            if settled is not None:
+                settled.reading_note = (settled.reading_note + " " if settled.reading_note else "") + (
+                    f"One of {len(more[item.name]) + 1} invoices in {item.name}, read on its own.")
+                out.documents.append(settled)
 
     for item in contract_items:
         contract = settle_contract(local_contracts[item.name], ai_contracts.get(item.name))
@@ -187,7 +204,7 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
             out.findings.append(Finding(
                 rule="contract_unreadable", family="inputs", scope="document",
                 identity=f"contract_unreadable:{item.sha[:16] or item.name}",
-                title=f"The contract {item.name} could not be read",
+                title=f"The contract {item.name.replace(chr(92), '/').rsplit('/', 1)[-1]} could not be read",
                 suggestion="Check the file opens; the contract tab in the workbook will be used for this vendor.",
                 sources=[SourceRef(kind="file", file=item.name)],
             ))
