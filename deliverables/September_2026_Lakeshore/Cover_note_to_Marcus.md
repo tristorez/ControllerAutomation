@@ -61,9 +61,10 @@ statement was read once, on the computer, and proven line by line by its own run
 and totals. Nothing is calculated or matched by AI. The AI reading for the whole month cost
 about 25 cents.
 
-Five questions for Dana are open: the missing statement page, MedWaste, PawPrint's catch-up
-bill, the lab invoice and Fresh Linen. None of them holds up this report: for each one I made
-an assumption and wrote it down (`docs/ASSUMPTIONS.md`).
+Four items are with Dana: the missing statement page, the QF Plumbing invoice, anything in
+writing for MedWaste's increase, and any agreements missing from the contracts folder. The
+rest are on the exception list for her to work through. None of them holds up this report:
+for each one I made an assumption and wrote it down (`docs/ASSUMPTIONS.md`).
 
 ## What happens next month
 

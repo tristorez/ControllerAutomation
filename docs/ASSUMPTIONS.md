@@ -1,7 +1,8 @@
 # Assumptions
 
 Where the files or the brief did not settle a question, I made the call below and kept going.
-Each one says what would change it. Questions marked **Ask Dana** are the ones to put to her.
+Each one says what would change it. Items marked **Asked Dana** or **Asked Marcus** were put to
+them by email; each holds until they answer.
 
 ## About the numbers on the report
 
@@ -13,12 +14,17 @@ Each one says what would change it. Questions marked **Ask Dana** are the ones t
    usage is September spend.
 3. **The price in force comes from the signed contract and its amendments**, read from the
    contract files. Dana's "Contract vendors" tab is compared with them, not used in their
-   place. That tab was missing both amendments.
+   place. That tab was missing both amendments. The contracts folder is taken as complete:
+   the tool cannot know about an agreement nobody filed, such as a discount a vendor is not
+   applying. **Asked Dana** whether any price changes, side letters or vendor contracts are
+   missing from it.
 4. **A verbal agreement is not a contract change.** MedWaste's contract says the price changes
    only by a signed written amendment. So 410 against 385 stays on the report as 25.00 above
    contract, with Dana's explanation beside it, until a signed amendment is in the contracts
    folder. The report calls it a price rise without a signed amendment, in red, and gives
-   what it adds up to over a year (300.00) if it continues. **Ask Dana** for an amendment.
+   what it adds up to over a year (300.00) if it continues. **Asked Dana** for anything in
+   writing. A letter or email from MedWaste would not change the price by itself: only an
+   amendment signed by both parties does (see 25).
 5. **PawPrint's amendment applies to September.** It takes effect September 1, 2026 for
    periods beginning on or after that date, so the September invoice at 1,450 is 170.00
    below the 1,620 in force. I expect a catch-up invoice and suggest accruing 170.00.
@@ -27,13 +33,13 @@ Each one says what would change it. Questions marked **Ask Dana** are the ones t
 ## About individual items
 
 7. **QF Plumbing** is shown from the ledger entry (1,275.00 plus HST) until the invoice
-   arrives. **Ask Dana** for it.
+   arrives. **Asked Dana** for it.
 8. **Lab invoice CDL-06120.** A sticky note covers its totals. The four line amounts add up to
    2,110.50 and the printed tax rate is 13%, which gives 2,384.87. That is exactly what was
    paid, so I treat it as the invoice total and the ledger entry of 2,884.87 as 500.00 too high.
 9. **Fresh Linen FLS-03561 and FLS-03567** are identical and a day apart. They are flagged as a
    likely duplicate but both stay in September's spend, because both were invoiced and paid.
-   **Ask Dana** to check with the vendor.
+   It is on the exception list for Dana to check with the vendor.
 10. **The three bank-only items** (account fee, interest, merchant fees) are suggested as
     entries with plain account names, because September's ledger export has no bank charges
     or interest account to copy. Once the ledger has such accounts (after Dana books them),
@@ -44,7 +50,7 @@ Each one says what would change it. Questions marked **Ask Dana** are the ones t
 11. **The operating statement is missing page 3 of 4.** The 20 ledger entries dated in the gap
     add up exactly to the jump in the running balance, to the statement's own total
     withdrawals and deposits, and to its item count. I treat them as cleared in total and
-    say they are not ticked line by line. **Ask Dana** for the full statement.
+    say they are not ticked line by line. **Asked Dana** for the full statement.
 12. **August is reconciled, as Dana says.** The ledger's opening balances equal the bank's, so
     nothing is carried in from August. The unpaid invoices at August 31 are taken from her tab.
 13. **The 65,000 sweep to head office** is matched to its ledger entry like any transfer. The
@@ -58,13 +64,20 @@ Each one says what would change it. Questions marked **Ask Dana** are the ones t
 15. **Dana uses a Windows PC.** Her read-me writes folders with backslashes. The tool, and
     every screen of the web app, is tested on Windows and macOS by automated runs on each
     change, and those runs start the tool with `Start.cmd` and `Start.command` themselves. It
-    has not been run on her own machine. **Ask Dana.**
+    has not been run on her own machine yet.
 16. **The other five clinics are set up the same way**, as Dana says: same bank, same ledger
     system, same workbook. The tool reads all of that from the files rather than assuming it,
     but only Lakeshore's files have been seen. The first month for each new clinic is a pilot.
 17. **The tool never posts to the ledger.** It suggests entries; Dana books them.
-18. **Documents may be sent to an AI service.** The brief says these files are made up. For real
-    client documents this needs the fund's agreement on where data goes and how long it is kept.
+18. **The AI reading stays on for these test files until Marcus chooses.** The tool reads every
+    file on the computer first. It also sends these to an AI service (Anthropic) for a second
+    reading: every contract, scanned and photographed invoices, a typed invoice the computer
+    cannot read cleanly, and a scanned bank statement whose own reading does not add up. That
+    is about 25 cents a clinic a month, under Anthropic's commercial terms, which do not allow
+    training on what is sent. **Asked Marcus** whether real documents may go, or whether
+    everything stays on Dana's computer (the "AI reader" switch on the Set up page). The
+    fund's own rules on AI providers would decide it. The brief says these files are made up,
+    so the AI reading stays on for them; nothing real goes through it until he has chosen.
 
 ## About carrying one month into the next
 
@@ -133,3 +146,10 @@ Each one says what would change it. Questions marked **Ask Dana** are the ones t
 33. **A French amount has exactly two decimals after its comma.** "420,00" is 420.00. A form
     that is neither English nor French, such as "1,234,56", is not read as an amount at all:
     the tool flags it rather than guess.
+
+## About the cost plan
+
+34. **There is no cost plan in the files.** The report checks the contract vendors against
+    their contracts and groups the rest of the spend by category, as Dana's layout does.
+    **Asked Marcus** for the plan, or its key categories and targets, so that each clinic's
+    report can show actual spend against plan.
