@@ -72,7 +72,7 @@ Each one says what would change it. Questions marked **Ask Dana** are in the ema
 20. **Dana's email is not read by the tool.** It is shown beside the results for reference.
     The two things in her October 1 email that bear on an exception (the MedWaste rep's
     price rise, the plumbing invoice to follow) were recorded by hand as her notes on those
-    exceptions. Her third point, the insurer's claim paid as one deposit against two ledger
+    exceptions. Her point about the insurer's claim paid as one deposit against two ledger
     entries, needed no note: the tool matched 4,180.00 to 2,100.00 and 2,080.00 by itself.
 21. **A status never hides a contract difference.** Marking MedWaste as Accepted moves it
     down the list and prints the note; it stays on Marcus's page until a signed amendment is
