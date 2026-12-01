@@ -50,7 +50,7 @@ class ReadingCache:
 def pages_to_json(pages: list[Page]) -> list[dict]:
     return [
         {
-            "number": page.number, "width": page.width, "height": page.height,
+            "number": page.number, "width": page.width, "height": page.height, "turned": page.turned,
             "words": [[w.text, round(w.x0, 1), round(w.x1, 1), round(w.top, 1), round(w.bottom, 1), round(w.conf, 1), w.line]
                       for w in page.words],
         }
@@ -61,7 +61,7 @@ def pages_to_json(pages: list[Page]) -> list[dict]:
 def pages_from_json(payload: list[dict]) -> list[Page]:
     return [
         Page(
-            number=item["number"], width=item["width"], height=item["height"],
+            number=item["number"], width=item["width"], height=item["height"], turned=item.get("turned", 0),
             words=[Word(text=w[0], x0=w[1], x1=w[2], top=w[3], bottom=w[4], conf=w[5], line=w[6] if len(w) > 6 else -1)
                    for w in item["words"]],
         )

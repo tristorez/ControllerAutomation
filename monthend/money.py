@@ -97,8 +97,12 @@ def parse_number(text) -> Decimal | None:
 
 
 def is_printed_amount(token: str) -> bool:
-    """True for a token that is an amount as printed on a statement or invoice."""
-    return bool(_PRINTED.match(token.strip()))
+    """True for a token that is an amount as printed on a statement or invoice.
+
+    A minus printed as the true minus sign (U+2212), as some accounting systems and typeset
+    PDFs print it, counts as a minus, as it does in ``parse_money``.
+    """
+    return bool(_PRINTED.match(token.strip().replace("\u2212", "-")))
 
 
 def percent_of(amount: Decimal, rate_percent: Decimal | int | str) -> Decimal:

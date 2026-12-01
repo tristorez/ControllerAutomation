@@ -389,15 +389,41 @@ def environment(settings: Settings) -> list[Check]:
     return [
         Check("Python", sys.version.split()[0], sys.version_info >= (3, 11)),
         Check("Workspace folder", str(settings.workspace) + ("" if writable else " (cannot be written to)"), writable),
+        Check("AI reader", "on" if settings.ai_enabled else
+              "switched off in settings: no document is sent to the AI service, and no saved AI reading is used",
+              settings.ai_enabled, needed=False),
         Check("AI key", "found" if settings.api_key_present else
-              "not set: scanned invoices, photos and contracts will get a local reading only, and say so", settings.api_key_present),
+              "not set: scanned invoices, photos and contracts will get a local reading only, and say so", settings.api_key_present,
+              needed=settings.ai_enabled),
         Check("AI model", settings.model, True),
-        Check("Portable OCR (RapidOCR)", "ready" if rapid else "not installed", rapid, needed=not tesseract),
-        Check("Tesseract OCR", tesseract or "not installed (not needed when RapidOCR is ready)", bool(tesseract), needed=not rapid),
-        Check("Local OCR in use", ocr.default_engine() or
-              "none: scans and photos are read by AI only, and only from a folder named invoices, contracts or bank statements",
-              bool(ocr.default_engine())),
+        Check("Portable OCR (RapidOCR)", "ready" if rapid else "not installed", rapid,
+              needed=settings.ocr_enabled and not tesseract),
+        Check("Tesseract OCR", tesseract or "not installed (not needed when RapidOCR is ready)", bool(tesseract),
+              needed=settings.ocr_enabled and not rapid),
+        _ocr_in_use(settings, ocr.default_engine()),
     ]
+
+
+def _ocr_in_use(settings: Settings, engine: str | None) -> Check:
+    if not settings.ocr_enabled:
+        return Check("Local OCR in use", "switched off in settings: scans and photos are not read on this computer"
+                     + ("" if settings.ai_enabled else ", and with the AI reader off too they are not read at all"),
+                     False, needed=False)
+    return Check("Local OCR in use", engine or
+                 "none: scans and photos are read by AI only, and only from a folder named invoices, contracts or bank statements",
+                 bool(engine))
+
+
+def save_switch(name: str, on: bool) -> Path:
+    """Switch the AI reader (``settings.AI_SWITCH``) or local OCR (``settings.OCR_SWITCH``) on or off on this computer.
+
+    Kept in this computer's settings file (see ``save_setting``), so it holds for every run until changed.
+    """
+    from .settings import AI_SWITCH, OCR_SWITCH
+
+    if name not in {AI_SWITCH, OCR_SWITCH}:
+        raise ValueError(f"Not a reading switch: {name}")
+    return save_setting(name, "1" if on else "0")
 
 
 def save_setting(name: str, value: str) -> Path:

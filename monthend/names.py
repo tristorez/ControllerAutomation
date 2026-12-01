@@ -118,4 +118,13 @@ def same_vendor(a: str | None, b: str | None) -> bool:
     # One name may be a shortened form of the other ("Atlas Animal Health" / "... Distribution").
     words_a, words_b = key_a.split("-"), key_b.split("-")
     shorter, longer = sorted((words_a, words_b), key=len)
-    return len(shorter) >= 2 and longer[: len(shorter)] == shorter
+    if len(shorter) >= 2 and longer[: len(shorter)] == shorter:
+        return True
+    # Text recognition can lose the space between two words ("MedWasteSolutions Canada"). The
+    # same letters broken into words differently are the same name, and so is a shortened form
+    # that runs at least two of the fuller name's words together.
+    for one, other in ((words_a, words_b), (words_b, words_a)):
+        letters = "".join(one)
+        if any("".join(other[:count]) == letters for count in range(2, len(other) + 1)):
+            return True
+    return "".join(words_a) == "".join(words_b)

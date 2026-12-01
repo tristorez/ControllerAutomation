@@ -33,7 +33,7 @@ KIND_LABELS = {
 
 _SYSTEM_NAMES = {".ds_store", "thumbs.db", "desktop.ini"}
 _SPREADSHEETS = {".xlsx", ".xlsm"}
-_OCR_VERSION = "3"
+_OCR_VERSION = "4"   # 4: pages turned the right way up, scanners' hidden OCR set aside, every TIFF page
 
 
 @dataclass
@@ -106,8 +106,12 @@ def unzip_safely(archive: Path, destination: Path) -> Path:
     return destination
 
 
-def take_inventory(source: Path, cache: ReadingCache, staging: Path | None = None, progress=None) -> Inventory:
-    """List and classify every file under ``source`` (a folder or a zip)."""
+def take_inventory(source: Path, cache: ReadingCache, staging: Path | None = None, progress=None,
+                   use_ocr: bool = True) -> Inventory:
+    """List and classify every file under ``source`` (a folder or a zip).
+
+    ``use_ocr`` False is local OCR switched off in settings: scans and photos are not read here.
+    """
     source = Path(source)
     if source.is_file() and source.suffix.lower() == ".zip":
         if staging is None:
@@ -128,7 +132,7 @@ def take_inventory(source: Path, cache: ReadingCache, staging: Path | None = Non
             # contents too. Never beside Dana's files: that would change her folder, and the
             # next run would read the unpacked copy as well as the zip.
             inner = unzip_safely(path, Path(tempfile.mkdtemp(prefix="monthend-zip-")))
-            nested = take_inventory(inner, cache, progress=None)
+            nested = take_inventory(inner, cache, progress=None, use_ocr=use_ocr)
             for item in nested.items:
                 item.name = f"{relative.with_suffix('')}/{item.name}"
                 inventory.items.append(item)
@@ -137,7 +141,7 @@ def take_inventory(source: Path, cache: ReadingCache, staging: Path | None = Non
         if progress:
             progress("Looking at files", index, len(files), str(relative))
         try:
-            inventory.items.append(_classify(path, str(relative), cache))
+            inventory.items.append(_classify(path, str(relative), cache, use_ocr))
         except Exception as error:   # one unreadable file must never stop the month
             inventory.items.append(Item(path=path, name=str(relative), sha="", kind="other",
                                         note=f"Could not be opened: {error}"))
@@ -147,7 +151,7 @@ def take_inventory(source: Path, cache: ReadingCache, staging: Path | None = Non
 # --------------------------------------------------------------------------- classifying
 
 
-def _classify(path: Path, name: str, cache: ReadingCache) -> Item:
+def _classify(path: Path, name: str, cache: ReadingCache, use_ocr: bool = True) -> Item:
     suffix = path.suffix.lower()
     sha = file_hash(path)
     hint = _folder_hint(name)
@@ -177,7 +181,7 @@ def _classify(path: Path, name: str, cache: ReadingCache) -> Item:
         return Item(path, name, sha, "cover_note", read_by="text", plain=text.strip(), note=note)
 
     if suffix == ".pdf" or suffix in ocr.IMAGE_SUFFIXES:
-        read_by, pages, problem = read_words(path, sha, cache)
+        read_by, pages, problem = read_words(path, sha, cache, use_ocr=use_ocr)
         text = "\n".join(page.text() for page in pages)
         kind, why = classify_text(text, hint)
         if problem and not pages and kind == "other":
@@ -245,32 +249,38 @@ def _email_text(path: Path) -> tuple[str, list[str]]:
     return "\n".join(head) + "\n\n" + body, attached
 
 
-def read_words(path: Path, sha: str, cache: ReadingCache) -> tuple[str, list[Page], str]:
+def read_words(path: Path, sha: str, cache: ReadingCache, use_ocr: bool = True) -> tuple[str, list[Page], str]:
     """Words with positions for a PDF or picture: each page's text layer where it has one, otherwise OCR.
 
     Returns (how it was read, pages, problem). How it was read is "text", "ocr:<engine>",
     "text+ocr:<engine>" for a PDF with typed pages and scanned ones, "text+scan" for such a
     PDF when no OCR is installed (the scanned pages are then left to the AI reader), or ""
-    when nothing could be read here. OCR results are cached by file hash.
+    when nothing could be read here. "ocr:scanner" is a scan whose scanner left its own OCR
+    in it, used only when this computer cannot read the scan itself. OCR results are cached
+    by file hash. With ``use_ocr`` False (local OCR switched off in settings) no OCR is run
+    and no saved OCR reading is used.
     """
+    engine = ocr.default_engine() if use_ocr else None
+    no_engine = "no local OCR is installed" if use_ocr else "local OCR is switched off in settings"
     typed: list[Page] = []
     if path.suffix.lower() == ".pdf":
         try:
             typed = pdf_pages(path)
         except Exception as error:
             return "", [], f"The PDF could not be opened ({_short(error)}). It may be password-protected or damaged."
+        _mark_hidden_text(path, typed)
         short = pages_without_text(typed)
         if not short:
             return "text", typed, ""
         if len(short) < len(typed):
-            return _typed_and_scanned(path, sha, cache, typed, short)
+            return _typed_and_scanned(path, sha, cache, typed, short, engine, no_engine)
 
     # Every page is a picture (or the file is one): read all of it by OCR.
-    engine = ocr.default_engine()
     if engine is None:
         if has_text_layer(typed):
             return "text", typed, ""
-        return "", [], "A scan or photo, and no local OCR is installed; it needs the AI reader."
+        return _scanners_own_reading(typed, no_engine) or (
+            "", [], f"A scan or photo, and {no_engine}; it needs the AI reader.")
     cached = cache.get(sha, f"ocr-{engine}", _OCR_VERSION)
     if cached is not None:
         pages, used = pages_from_json(cached), engine
@@ -280,11 +290,38 @@ def read_words(path: Path, sha: str, cache: ReadingCache) -> tuple[str, list[Pag
         except Exception as error:
             if has_text_layer(typed):
                 return "text", typed, ""
-            return "", [], f"OCR could not read this file ({_short(error)})."
+            return _scanners_own_reading(typed, f"OCR could not read it ({_short(error)})") or (
+                "", [], f"OCR could not read this file ({_short(error)}).")
         cache.put(sha, f"ocr-{used}", _OCR_VERSION, pages_to_json(pages))
     if has_text_layer(typed) and not _says_more(sum(len(p.words) for p in pages), sum(len(p.words) for p in typed)):
         return "text", typed, ""      # a typed file whose pages are all short: its own text is the exact reading
     return f"ocr:{used}", pages, ""
+
+
+def _mark_hidden_text(path: Path, pages: list[Page]) -> None:
+    """Mark the pages whose words are a scanner's hidden OCR over a scan (see ``ocr.pages_with_hidden_text``).
+
+    Only a page that carries a picture and has words can be one, so a typed PDF is not opened a second time.
+    """
+    if not any(page.picture and page.words for page in pages):
+        return
+    try:
+        hidden = ocr.pages_with_hidden_text(path)
+    except Exception:
+        return
+    for page in pages:
+        page.hidden = page.number in hidden and bool(page.words)
+
+
+def _scanners_own_reading(typed: list[Page], why: str) -> tuple[str, list[Page], str] | None:
+    """A scan this computer cannot read, but whose scanner left its own OCR in it: better than nothing.
+
+    It is not typed text, so it is not called that: it is read once, and the AI reader is asked for a second reading.
+    """
+    if not any(page.hidden for page in typed):
+        return None
+    return "ocr:scanner", typed, (f"A scan; {why}, so the text its scanner recognised was used. "
+                                  "It is a single reading until the AI reader checks it.")
 
 
 def _says_more(in_picture: int, in_text: int) -> bool:
@@ -292,8 +329,8 @@ def _says_more(in_picture: int, in_text: int) -> bool:
     return in_picture >= TYPED_PAGE_WORDS and in_picture > 2 * in_text
 
 
-def _typed_and_scanned(path: Path, sha: str, cache: ReadingCache, typed: list[Page],
-                       short: list[int]) -> tuple[str, list[Page], str]:
+def _typed_and_scanned(path: Path, sha: str, cache: ReadingCache, typed: list[Page], short: list[int],
+                       engine: str | None, no_engine: str) -> tuple[str, list[Page], str]:
     """A PDF with typed pages and pages that are pictures: a signed amendment scanned onto the end
     of a contract, or a statement page scanned in. The typed pages stay exact; the others are read by OCR.
 
@@ -303,10 +340,9 @@ def _typed_and_scanned(path: Path, sha: str, cache: ReadingCache, typed: list[Pa
     # Without OCR, only a page that carries a picture is called a scan; a short typed page is not.
     pictures_on = [page.number for page in typed if page.number in short and page.picture]
     listed = ", ".join(str(number) for number in pictures_on)
-    engine = ocr.default_engine()
     if engine is None:
         if pictures_on:
-            return "text+scan", typed, (f"Page {listed} of this file is a scan and no local OCR is installed, "
+            return "text+scan", typed, (f"Page {listed} of this file is a scan and {no_engine}, "
                                         "so only the typed pages were read on this computer.")
         return "text", typed, ""
     key = f"ocr-pages-{engine}"
@@ -324,15 +360,19 @@ def _typed_and_scanned(path: Path, sha: str, cache: ReadingCache, typed: list[Pa
         cache.put(sha, key, _OCR_VERSION, pages_to_json(read))
     pictures = {page.number: page for page in read}
     pages: list[Page] = []
-    filled = False
+    filled = kept_hidden = False
     for page in typed:
         picture = pictures.get(page.number)
-        if picture is not None and _says_more(len(picture.words), len(page.words)):
+        # A page whose only words are its scanner's hidden OCR takes this computer's reading of it.
+        if picture is not None and ((page.hidden and picture.words) or _says_more(len(picture.words), len(page.words))):
             pages.append(fit_to_page(picture, page.width, page.height))
             filled = True
         else:
             pages.append(page)
-    return (f"text+ocr:{engine}", pages, "") if filled else ("text", typed, "")
+            kept_hidden = kept_hidden or page.hidden
+    if filled:
+        return f"text+ocr:{engine}", pages, ""
+    return ("text+ocr:scanner", pages, "") if kept_hidden else ("text", typed, "")
 
 
 def classify_text(text: str, hint: str = "") -> tuple[str, str]:

@@ -215,7 +215,7 @@ def test_a_contract_with_a_scanned_page_goes_to_the_ai_reader_as_pictures(ai_set
     """Sent as text, the AI reader would get the typed pages only and never see the amendment."""
     sent: dict[str, list[str]] = {}
 
-    def read_contract(self, path, name, page_texts, sha=""):
+    def read_contract(self, path, name, page_texts, sha="", turns=None):
         sent[name] = page_texts
         return Contract(file=name, sha=sha, reader="ai", vendor="MedWaste Solutions Canada",
                         terms=[ContractTerm(amount=D("385.00"), effective=dt.date(2026, 1, 1))])
@@ -237,7 +237,7 @@ def test_a_contract_with_a_scanned_page_goes_to_the_ai_reader_as_pictures(ai_set
 def test_the_same_file_under_two_names_is_read_by_ai_once(ai_settings, tmp_path, monkeypatch):
     calls: list[str] = []
 
-    def read_invoice(self, path, name, sha=""):
+    def read_invoice(self, path, name, sha="", turns=None):
         calls.append(name)
         return InvoiceDoc(file=name, sha=sha, reader="ai", vendor="Fresh Linen Service", number="FLS-03600",
                           date=dt.date(2026, 10, 6), bill_to="Lakeshore Clinic", subtotal=D("108.00"), total=D("108.00"),
@@ -493,7 +493,7 @@ def test_an_ai_statement_reading_is_paid_for_once(ai_settings, tmp_path):
     cache = ReadingCache(tmp_path / "cache")
     asked: list[str] = []
 
-    def read_statement_by_ai(path, name, default_year=None):
+    def read_statement_by_ai(path, name, default_year=None, turns=None):
         asked.append(name)
         return statement_from_ai(OCTOBER_PAYROLL, name)
 

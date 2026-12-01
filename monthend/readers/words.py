@@ -44,6 +44,8 @@ class Page:
     height: float
     words: list[Word] = field(default_factory=list)
     picture: bool = False        # a PDF page that carries an image (a scan is one image filling the page)
+    hidden: bool = False         # its words are a scanner's own OCR hidden behind the scan, not typed text
+    turned: int = 0              # degrees the picture was turned (anticlockwise) to read it the right way up
     _rows: list[list[Word]] | None = field(default=None, repr=False, compare=False)
 
     def rows(self) -> list[list[Word]]:
@@ -208,29 +210,33 @@ TYPED_PAGE_WORDS = 15   # a page whose text layer has fewer words than this may 
 
 
 def has_text_layer(pages: list[Page], minimum_words: int = TYPED_PAGE_WORDS) -> bool:
-    """True when the file carries real text rather than a picture of a page."""
-    return sum(len(p.words) for p in pages) >= minimum_words
+    """True when the file carries real typed text rather than a picture of a page."""
+    return sum(len(p.words) for p in pages if not p.hidden) >= minimum_words
 
 
 def pages_without_text(pages: list[Page], minimum_words: int = TYPED_PAGE_WORDS) -> list[int]:
-    """The numbers of the pages with next to no text layer: scanned pages, or ones that are simply almost empty.
+    """The numbers of the pages with next to no typed text: scanned pages, or ones that are simply almost empty.
 
     Judged page by page, not for the file as a whole. A signed amendment scanned onto the end
     of a typed contract, or a missing statement page scanned in, has plenty of text on the
-    pages around it and none of its own.
+    pages around it and none of its own. A scan that carries its scanner's hidden OCR has
+    words, but no typed text: it counts as a scanned page.
     """
-    return [page.number for page in pages if len(page.words) < minimum_words]
+    return [page.number for page in pages if page.hidden or len(page.words) < minimum_words]
 
 
 def fit_to_page(read: Page, width: float, height: float) -> Page:
     """An OCR reading of one page, moved from the picture's dots to the page's own measure.
 
     A typed page is measured in points and its picture in dots (three to a point), so a file
-    with both kinds of page would otherwise carry two scales.
+    with both kinds of page would otherwise carry two scales. A picture that had to be turned
+    a quarter to be read lies across the page: its width is the page's height.
     """
+    if read.turned in (90, 270):
+        width, height = height, width
     across = width / read.width if read.width else 1.0
     down = height / read.height if read.height else 1.0
-    return Page(number=read.number, width=width, height=height, words=[
+    return Page(number=read.number, width=width, height=height, turned=read.turned, words=[
         Word(text=w.text, x0=w.x0 * across, x1=w.x1 * across, top=w.top * down, bottom=w.bottom * down,
              conf=w.conf, line=w.line)
         for w in read.words

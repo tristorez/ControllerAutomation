@@ -8,6 +8,9 @@
 3. Contracts are read by the AI and, separately, by a plain pattern reader for their price
    terms. The two must agree on amounts and dates.
 
+With the AI reader switched off in settings, no AI reading is used at all, not even one saved
+on an earlier run: each document stands on its local reading, marked as a single reading.
+
 AI calls run in parallel, a few at a time, and the whole stage has a time limit. Whatever
 has not come back by then is skipped and the local reading stands, marked as a single
 reading. Every AI answer is saved under the file's hash, so a file is paid for once and a
@@ -80,6 +83,8 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
     to_call: list[tuple[str, Item]] = []
     same_file: dict[tuple[str, str], list[Item]] = {}     # the same bytes under another name: one call serves them all
     for kind, item in wanted:
+        if not settings.ai_enabled:
+            break                  # switched off: no AI reading at all, saved or new
         saved = cache.get(item.sha, f"ai-{kind}-{settings.model}", PROMPT_VERSION) if item.sha else None
         if saved is not None:
             out.ai_from_cache += 1
@@ -101,13 +106,14 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
 
         def job(kind: str, item: Item):
             try:
+                turns = [page.turned for page in item.pages]
                 if kind == "invoice":
-                    reading = reader.read_invoice(item.path, item.name, item.sha)
+                    reading = reader.read_invoice(item.path, item.name, item.sha, turns=turns)
                 else:
                     # A typed contract goes as its exact text. One with any scanned page goes as
                     # pictures of every page, so a signed amendment scanned onto the end is seen.
                     typed = [p.text() for p in item.pages] if item.read_by == "text" else []
-                    reading = reader.read_contract(item.path, item.name, typed, item.sha)
+                    reading = reader.read_contract(item.path, item.name, typed, item.sha, turns=turns)
             except Exception:
                 reading = None
             answers.put((kind, item, reading))
@@ -147,15 +153,18 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
     out.ai_failures = reader.failures
 
     # ---- 4. settle each document
+    switched_off = "" if settings.ai_enabled else " The AI reader is switched off in settings."
     for item in invoice_items:
         image_only = item.read_by != "text"
-        document = settle_invoice(local[item.name], ai_invoices.get(item.name), image_only)
+        document = settle_invoice(local[item.name], ai_invoices.get(item.name), image_only,
+                                  ai_switched_off=not settings.ai_enabled)
         if document is None:
             out.findings.append(Finding(
                 rule="document_unreadable", family="inputs", scope="document",
                 identity=f"document_unreadable:{item.sha[:16] or item.name}",
                 title=f"{item.name} could not be read",
-                detail=(item.note or "Neither the local reader nor the AI produced a reading."),
+                detail=(BOTH_SWITCHED_OFF if not settings.ai_enabled and not settings.ocr_enabled and not item.pages else
+                        (item.note or "Neither the local reader nor the AI produced a reading.") + switched_off),
                 suggestion="Open the file and enter the invoice by hand, or add a clearer copy to the folder.",
                 sources=[SourceRef(kind="file", file=item.name)],
             ))
@@ -168,9 +177,12 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
         contract = settle_contract(local_contracts[item.name], ai_contracts.get(item.name))
         if contract is not None and item.read_by == "text+scan" and item.name not in ai_contracts:
             contract.problems = list(contract.problems) + [
-                "Part of this file is a scan that could not be read on this computer, and there was no AI reading. "
-                "An amendment on a scanned page would be missed."
+                "Part of this file is a scan that could not be read on this computer, and there was no AI reading"
+                + (" (the AI reader is switched off in settings)" if not settings.ai_enabled else "")
+                + ". An amendment on a scanned page would be missed."
             ]
+        if contract is not None and item.name not in ai_contracts and not settings.ai_enabled:
+            contract.reading_note = "Read by the pattern reader only; the AI reader is switched off in settings."
         if contract is None:
             out.findings.append(Finding(
                 rule="contract_unreadable", family="inputs", scope="document",
@@ -184,6 +196,10 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
     return out
 
 
+BOTH_SWITCHED_OFF = ("A scan or photo. Text recognition on this computer and the AI reader are both switched off in "
+                     "settings, so it was not read.")
+
+
 # --------------------------------------------------------------------------- settling two readings
 
 
@@ -191,15 +207,17 @@ def _same(a, b) -> bool:
     return a == b or (a is None and b is None)
 
 
-def settle_invoice(local: InvoiceDoc | None, ai: InvoiceDoc | None, image_only: bool) -> InvoiceDoc | None:
+def settle_invoice(local: InvoiceDoc | None, ai: InvoiceDoc | None, image_only: bool,
+                   ai_switched_off: bool = False) -> InvoiceDoc | None:
     """Choose between, or combine, the local reading and the AI reading of one document."""
     if ai is None:
         if local is None:
             return None
+        why = "the AI reader is switched off in settings" if ai_switched_off else "there was no AI reading"
         if local.reader == "text+scan":
-            local.reading_note = "Its typed pages were read; its scanned pages were not, and there was no AI reading."
+            local.reading_note = f"Its typed pages were read; its scanned pages were not, and {why}."
         elif image_only:
-            local.reading_note = "Read once, by local OCR; there was no second reading."
+            local.reading_note = ("Read once, by local OCR; " + (f"{why}." if ai_switched_off else "there was no second reading."))
         return local
     if local is None:
         ai.reading_note = "Read by AI; the local reader could not read this file."

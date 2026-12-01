@@ -32,7 +32,12 @@ def main(argv: list[str] | None = None) -> int:
 
     run = commands.add_parser("run", parents=[common], help="Run a month: reconcile, log invoices, check contracts, build the report.")
     run.add_argument("folder", type=Path, help="The month's folder or zip.")
-    run.add_argument("--no-ai", action="store_true", help="Use local reading only.")
+    run.add_argument("--no-ai", action="store_true",
+                     help="Switch the AI reader off for this run: no document is sent to the AI service, and no saved "
+                          "AI reading is used. (MONTHEND_USE_AI=0 in .env switches it off for every run.)")
+    run.add_argument("--no-ocr", action="store_true",
+                     help="Switch local OCR off for this run: scans and photos are not read on this computer. "
+                          "(MONTHEND_USE_OCR=0 in .env switches it off for every run.)")
     run.add_argument("--refresh", action="store_true", help="Read every file again instead of using saved readings.")
     run.add_argument("--all", action="store_true", help="Print every reconciliation row, not only the exceptions.")
     run.add_argument("--open", action="store_true", help="Open the workbook and the report when the run finishes.")
@@ -101,7 +106,8 @@ def _preflight(args) -> int:
     # A zip is unpacked into a folder of its own that is removed afterwards. A fixed folder would
     # still hold the last zip's files, and two months looked at in a row would be listed as one.
     with tempfile.TemporaryDirectory(prefix="monthend-preflight-") as staging:
-        inventory = take_inventory(args.folder, cache, staging=Path(staging), progress=_progress)
+        inventory = take_inventory(args.folder, cache, staging=Path(staging), progress=_progress,
+                                   use_ocr=settings.ocr_enabled)
         print(f"\nFiles in {args.folder}:\n")
         for kind, label in KIND_LABELS.items():
             items = inventory.of(kind)
@@ -120,7 +126,8 @@ def _preflight(args) -> int:
 def _run(args) -> int:
     from .service import run_now
 
-    settings = get_settings(workspace=args.workspace, use_ai=False if args.no_ai else None)
+    settings = get_settings(workspace=args.workspace, ai_enabled=False if args.no_ai else None,
+                            ocr_enabled=False if args.no_ocr else None)
     try:
         result, written = run_now(settings, args.folder, refresh=args.refresh, progress=_progress)
     except NoLedgerError as error:
@@ -238,7 +245,7 @@ def _show(args) -> int:
         print(f"No such file: {path}", file=sys.stderr)
         return 1
     cache = ReadingCache(settings.workspace / "readings", refresh=args.refresh)
-    read_by, pages, problem = read_words(path, file_hash(path), cache)
+    read_by, pages, problem = read_words(path, file_hash(path), cache, use_ocr=settings.ocr_enabled)
     text = "\n".join(page.text() for page in pages)
     kind, why = classify_text(text)
     print(f"{path.name}: read by {read_by or 'nothing'}; looks like: {KIND_LABELS.get(kind, kind)}" + (f" ({why})" if why else ""))

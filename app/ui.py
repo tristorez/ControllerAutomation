@@ -16,7 +16,6 @@ Run it with ``Start.command`` (Mac) or ``Start.cmd`` (Windows), or:
 
 from __future__ import annotations
 
-import dataclasses
 import datetime as dt
 import html
 import io
@@ -43,7 +42,7 @@ from monthend.outputs import previews  # noqa: E402
 from monthend.readers.ledger import looks_like_ledger, read_ledger  # noqa: E402
 from monthend.readers.ocr import IMAGE_SUFFIXES  # noqa: E402
 from monthend.results import MonthResult  # noqa: E402
-from monthend.settings import PROJECT_ROOT, get_settings, settings_file  # noqa: E402
+from monthend.settings import AI_SWITCH, OCR_SWITCH, PROJECT_ROOT, get_settings, settings_file  # noqa: E402
 
 WAITING = {"New", "Changed", "Review due"}          # not yet looked at by the controller
 LEDGER_TYPES = {".xlsx", ".xlsm", ".csv"}           # what a ledger export can be
@@ -797,7 +796,7 @@ def file_mix(names: list[str]) -> str:
 def start(config, source: Path | None, uploads) -> None:
     """Start a run in the background and follow it on this screen. How files are read is chosen on the Set up page."""
     refresh = st.session_state.pop("refresh_next", False)          # for the next run only
-    chosen = dataclasses.replace(config, use_ai=st.session_state.get("use_ai", config.use_ai) and config.api_key_present)
+    chosen = config            # the AI and OCR switches are settings of this computer, already in config
     # The run reads the tool's own copy of the files, so where they came from can change afterwards.
     if source is None:
         run_id, source = service.stash_uploads(config, [(item.name, item.getvalue()) for item in uploads])
@@ -1419,6 +1418,13 @@ def keep_choice(name: str, box: str) -> None:
     st.session_state[name] = st.session_state[box]
 
 
+def save_switch(name: str, box: str, what: str) -> None:
+    """Save a reading switch on the Set up page as a setting of this computer: it holds for every run until changed."""
+    on = bool(st.session_state[box])
+    service.save_switch(name, on)
+    notify(f"{what} switched {'on' if on else 'off'}. This holds for every run on this computer until it is changed here.")
+
+
 def setup_page() -> None:
     heading(None, "Set up")
     config = settings()
@@ -1471,11 +1477,23 @@ def setup_page() -> None:
                     st.rerun()
 
         st.subheader("How files are read")
-        # Kept apart from the boxes themselves, which are forgotten when this page is left.
-        st.checkbox("Read scanned invoices, photos and contracts with AI as well as on this computer (recommended)",
-                    value=st.session_state.get("use_ai", config.use_ai) and config.api_key_present,
-                    disabled=not config.api_key_present, key="use-ai-box", on_change=keep_choice,
-                    args=("use_ai", "use-ai-box"), help=None if config.api_key_present else "Save an AI key above first.")
+        # The two switches are settings of this computer, kept with the AI key: they hold for
+        # every run until they are changed here.
+        st.toggle("AI reader: read scanned invoices, photos and contracts with AI as well as on this computer "
+                  "(recommended)", value=config.ai_enabled, key="ai-switch", on_change=save_switch,
+                  args=(AI_SWITCH, "ai-switch", "The AI reader"),
+                  help=("Off: no document is sent to the AI service, and no AI reading saved on an earlier run is used. "
+                        "Scans and photos are then read once, on this computer, and say so."))
+        if config.ai_enabled and not config.api_key_present:
+            st.caption("No AI key is saved yet, so nothing is sent to the AI service until one is.")
+        st.toggle("Text recognition (OCR): read scans and photos on this computer (recommended)",
+                  value=config.ocr_enabled, key="ocr-switch", on_change=save_switch,
+                  args=(OCR_SWITCH, "ocr-switch", "Text recognition on this computer"),
+                  help=("Off: no scan or photo is read on this computer. Typed PDFs and spreadsheets are still read "
+                        "exactly. Scans and photos are then read by the AI reader alone, if it is on."))
+        if not config.ai_enabled and not config.ocr_enabled:
+            st.warning("With both switched off, scans and photos are not read at all: each is listed for you to enter by "
+                       "hand. Typed PDFs and spreadsheets are still read.", icon=":material/warning:")
         st.checkbox("Read every file again on the next run, ignoring saved readings",
                     value=st.session_state.get("refresh_next", False), key="refresh-box", on_change=keep_choice,
                     args=("refresh_next", "refresh-box"),
@@ -1487,7 +1505,7 @@ def setup_page() -> None:
         "files as you gave them and what was produced, and saved readings of documents. It is the same whichever copy "
         "of the tool is started, so the tool's own folder can be moved, replaced by a newer version or deleted. Back "
         "this folder up; it is what lets next month pick up where this one ended.\n"
-        f"- **The AI key:** `{settings_file()}`, on this computer only.\n"
+        f"- **The AI key and the reading switches:** `{settings_file()}`, on this computer only.\n"
         "- **Your own files are never changed.** The tool works on its own copy, and the workbook it fills in is a copy.")
 
 

@@ -190,7 +190,7 @@ class AIReader:
     def __init__(self, settings: Settings):
         self.settings = settings
         self.model = settings.model
-        self.enabled = settings.use_ai
+        self.enabled = settings.use_ai and settings.ai_enabled
         self._client = None
         self._gate = threading.BoundedSemaphore(max(1, settings.max_ai_parallel))
         self._lock = threading.Lock()
@@ -287,31 +287,33 @@ class AIReader:
 
     # ---- documents
 
-    def read_invoice(self, path: Path, name: str, sha: str = "") -> InvoiceDoc | None:
-        parsed = self._ask(_picture_blocks(path) + [{"type": "text", "text": _INVOICE_PROMPT}], _Invoice, name)
+    def read_invoice(self, path: Path, name: str, sha: str = "", turns: list[int] | None = None) -> InvoiceDoc | None:
+        parsed = self._ask(_picture_blocks(path, turns) + [{"type": "text", "text": _INVOICE_PROMPT}], _Invoice, name)
         if parsed is None:
             return None
         return invoice_from_ai(parsed.model_dump(), name, sha)
 
-    def read_contract(self, path: Path, name: str, page_texts: list[str], sha: str = "") -> Contract | None:
+    def read_contract(self, path: Path, name: str, page_texts: list[str], sha: str = "",
+                      turns: list[int] | None = None) -> Contract | None:
         if any(text.strip() for text in page_texts):
             body = "\n\n".join(f"--- page {number} ---\n{text}" for number, text in enumerate(page_texts, 1))
             content = [{"type": "text", "text": f"{_CONTRACT_PROMPT}\n\nThe contract:\n\n{body}"}]
         else:
-            content = _picture_blocks(path) + [{"type": "text", "text": _CONTRACT_PROMPT}]
+            content = _picture_blocks(path, turns) + [{"type": "text", "text": _CONTRACT_PROMPT}]
         parsed = self._ask(content, _Contract, name)
         if parsed is None:
             return None
         return contract_from_ai(parsed.model_dump(), name, sha)
 
-    def read_statement(self, path: Path, name: str, default_year: int | None = None) -> BankStatement | None:
+    def read_statement(self, path: Path, name: str, default_year: int | None = None,
+                       turns: list[int] | None = None) -> BankStatement | None:
         """A bank statement, transcribed line by line from pictures of its pages.
 
         Asked for only when the local reading could not be made to add up. A statement is the
         longest thing the reader transcribes, so it is given more room and more time than an
         invoice, and is not asked for a second time if the service is slow.
         """
-        parsed = self._ask(_picture_blocks(path) + [{"type": "text", "text": _STATEMENT_PROMPT}], _Statement, name,
+        parsed = self._ask(_picture_blocks(path, turns) + [{"type": "text", "text": _STATEMENT_PROMPT}], _Statement, name,
                            max_tokens=16000, timeout=max(self.settings.ai_timeout_seconds, STATEMENT_SECONDS),
                            timeout_retries=0)
         if parsed is None:
@@ -331,10 +333,14 @@ def _retry_after(error) -> float | None:
 # --------------------------------------------------------------------------- pictures
 
 
-def _picture_blocks(path: Path) -> list[dict]:
-    """The file as image blocks: one per PDF page, or the photo itself, scaled down only if it is very large."""
+def _picture_blocks(path: Path, turns: list[int] | None = None) -> list[dict]:
+    """The file as image blocks: one per PDF or TIFF page, or the photo itself, scaled down only if it is very large.
+
+    ``turns`` (degrees, page by page) turns each picture the way local OCR found it reads the
+    right way up, so a page scanned sideways or upside down is shown upright.
+    """
     blocks = []
-    for image in ocr.page_images(path):
+    for image in ocr.page_images(path, turns):
         longest = max(image.size)
         if longest > MAX_IMAGE_SIDE:
             ratio = MAX_IMAGE_SIDE / longest

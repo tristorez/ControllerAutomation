@@ -69,6 +69,14 @@ A scanned bank statement gets one only if its own figures do not prove the first
 Paste an Anthropic API key on the app's Set up page, which saves it in this computer's settings
 folder for the tool, or put it in a `.env` file in the tool's folder, as `.env.example` shows. Without a key the tool still runs, and marks those documents as read once.
 
+**Switching the machine reading off.** Both readers that use machine-learning models can be
+switched off on the Set up page, and stay off on that computer until switched on again: the
+AI reader (nothing is sent to the AI service, and no AI reading saved earlier is used) and
+text recognition on the computer (OCR). Typed PDFs and spreadsheets are always read exactly.
+With both off, every scan and photo is listed for the controller to enter by hand. The same
+switches are `MONTHEND_USE_AI=0` and `MONTHEND_USE_OCR=0` in a settings file, or `--no-ai`
+and `--no-ocr` for one run on the command line.
+
 ## How it works
 
 ```
@@ -92,8 +100,11 @@ the month's files ─► intake ─► readers ─► self-checks ─► linking
   read both ways too. A scanned bank statement is read on the computer and proven line by
   line by its own running balance and totals; only if it cannot be made to add up is it
   read by AI, and that reading is held to the same proof. A PDF with typed pages and scanned
-  ones (a signed amendment scanned onto the end of a contract) is read page by page. Every
-  reading has to pass its own arithmetic: lines add up to the subtotal, tax to the total.
+  ones (a signed amendment scanned onto the end of a contract) is read page by page. A page
+  scanned sideways or upside down is turned the right way up before it is read, and the AI
+  reader is shown it that way too. A scanner's "searchable PDF" is read as the scan it is:
+  the text its scanner recognised is not taken as typed text. Every reading has to pass its
+  own arithmetic: lines add up to the subtotal, tax to the total.
 - **AI reads; it never calculates or matches.** All matching, totals and comparisons are
   ordinary code working in exact cents.
 - **Each month is built on the last.** The tool keeps, per clinic, what was open at the end
@@ -147,6 +158,10 @@ a blank page, a utility bill priced to a fraction of a cent, a bank statement sc
 not add up, a signed amendment sent as a file of its own and one nobody has signed, an invoice
 that turns up a month after it was paid (and one entered a second time), a bill paid straight
 from the bank, a payment whose memo names no invoice, and a covering email saved as text.
+`test_ocr.py` covers scans as they really arrive: turned sideways or upside down, a photo
+sloping a few degrees, a searchable PDF whose scanner misread the invoice number, a
+multi-page TIFF, a picture on a transparent background, and a vendor name that lost a space
+in text recognition. `test_switches.py` checks that each reader, switched off, is not used.
 
 ## What it does not do yet
 

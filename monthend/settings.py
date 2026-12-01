@@ -156,7 +156,9 @@ class Settings:
     workspace: Path              # the tool's memory, run folders and cached readings
     model: str                   # the AI model used to read scans, photos and contracts
     api_key_present: bool
-    use_ai: bool                 # False runs with local reading only
+    use_ai: bool                 # AI calls may be made: a key is present and the AI reader is switched on
+    ai_enabled: bool             # the AI reader is switched on; off, no AI reading is used at all, saved or new
+    ocr_enabled: bool            # local OCR is switched on; off, scans and photos are not read on this computer
     max_ai_parallel: int         # how many AI calls may run at once
     ai_timeout_seconds: float    # limit for one AI call
     ai_stage_seconds: float      # limit for the whole AI reading stage
@@ -175,19 +177,44 @@ def chosen_workspace() -> Path:
     return new
 
 
-def get_settings(workspace: Path | str | None = None, use_ai: bool | None = None) -> Settings:
+AI_SWITCH = "MONTHEND_USE_AI"      # 0 switches the AI reader off
+OCR_SWITCH = "MONTHEND_USE_OCR"    # 0 switches local OCR off
+
+
+def switched_on(name: str) -> bool:
+    """A setting that is on unless it says otherwise: MONTHEND_USE_AI=0 (or false, no, off) switches the AI reader off."""
+    return os.environ.get(name, "1").strip().lower() not in {"0", "false", "no", "off"}
+
+
+def get_settings(workspace: Path | str | None = None, use_ai: bool | None = None,
+                 ai_enabled: bool | None = None, ocr_enabled: bool | None = None) -> Settings:
+    """The settings for a run.
+
+    Two switches turn off everything that reads by machine learning. ``MONTHEND_USE_AI=0``
+    switches off the AI reader: no document is sent to the AI service, and no AI reading
+    saved on an earlier run is used. ``MONTHEND_USE_OCR=0`` switches off local OCR: scans
+    and photos are not read on this computer. With both off, only typed PDFs and
+    spreadsheets are read, and every scan or photo is listed as not read. Both are on the
+    Set up page, and kept in this computer's settings file.
+
+    ``use_ai=False`` is narrower: no AI calls are made, but saved AI readings are still used
+    (the tests reproduce a month that way, with no key and no network).
+    """
     if not os.environ.get("MONTHEND_SETTINGS_FOLDER", "").strip():
         carry_over_settings(OLD_SETTINGS, settings_file())
     load_env()
     key = bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())
     named = workspace or os.environ.get("MONTHEND_WORKSPACE", "").strip()
     chosen = Path(named) if named else chosen_workspace()
-    ai_wanted = os.environ.get("MONTHEND_USE_AI", "1").strip().lower() not in {"0", "false", "no", "off"}
+    ai_on = switched_on(AI_SWITCH) if ai_enabled is None else ai_enabled
+    ocr_on = switched_on(OCR_SWITCH) if ocr_enabled is None else ocr_enabled
     return Settings(
         workspace=chosen if chosen.is_absolute() else (Path.cwd() / chosen),
         model=os.environ.get("MONTHEND_MODEL", "claude-opus-5-5").strip() or "claude-opus-5-5",
         api_key_present=key,
-        use_ai=(key and ai_wanted) if use_ai is None else (use_ai and key),
+        use_ai=key and ai_on and (use_ai is None or use_ai),
+        ai_enabled=ai_on,
+        ocr_enabled=ocr_on,
         max_ai_parallel=int(os.environ.get("MONTHEND_AI_PARALLEL", "4")),
         ai_timeout_seconds=float(os.environ.get("MONTHEND_AI_TIMEOUT", "60")),
         ai_stage_seconds=float(os.environ.get("MONTHEND_AI_STAGE_LIMIT", "240")),

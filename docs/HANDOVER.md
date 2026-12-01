@@ -37,6 +37,13 @@ fills in is a copy.
    contracts, and read a scanned bank statement again if the first reading does not add up.
    It is saved on your computer only.
 
+   Under **How files are read** on the same page are two switches, both on to begin with:
+   the **AI reader** and **Text recognition (OCR)**, the reading of scans and photos on this
+   computer. Either can be switched off, and stays off on this computer until you switch it
+   on again. With the AI reader off, no document is sent to the AI service. With both off,
+   typed PDFs and spreadsheets are still read, but every scan and photo is listed for you to
+   enter by hand.
+
 4. **Process September once.** The tool on your computer starts with no memory. October
    builds on September's close (the six unpaid invoices, the three bank items not yet
    booked, the lab correction, the plumbing invoice still to come), so September has to be
@@ -128,8 +135,12 @@ changes a figure. You can put a document back the same way.
 | A scanned page inside a typed PDF (a signed amendment scanned onto the end of a contract) | Reads that page by OCR and the typed pages exactly, and gives the AI reader pictures of every page, so the scanned page is seen. |
 | A signed amendment arrives as a file of its own | Adds it to the contract it amends, whether that contract is in this month's folder or remembered from an earlier one, and applies the new price from the amendment's date. A back-dated amendment restates the earlier months it covers. |
 | An amendment that is not signed by both parties (a draft, or signed by one side only) | Does not apply it. The price stays where it was, and the amendment is raised every month, with the reason, until a signed copy is in the folder. |
+| A page scanned sideways or upside down, or a photo that is tilted | Turns or straightens it before reading it, and shows the AI reader the page the right way up. |
+| A "searchable PDF" from the office scanner | Reads the scan itself. The text the scanner recognised is not taken as typed text, so it gets the same second reading as any scan. |
+| Several pages scanned into one TIFF file | Reads every page. |
 | A scanned bank statement that will not add up | Asks the AI reader for a second reading, and uses it only if it passes the same proof as any reading: every line follows the running balance, and the lines add up to the statement's totals. Otherwise it says what does not add up. |
 | No AI key, or no internet | Runs with the local reading only and marks those documents as read once. |
+| The AI reader or text recognition switched off on Set up | Does not use it at all, and says on each document that it was switched off. |
 | The workbook is open in Excel | Saves the new copy under a slightly different name. |
 
 ## Processing a month again
@@ -204,7 +215,7 @@ For anyone who prefers typing. Open a terminal in the tool's folder:
 ```
 uv run --extra ocr monthend doctor                  check this computer is ready
 uv run --extra ocr monthend preflight <folder>      list what is in a folder, without running
-uv run --extra ocr monthend run <folder or zip>     run a month
+uv run --extra ocr monthend run <folder or zip>     run a month (add --no-ai or --no-ocr to switch a reader off for that run)
 uv run --extra ocr monthend status                  the months run so far and what is open
 uv run --extra ocr monthend note 3 --status Accepted --note "Agreed with the vendor."
 uv run --extra ocr monthend exclude <file> --reason "Sent twice by the vendor."
@@ -226,6 +237,8 @@ These are flagged for you to deal with by hand, not worked out by the tool:
 - a contract charge for part of a month;
 - an invoice in a currency other than Canadian dollars;
 - invoices that arrive as Word, Excel or email files (PDFs, scans and photos are read);
+- one file holding several different invoices (two scanned together): it is read as one
+  document, and flagged because its figures do not add up;
 - a vendor that changes its name.
 
 Bank statements from a bank other than Kestrel will be read if they have a date, a

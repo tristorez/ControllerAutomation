@@ -108,7 +108,7 @@ def run_month(source: Path | str, settings: Settings, progress: Progress | None 
     started = time.time()
     cache = ReadingCache(settings.workspace / "readings", refresh=refresh)
 
-    inventory = take_inventory(Path(source), cache, staging=staging, progress=progress)
+    inventory = take_inventory(Path(source), cache, staging=staging, progress=progress, use_ocr=settings.ocr_enabled)
     result = MonthResult(run_at=dt.datetime.now().replace(microsecond=0), source=str(source))
     result.inventory = [InventoryRow(name=i.name, kind=i.kind, read_by=i.read_by, note=i.note, path=str(i.path))
                         for i in inventory.items]
@@ -293,11 +293,14 @@ class _SecondReader:
 
     def __init__(self, settings: Settings, cache: ReadingCache):
         self.ai = AIReader(settings)
+        self.switched_on = settings.ai_enabled      # off: no AI reading at all, saved or new
         self.cache = cache
         self.kept_as = f"ai-statement-{settings.model}"
         self.from_saved = 0
 
     def read(self, item: Item, default_year: int) -> BankStatement | None:
+        if not self.switched_on:
+            return None
         saved = self.cache.get(item.sha, self.kept_as, PROMPT_VERSION) if item.sha else None
         if saved is not None:
             self.from_saved += 1
@@ -305,7 +308,8 @@ class _SecondReader:
         if not self.ai.enabled:
             return None
         try:
-            reading = self.ai.read_statement(item.path, item.name, default_year=default_year)
+            reading = self.ai.read_statement(item.path, item.name, default_year=default_year,
+                                             turns=[page.turned for page in item.pages])
         except Exception:
             reading = None
         if reading is not None and item.sha:
@@ -414,7 +418,9 @@ def _read_statements(inventory: Inventory, ledger: Ledger, result: MonthResult,
                 rule="statement_unreadable", family="inputs", scope="month",
                 identity=f"statement_unreadable:{item.sha[:16] or item.name}",
                 title=f"A bank statement could not be read: {item.name}",
-                detail=trouble or item.note, sources=[SourceRef(kind="file", file=item.name)],
+                detail=(trouble or item.note) + ("" if second is None or second.switched_on
+                                                 else " The AI reader is switched off in settings."),
+                sources=[SourceRef(kind="file", file=item.name)],
             ))
             continue
         # A statement for another month is set aside, not reconciled against this month's ledger.
