@@ -95,17 +95,22 @@ def name(code: str) -> str:
     return NAMES.get(code, code)
 
 
+def _free(match: re.Match, taken: list[tuple[int, int]]) -> bool:
+    """The match overlaps none of the spans already taken."""
+    return not any(start < match.end() and match.start() < end for start, end in taken)
+
+
 def _named_in(text: str) -> list[str]:
     """The currencies a piece of text names by code, sign or words, in the order they appear."""
     found: list[tuple[int, str]] = []
     taken: list[tuple[int, int]] = []
     for pattern, code in _SIGNS:
         for match in pattern.finditer(text):
-            if not any(start < match.end() and match.start() < end for start, end in taken):
+            if _free(match, taken):
                 found.append((match.start(), code))
                 taken.append(match.span())
     for match in _CODE.finditer(text):
-        if not any(start < match.end() and match.start() < end for start, end in taken):
+        if _free(match, taken):
             code = match.group(1)
             found.append((match.start(), _ALIAS.get(code, code)))
     for pattern, code in _WORDS:

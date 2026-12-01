@@ -47,15 +47,12 @@ def parse_date(value, default_year: int | None = None, near: dt.date | None = No
     if m := _ISO.search(text):
         return _safe(int(m.group(1)), int(m.group(2)), int(m.group(3)))
 
-    if m := _MONTH_DAY_YEAR.search(text):
-        year = int(m.group(3)) if m.group(3) else (default_year or (near.year if near else None))
-        if year:
-            return _safe(year, _MONTHS[m.group(1).lower().rstrip(".")], int(m.group(2)))
-
-    if m := _DAY_MONTH_YEAR.search(text):
-        year = int(m.group(3)) if m.group(3) else (default_year or (near.year if near else None))
-        if year:
-            return _safe(year, _MONTHS[m.group(2).lower().rstrip(".")], int(m.group(1)))
+    # "Sep 1, 2026", then "1 September 2026": the groups that hold the month and the day.
+    for pattern, month_at, day_at in ((_MONTH_DAY_YEAR, 1, 2), (_DAY_MONTH_YEAR, 2, 1)):
+        if m := pattern.search(text):
+            year = int(m.group(3)) if m.group(3) else (default_year or (near.year if near else None))
+            if year:
+                return _safe(year, _MONTHS[m.group(month_at).lower()], int(m.group(day_at)))
 
     if m := _SLASHED.search(text):
         a, b, year = int(m.group(1)), int(m.group(2)), int(m.group(3))
@@ -111,9 +108,20 @@ def month_bounds(date: dt.date) -> tuple[dt.date, dt.date]:
     return date.replace(day=1), date.replace(day=last)
 
 
-def previous_month_key(key: str) -> str:
-    year, month = (int(part) for part in key.split("-"))
-    return f"{year - 1:04d}-12" if month == 1 else f"{year:04d}-{month - 1:02d}"
+def key_label(key: str) -> str:
+    """'2026-09' -> 'September 2026'. Raises ValueError when ``key`` is not a month's key."""
+    return month_label(dt.date.fromisoformat(key + "-01"))
+
+
+def next_month_key(key: str) -> str:
+    """The month after a month: "2026-12" -> "2027-01"."""
+    year, number = int(key[:4]), int(key[5:7])
+    return f"{year + number // 12:04d}-{number % 12 + 1:02d}"
+
+
+def day_text(date: dt.date) -> str:
+    """2026-09-01 -> 'Sep 1, 2026'."""
+    return f"{date:%b} {date.day}, {date.year}"
 
 
 def in_month_of(text: str) -> dt.date | None:
@@ -121,7 +129,7 @@ def in_month_of(text: str) -> dt.date | None:
     m = re.search(rf"\b({_MONTH_WORD})\.?,?\s+(\d{{4}})\b", text or "", re.IGNORECASE)
     if not m:
         return None
-    return _safe(int(m.group(2)), _MONTHS[m.group(1).lower().rstrip(".")], 1)
+    return _safe(int(m.group(2)), _MONTHS[m.group(1).lower()], 1)
 
 
 _PADDED_DAY = re.compile(r"\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)([a-z]*) 0(\d)\b")

@@ -38,7 +38,7 @@ import streamlit as st
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # so `monthend` is found however this is started
 
 from monthend import __version__, currency, launcher, service  # noqa: E402
-from monthend.dates import month_key, month_label  # noqa: E402
+from monthend.dates import day_text, key_label, month_key, next_month_key  # noqa: E402
 from monthend.fixes import Fix, file_to_replace, fix_for  # noqa: E402
 from monthend.intake import KIND_LABELS, is_system_file  # noqa: E402
 from monthend.models import ACCEPTED, TO_LOOK_AT, WAITING, SourceRef, status_label  # noqa: E402
@@ -141,14 +141,7 @@ def plural(count: int, word: str, many: str | None = None) -> str:
 
 def _month_name(key: str) -> str:
     try:
-        return month_label(dt.date.fromisoformat(key + "-01"))
-    except ValueError:
-        return key
-
-
-def _short_month(key: str) -> str:
-    try:
-        return f"{dt.date.fromisoformat(key + '-01'):%b %Y}"
+        return key_label(key)
     except ValueError:
         return key
 
@@ -264,17 +257,17 @@ def _page_png(path: str, stamp: int, page: int) -> bytes | None:
 
 def show_source(result: MonthResult, refs, key: str) -> None:
     """The source document for a row, beside it."""
-    files: list[tuple[str, int | None]] = []
+    files: dict[str, int | None] = {}          # each document once, at the page its first mention gives
     for ref in refs:
-        if ref.file and ref.file not in [name for name, _ in files]:
-            files.append((ref.file, ref.page))
+        if ref.file:
+            files.setdefault(ref.file, ref.page)
     if not files:
         st.caption("There is no document to show for this row.")
         return
-    name, page = files[0]
+    name, page = next(iter(files.items()))
     if len(files) > 1:
-        name = st.radio("Document", [name for name, _ in files], horizontal=True, key=f"doc-{key}")
-        page = dict(files)[name]
+        name = st.radio("Document", list(files), horizontal=True, key=f"doc-{key}")
+        page = files[name]
     path = service.source_path(settings(), result, name)
     if path is None:
         st.caption(f"{md(name)} is no longer where it was read from, so it cannot be shown.")
@@ -333,6 +326,10 @@ def hold_focus(list_name: str, identity: str) -> None:
     st.session_state[f"{list_name}-version"] = st.session_state.get(f"{list_name}-version", 0) + 1
 
 
+# Under a control that changes the month, while the month's files are missing.
+FILES_MISSING = ":orange[:material/warning:] Not while the month's files are missing: add them again first."
+
+
 def exclusion_controls(result: MonthResult, file: str, key: str, focus: tuple[str, str]) -> None:
     """Leave a document out of the month (apart from a new file, the one action that changes a figure), or put it back.
 
@@ -354,7 +351,7 @@ def exclusion_controls(result: MonthResult, file: str, key: str, focus: tuple[st
                    "prints on the report. You can put the document back at any time. (If the document is right but the "
                    "tool read it wrong, correct the figures instead; if a better copy has come, replace the file.)")
         if gone:
-            st.caption(":orange[:material/warning:] Not while the month's files are missing: add them again first.")
+            st.caption(FILES_MISSING)
             return
         with st.form(f"exclude-{key}"):
             reason = st.text_input("Reason *", placeholder="e.g. The vendor sent this invoice twice.")
@@ -374,6 +371,11 @@ def document_name(file: str) -> str:
     name, _, page = file.partition("#p")
     name = PurePosixPath(name).name
     return f"{name}, the invoice from page {page}" if page.isdigit() else name
+
+
+def document_read(result: MonthResult, file: str):
+    """The tool's reading of one of the month's documents, by its name in the month; None for none."""
+    return next((d for d in result.documents if d.file == file), None)
 
 
 def amount_text(value) -> str:
@@ -400,19 +402,21 @@ def correction_controls(result: MonthResult, file: str, key: str, focus: tuple[s
         st.caption("For an invoice the tool read wrong, or could not read. Your figures are used in place of its reading "
                    "and print on the report with your reason. They must add up: before tax, plus tax, is the total.")
         if gone:
-            st.caption(":orange[:material/warning:] Not while the month's files are missing: add them again first.")
+            st.caption(FILES_MISSING)
             return
+        start = {} if document is None else {
+            "vendor": document.vendor, "number": document.number, "date": f"{document.date:%Y-%m-%d}" if document.date else "",
+            "subtotal": amount_text(document.subtotal), "tax": amount_text(document.recoverable_tax),
+            "other": amount_text(document.other_tax or None), "total": amount_text(document.total)}
         with st.form(f"correct-{key}"):
             left, right = st.columns(2)
-            vendor = left.text_input("Vendor", value=document.vendor if document is not None else "")
-            number = right.text_input("Invoice number", value=document.number if document is not None else "")
-            date = left.text_input("Invoice date", placeholder="2026-09-15",
-                                   value=f"{document.date:%Y-%m-%d}" if document is not None and document.date else "")
-            subtotal = right.text_input("Before tax", value=amount_text(document.subtotal) if document is not None else "")
-            tax = left.text_input("HST or GST", value=amount_text(document.recoverable_tax) if document is not None else "")
-            other = right.text_input("Other tax, not recoverable", value=amount_text(document.other_tax or None)
-                                     if document is not None else "")
-            total = left.text_input("Total", value=amount_text(document.total) if document is not None else "")
+            vendor = left.text_input("Vendor", value=start.get("vendor", ""))
+            number = right.text_input("Invoice number", value=start.get("number", ""))
+            date = left.text_input("Invoice date", placeholder="2026-09-15", value=start.get("date", ""))
+            subtotal = right.text_input("Before tax", value=start.get("subtotal", ""))
+            tax = left.text_input("HST or GST", value=start.get("tax", ""))
+            other = right.text_input("Other tax, not recoverable", value=start.get("other", ""))
+            total = left.text_input("Total", value=start.get("total", ""))
             reason = st.text_input("Reason (prints on the report) *",
                                    placeholder="e.g. The total is under a sticky note; these are the figures on the paper.")
             if st.form_submit_button("Use these figures and update the month"):
@@ -450,7 +454,7 @@ def contract_controls(result: MonthResult, contract, key: str, focus: tuple[str,
                        "file. The price in force changes only with a paper signed by both parties: add the signed copy "
                        "to the month's files, from the exception about it or with Add or replace a file.")
             if gone:
-                st.caption(":orange[:material/warning:] Not while the month's files are missing: add them again first.")
+                st.caption(FILES_MISSING)
             else:
                 in_force = contract.rate_for(result.period_start) if result.period_start else None
                 with st.form(f"price-{key}"):
@@ -479,13 +483,14 @@ def downloads(result: MonthResult, key: str, primary: bool = False) -> None:
     names = service.output_names(result)
     report = service.month_output(settings(), result, "report")
     workbook = service.month_output(settings(), result, "workbook")
+    copies = {"report": report, "workbook": workbook}
     problems = service.output_problems(settings(), result)
     for name, label in (("report", "The vendor spend report"), ("workbook", "The workbook")):
         problem = problems.get(name)
         if problem:
             made = problem.get("made", "")
             kept = (f"The download is the copy made {dt.datetime.fromisoformat(made):%b %d at %H:%M}, before your "
-                    "latest changes." if made and (report if name == "report" else workbook) else "There is no copy to "
+                    "latest changes." if made and copies[name] else "There is no copy to "
                     "download.")
             st.error(f"**{label} could not be brought up to date.** {md(problem['problem'].rstrip('.'))}. {kept} This is a fault in "
                      "the tool: send this message to whoever supports it.", icon=":material/error:")
@@ -660,14 +665,11 @@ def next_up(remembered: list, result: MonthResult | None) -> None:
     if not months:
         return
     clinic = result.clinic if result is not None and result.clinic_key == key and result.clinic else clinic_name(key)
-    st.markdown(f":material/event_upcoming: **Next up: {md(clinic)}, {_month_name(_following(months[-1]))}.** "
+    st.markdown(f":material/event_upcoming: **Next up: {md(clinic)}, {_month_name(next_month_key(months[-1]))}.** "
                 f"The last month processed is {_month_name(months[-1])}.")
 
 
-def _following(month: str) -> str:
-    """The month after a month: "2026-12" -> "2027-01"."""
-    year, number = int(month[:4]), int(month[5:7])
-    return f"{year + number // 12:04d}-{number % 12 + 1:02d}"
+_following = next_month_key       # by this name in tests/test_app.py
 
 
 def already_here(config, primary: bool) -> None:
@@ -796,10 +798,10 @@ def place_in_order(found: Found, remembered: list) -> tuple[str, str]:
                           f"without it. To carry {label} forward, process the later months' files again afterwards, in "
                           "order.")
     gap = []
-    month = _following(latest)
+    month = next_month_key(latest)
     while month < found.month:
         gap.append(month)
-        month = _following(month)
+        month = next_month_key(month)
     if not gap:
         return "green", f"Carries on from {_month_name(latest)}."
     one = len(gap) == 1
@@ -1046,13 +1048,12 @@ def file_mix(names: list[str]) -> str:
 def start(config, source: Path | None, uploads) -> None:
     """Start a run in the background and follow it on this screen. How files are read is chosen on the Set up page."""
     refresh = st.session_state.pop("refresh_next", False)          # for the next run only
-    chosen = config            # the AI and OCR switches are settings of this computer, already in config
     # The run reads the tool's own copy of the files, so where they came from can change afterwards.
     if source is None:
         run_id, source = service.stash_uploads(config, [(item.name, item.getvalue()) for item in uploads])
     else:
         run_id, source = service.stash_folder(config, source)
-    service.start_run(chosen, source, run_id=run_id, refresh=refresh)
+    service.start_run(config, source, run_id=run_id, refresh=refresh)    # the AI and OCR switches are in config
     st.session_state["run"] = run_id
     st.rerun()
 
@@ -1283,7 +1284,7 @@ def add_and_process(result: MonthResult, key: str, replaces: str, many: bool, bu
         "What the file is and where it came from. For example: The full statement, downloaded from the bank's "
         "website.")) if explain else ""
     if gone:
-        st.caption(":orange[:material/warning:] Not while the month's files are missing: add them again first.")
+        st.caption(FILES_MISSING)
     if not st.button(button, key=f"{key}-go", type="primary", icon=":material/upload_file:",
                      disabled=gone or not picked):
         return
@@ -1394,8 +1395,7 @@ def what_next(result: MonthResult, finding, exceptions: list, index: int) -> Non
 def decide(result: MonthResult, finding, exceptions: list, index: int, status: str) -> None:
     """Record the exception as Waiting or Accepted, with the controller's explanation, which is required. Saving opens
     the next one still to look at."""
-    following = next((exceptions[(index + step) % len(exceptions)] for step in range(1, len(exceptions))
-                      if exceptions[(index + step) % len(exceptions)].status == TO_LOOK_AT), None)
+    following = next((f for f in exceptions[index + 1:] + exceptions[:index] if f.status == TO_LOOK_AT), None)
     gone = files_gone(result)
     waiting = status == WAITING
     with st.form(f"decide-{status}-{finding.identity}", border=False):
@@ -1473,7 +1473,7 @@ def fix_it(result: MonthResult, finding) -> None:
         exclusion_controls(result, document, key=f"x{position}-{finding.identity}", focus=focus)
     if documents:
         correction_controls(result, documents[0], key=f"c-{finding.identity}", focus=focus,
-                            document=next((d for d in result.documents if d.file == documents[0]), None))
+                            document=document_read(result, documents[0]))
     elif unread is not None:
         failed = next((d for d in result.failed_documents if d.ref().file == unread
                        and d.ref().page == (finding.sources[0].page or 1)), None)
@@ -1505,29 +1505,26 @@ def finding_document(result: MonthResult, finding) -> str | None:
     wrong figures.
     """
     names = {doc.file for doc in result.documents}
-    for ref in finding.sources:
-        if not ref.file:
-            continue
-        starts = [int(name[len(ref.file) + 2:]) for name in names
-                  if name.startswith(f"{ref.file}#p") and name[len(ref.file) + 2:].isdigit()]
-        before = [start for start in starts if start <= (ref.page or 1)]
-        if before:
-            return f"{ref.file}#p{max(before)}"
-        if ref.file in names:
-            return ref.file
-    return None
+    return next(filter(None, (_document_at(names, ref) for ref in finding.sources)), None)
 
 
 def finding_documents(result: MonthResult, finding) -> list[str]:
     """Every document the exception is about, as the month names them, in the order its sources give: both copies of a
     likely duplicate, for one, so the one left out is the one the controller chooses."""
-    found: list[str] = []
-    for ref in finding.sources:
-        if ref.file:
-            document = finding_document(result, finding.model_copy(update={"sources": [ref]}))
-            if document and document not in found:
-                found.append(document)
-    return found
+    names = {doc.file for doc in result.documents}
+    return list(dict.fromkeys(filter(None, (_document_at(names, ref) for ref in finding.sources))))
+
+
+def _document_at(names: set[str], ref) -> str | None:
+    """The document one source points at, among the month's documents ``names`` (see ``finding_document``)."""
+    if not ref.file:
+        return None
+    starts = [int(name[len(ref.file) + 2:]) for name in names
+              if name.startswith(f"{ref.file}#p") and name[len(ref.file) + 2:].isdigit()]
+    before = [start for start in starts if start <= (ref.page or 1)]
+    if before:
+        return f"{ref.file}#p{max(before)}"
+    return ref.file if ref.file in names else None
 
 
 def exception_list(exceptions: list, current) -> None:
@@ -1680,9 +1677,9 @@ def report_sheet(result: MonthResult) -> None:
         st.caption(f"None in the next {RENEWAL_DAYS} days.")
     else:
         st.dataframe(
-            [{"Vendor": renewal.vendor, "Decide by": _day_text(renewal.deadline),
-              "Current term ends": _day_text(renewal.term_end),
-              "A year at the contract price": money_text(renewal.monthly * 12 if renewal.monthly is not None else None),
+            [{"Vendor": renewal.vendor, "Decide by": day_text(renewal.deadline),
+              "Current term ends": day_text(renewal.term_end),
+              "A year at the contract price": money_text(renewal.yearly),
               "What to decide": decide} for renewal, decide in due],
             hide_index=True, width="stretch", row_height=56,
             column_config={"A year at the contract price": figure, "What to decide": wide})
@@ -1700,8 +1697,8 @@ def report_sheet(result: MonthResult) -> None:
             column_config={"Monthly amount per contract": figure, "Invoiced this month": figure,
                            "Above / (below) contract": figure, "Paid this month (including HST)": figure,
                            "Source (file and page, or GL entry)": wide, "Note": wide})
-        if sheet.contracts_set_aside(result):
-            st.caption(sheet.contracts_set_aside(result))
+        if set_aside := sheet.contracts_set_aside(result):
+            st.caption(set_aside)
     categories = [{"Other spend by category": row.label, "Invoiced this month": money_text(row.invoiced),
                    "Number of invoices": row.count, "Largest vendor": row.largest_vendor,
                    "Source": sheet.category_source(row), "Note": row.note} for row in report.category_rows]
@@ -1724,10 +1721,6 @@ def report_sheet(result: MonthResult) -> None:
                                 "Notes": wide})
     st.caption("Notes are yours, from the exceptions screen: the report shows them as you wrote them. A suggested step "
                "stays in the workbook's Exceptions tab.")
-
-
-def _day_text(date) -> str:
-    return f"{date:%b} {date.day}, {date.year}"
 
 
 def check(ok: bool, good: str, bad: str, page: str | None = None, label: str = "", key: str = "") -> None:
@@ -1898,7 +1891,7 @@ def invoices_page() -> None:
         if record.doc_file:
             exclusion_controls(result, record.doc_file, key=f"inv-{record.key}", focus=("invoice", record.key))
             correction_controls(result, record.doc_file, key=f"inc-{record.key}", focus=("invoice", record.key),
-                                document=next((d for d in result.documents if d.file == record.doc_file), None))
+                                document=document_read(result, record.doc_file))
 
 
 # --------------------------------------------------------------------------- Contracts and spend
@@ -1987,18 +1980,15 @@ def setup_page() -> None:
     left, right = st.columns([3, 2], gap="large")
     with left:
         st.subheader("Is this computer ready?")
-        # The AI key is optional (the tool runs without it, and says which documents were read once).
-        def optional(item) -> bool:
-            return item.label.startswith("AI ")
-
-        if all(item.ok or not item.needed or optional(item) for item in checks):
+        # The AI checks are optional (the tool runs without them, and says which documents were read once).
+        if all(item.ok or not item.needed or item.optional for item in checks):
             st.success("This computer is ready.", icon=":material/check_circle:")
         else:
             st.warning("Something below needs attention before a month's files can be processed.", icon=":material/warning:")
         for item in checks:
             if item.ok:
                 mark, state = ":green[:material/check_circle:]", ""
-            elif optional(item):
+            elif item.optional:
                 mark, state = ":gray[:material/radio_button_unchecked:]", " :gray-badge[optional]"
             elif item.needed:
                 mark, state = ":orange[:material/error:]", " :orange-badge[needs attention]"

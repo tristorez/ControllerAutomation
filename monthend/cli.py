@@ -7,14 +7,14 @@ fallback if a browser misbehaves.
 from __future__ import annotations
 
 import argparse
+import collections
 import sys
 from pathlib import Path
 
 from . import __version__
 from .cache import ReadingCache
-from .engine import NoLedgerError, run_month
-from .intake import CannotOpenFiles
-from .intake import KIND_LABELS, take_inventory
+from .engine import NoLedgerError
+from .intake import KIND_LABELS, CannotOpenFiles, take_inventory
 from .models import ACCEPTED, EARLIER_WORDS, TO_LOOK_AT, WAITING, status_label, status_now
 from .money import fmt
 from .results import MonthResult
@@ -342,7 +342,7 @@ def _doctor(args) -> int:
     for check in checks:
         mark = "ok " if check.ok else ("!! " if check.needed else "-- ")
         print(f"  {mark} {check.label}: {check.value}")
-    blocked = [check for check in checks if check.needed and not check.ok and check.label != "AI key"]
+    blocked = [check for check in checks if check.needed and not check.ok and not check.optional]
     print("\n  " + ("Ready to run a month." if not blocked else "Not ready: " + "; ".join(c.label for c in blocked)))
     return 0 if not blocked else 1
 
@@ -364,9 +364,7 @@ def _table(rows: list[list[str]], right: set[int] = frozenset()) -> str:
 def print_result(result: MonthResult, show_all: bool = False) -> None:
     print(f"\n{result.entity}, {result.clinic}: {result.month_label}")
     print(f"Ledger: {result.ledger_file}   (run took {result.seconds}s)")
-    kinds: dict[str, int] = {}
-    for row in result.inventory:
-        kinds[row.kind] = kinds.get(row.kind, 0) + 1
+    kinds = collections.Counter(row.kind for row in result.inventory)
     print("Files: " + ", ".join(f"{count} {KIND_LABELS.get(kind, kind).lower()}" for kind, count in kinds.items()))
 
     for account in result.accounts:

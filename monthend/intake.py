@@ -19,6 +19,7 @@ from .readers import office, ocr
 from .readers.ledger import looks_like_ledger
 from .readers.statement import looks_like_statement
 from .readers.words import TYPED_PAGE_WORDS, Page, fit_to_page, has_text_layer, pages_without_text, pdf_pages
+from .text import first_line
 
 KIND_LABELS = {
     "ledger": "Ledger export",
@@ -35,12 +36,12 @@ STATEMENT_IN_OFFICE = "This looks like a bank statement saved as a Word or Excel
 _SYSTEM_NAMES = {".ds_store", "thumbs.db", "desktop.ini"}
 # How a spreadsheet that cannot be opened at all is noted, so the run can name it if no ledger export is found.
 SPREADSHEET_UNOPENED = "This spreadsheet could not be opened"
+_SPREADSHEETS = {".xlsx", ".xlsm"}
+_OCR_VERSION = "5"   # 4: pages turned the right way up, scanners' hidden OCR set aside, every TIFF page; 5: French amounts (1 234,56) joined and split out
 
 
 class CannotOpenFiles(RuntimeError):
     """The month's files arrived as one zip, and the zip itself cannot be opened: there is nothing to run."""
-_SPREADSHEETS = {".xlsx", ".xlsm"}
-_OCR_VERSION = "5"   # 4: pages turned the right way up, scanners' hidden OCR set aside, every TIFF page; 5: French amounts (1 234,56) joined and split out
 
 
 @dataclass
@@ -59,10 +60,6 @@ class Item:
     def text(self) -> str:
         return self.plain or "\n".join(page.text() for page in self.pages)
 
-    @property
-    def is_image_only(self) -> bool:
-        return self.read_by.startswith("ocr") or (self.read_by == "" and self.path.suffix.lower() != ".txt")
-
 
 @dataclass
 class Inventory:
@@ -72,12 +69,6 @@ class Inventory:
 
     def of(self, kind: str) -> list[Item]:
         return [item for item in self.items if item.kind == kind]
-
-    def counts(self) -> dict[str, int]:
-        result: dict[str, int] = {}
-        for item in self.items:
-            result[item.kind] = result.get(item.kind, 0) + 1
-        return result
 
 
 # --------------------------------------------------------------------------- gathering
@@ -581,4 +572,4 @@ def _looks_like_tracking_workbook(path: Path) -> bool:
 
 
 def _short(error: Exception) -> str:
-    return str(error).strip().splitlines()[0][:120] if str(error).strip() else type(error).__name__
+    return first_line(error, 120) or type(error).__name__

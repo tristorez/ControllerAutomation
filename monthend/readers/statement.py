@@ -18,7 +18,7 @@ from decimal import Decimal
 from ..dates import parse_date, parse_period
 from ..models import BalanceGap, BankLine, BankStatement
 from ..money import ZERO, is_printed_amount, parse_money
-from .words import Page, Word
+from .words import Page, Word, left_block, row_text
 
 _WITHDRAWAL_LABELS = {"withdrawals", "withdrawal", "debits", "debit", "payments", "paid"}
 _DEPOSIT_LABELS = {"deposits", "deposit", "credits", "credit", "received"}
@@ -100,21 +100,8 @@ def read_statement(pages: list[Page], file: str, reader: str, default_year: int 
                 balance=balance, page=printed_page,
             )
 
-            # The balance did not follow from the line before: something is missing in between.
-            if by_balance is None and previous_balance is not None and balance is not None:
-                expected = previous_balance + line.amount
-                if expected != balance:
-                    between = [
-                        p for p in range((previous_line.page or printed_page) + 1, printed_page)
-                    ] if previous_line else []
-                    statement.gaps.append(BalanceGap(
-                        before_seq=previous_line.seq if previous_line else None,
-                        after_seq=seq,
-                        net=balance - expected,
-                        from_date=previous_line.date if previous_line else statement.period_start,
-                        to_date=date,
-                        missing_pages=between,
-                    ))
+            if by_balance is None and (gap := balance_gap(statement, previous_balance, previous_line, line)):
+                statement.gaps.append(gap)
 
             if amount_word.conf < 60 or (balance_word is not None and balance_word.conf < 60):
                 statement.problems.append(
@@ -123,13 +110,30 @@ def read_statement(pages: list[Page], file: str, reader: str, default_year: int 
 
             statement.lines.append(line)
             previous_line = line
-            if balance is not None:
-                previous_balance = balance
-            elif previous_balance is not None:
-                previous_balance = previous_balance + line.amount
+            previous_balance = carried_balance(previous_balance, line)
 
     _closing_checks(statement, previous_balance, previous_line)
     return statement
+
+
+def balance_gap(statement: BankStatement, previous_balance: Decimal | None, previous_line: BankLine | None,
+                line: BankLine) -> BalanceGap | None:
+    """The break before ``line`` when its balance does not follow from the one before: something is missing in between."""
+    if previous_balance is None or line.balance is None or previous_balance + line.amount == line.balance:
+        return None
+    return BalanceGap(
+        before_seq=previous_line.seq if previous_line else None, after_seq=line.seq,
+        net=line.balance - (previous_balance + line.amount),
+        from_date=previous_line.date if previous_line else statement.period_start, to_date=line.date,
+        missing_pages=list(range((previous_line.page or line.page) + 1, line.page)) if previous_line else [],
+    )
+
+
+def carried_balance(previous_balance: Decimal | None, line: BankLine) -> Decimal | None:
+    """The running balance after ``line``: the one printed on it, or worked out from the one before."""
+    if line.balance is not None:
+        return line.balance
+    return previous_balance + line.amount if previous_balance is not None else None
 
 
 # --------------------------------------------------------------------------- header
@@ -139,12 +143,7 @@ def _read_header(statement: BankStatement, pages: list[Page], text: str) -> None
     first_rows = pages[0].rows() if pages else []
     if first_rows:
         # The bank's name is the left-hand block of the first row; a wide gap ends it.
-        name_words = [first_rows[0][0]]
-        for word in first_rows[0][1:]:
-            if word.x0 - name_words[-1].x1 > 4 * word.height:
-                break
-            name_words.append(word)
-        statement.bank = " ".join(w.text for w in name_words).strip()
+        statement.bank = row_text(left_block(first_rows[0])).strip()
 
     for line in text.splitlines():
         if m := _ACCOUNT.search(line):

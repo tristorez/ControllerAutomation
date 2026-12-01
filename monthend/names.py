@@ -108,6 +108,12 @@ def payee_score(bank_description: str, payee: str, memo: str = "") -> float:
     return round(earned / possible, 3) if possible else 0.0
 
 
+def same_payee(text: str | None, name: str | None, at: float = 0.5) -> bool:
+    """True when ``text`` (a payee, a description) names the vendor ``name``: the same company, or
+    a payee score of at least ``at``. The score is one-sided, so the order of the two matters."""
+    return same_vendor(text, name) or payee_score(text, name) >= at
+
+
 def same_vendor(a: str | None, b: str | None) -> bool:
     """True when two vendor names are the same company, ignoring form words and punctuation."""
     key_a, key_b = vendor_key(a), vendor_key(b)
@@ -127,4 +133,4 @@ def same_vendor(a: str | None, b: str | None) -> bool:
         letters = "".join(one)
         if any("".join(other[:count]) == letters for count in range(2, len(other) + 1)):
             return True
-    return "".join(words_a) == "".join(words_b)
+    return False            # the same letters in words of any split are caught above, or by key_a == key_b

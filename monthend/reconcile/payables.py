@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 from ..models import Finding, InvoiceDoc, InvoiceLine, Ledger, LedgerLine, SourceRef, SuggestedEntry
 from ..dates import month_key, month_label, parse_date
 from ..money import ZERO, fmt
-from ..names import payee_score, same_vendor, vendor_key, words
+from ..names import same_payee, same_vendor, vendor_key, words
 from ..profile import Profile, account_label
 from .bank import AccountRec, Cleared
 
@@ -41,11 +41,7 @@ def norm_number(number: str | None) -> str:
 
 def numbers_in(memo: str) -> list[str]:
     """Invoice numbers named in a ledger memo: 'EFT, invoices AAH-04963 and AAH-04965'."""
-    found = []
-    for token in _NUMBER_IN_MEMO.findall((memo or "").upper()):
-        if token not in found:
-            found.append(token)
-    return found
+    return list(dict.fromkeys(_NUMBER_IN_MEMO.findall((memo or "").upper())))
 
 
 # --------------------------------------------------------------------------- shapes
@@ -204,6 +200,18 @@ class Payables(BaseModel):
 # --------------------------------------------------------------------------- reading the ledger's payables
 
 
+def _split_legs(lines: list[LedgerLine], profile: Profile) -> tuple[list[LedgerLine], list[LedgerLine], list[LedgerLine]]:
+    """An entry's lines as (bank legs, recoverable-tax legs, everything else)."""
+    bank_legs = [line for line in lines if line.account in profile.bank_accounts]
+    tax_legs = [line for line in lines if line.account in profile.tax_accounts]
+    rest = [line for line in lines if line.account not in profile.bank_accounts and line.account not in profile.tax_accounts]
+    return bank_legs, tax_legs, rest
+
+
+def _expense_legs(lines: list[LedgerLine]) -> list[ExpenseLeg]:
+    return [ExpenseLeg(account=line.account, name=line.account_name, amount=line.amount) for line in lines]
+
+
 def read_payables_entries(ledger: Ledger, profile: Profile) -> tuple[list[Posting], list[Posting], list[Payment], dict[str, list[LedgerLine]]]:
     """Sort every entry that touches accounts payable into invoices booked, adjustments, and payments."""
     payables = profile.payables_account
@@ -220,9 +228,7 @@ def read_payables_entries(ledger: Ledger, profile: Profile) -> tuple[list[Postin
             continue
         net_credit = sum((line.credit - line.debit for line in on_payables), ZERO)
         others = [line for line in lines if line.account != payables]
-        bank_legs = [line for line in others if line.account in profile.bank_accounts]
-        tax_legs = [line for line in others if line.account in profile.tax_accounts]
-        rest = [line for line in others if line not in bank_legs and line not in tax_legs]
+        bank_legs, tax_legs, rest = _split_legs(others, profile)
         first = on_payables[0]
         memo = first.memo or (others[0].memo if others else "")
         payee = first.payee or (others[0].payee if others else "")
@@ -231,7 +237,7 @@ def read_payables_entries(ledger: Ledger, profile: Profile) -> tuple[list[Postin
             return Posting(
                 entry=entry, date=first.date, payee=payee, memo=memo, numbers=numbers_in(memo), total=net_credit,
                 tax=sum((line.amount for line in tax_legs), ZERO),
-                expense=[ExpenseLeg(account=line.account, name=line.account_name, amount=line.amount) for line in rest],
+                expense=_expense_legs(rest),
             )
 
         if net_credit > 0 and not bank_legs:
@@ -326,7 +332,7 @@ def build_payables(
             posting, payment = paid_direct[doc.file]
         if posting:
             used_postings.add(posting.entry)
-        record = _record_from(doc, posting, ledger, profile)
+        record = _record_from(doc, posting, profile)
         why_not = _why_set_aside(doc, posting, ledger, known_numbers, record.key)
         late_copy = record.key in known_numbers
         same_every_month = _same_amount_every_month(doc, invoices, postings, fixed_fee_vendors or [])
@@ -380,8 +386,8 @@ def build_payables(
     for posting in postings:
         if posting.entry in used_postings:
             continue
-        twin = next((logged[(vendor_key(posting.payee), norm_number(n))] for n in posting.numbers
-                     if (vendor_key(posting.payee), norm_number(n)) in logged), None)
+        keys = [(vendor_key(posting.payee), norm_number(n)) for n in posting.numbers]
+        twin = next((logged[key] for key in keys if key in logged), None)
         if twin is not None and twin.total == posting.total:
             # The same invoice entered again. It is counted once; the extra entry overstates payables
             # until it is reversed, and that is what the roll-forward is told.
@@ -392,8 +398,9 @@ def build_payables(
             twin.notes.append(f"Entered in the ledger a second time (entry {posting.entry}); counted once.")
             result.entered_again[posting.entry] = f"{twin.vendor} {twin.number}"
             continue
-        record = _record_from_ledger(posting, ledger)
-        logged.setdefault((vendor_key(record.vendor), norm_number(record.number)), record) if record.number else None
+        record = _record_from_ledger(posting)
+        if record.number:
+            logged.setdefault((vendor_key(record.vendor), norm_number(record.number)), record)
         result.records.append(record)
         result.findings.append(Finding(
             rule="no_invoice_on_file", family="ledger", scope="document",
@@ -452,7 +459,7 @@ def _link_documents(docs: list[InvoiceDoc], postings: list[Posting], adjustments
             posting for posting in candidates
             if posting.entry not in taken and posting.total == doc.total
             and abs((posting.date - doc.date).days) <= 5
-            and (same_vendor(doc.vendor, posting.payee) or payee_score(doc.vendor, posting.payee) >= 0.5)
+            and same_payee(doc.vendor, posting.payee)
         ]
         if len(options) == 1:
             links[doc.file] = options[0]
@@ -460,7 +467,7 @@ def _link_documents(docs: list[InvoiceDoc], postings: list[Posting], adjustments
     return links
 
 
-def _record_from(doc: InvoiceDoc, posting: Posting | None, ledger: Ledger, profile: Profile) -> InvoiceRecord:
+def _record_from(doc: InvoiceDoc, posting: Posting | None, profile: Profile) -> InvoiceRecord:
     vendor = posting.payee if posting and posting.payee else doc.vendor
     record = InvoiceRecord(
         key=f"{vendor_key(vendor)}:{norm_number(doc.number)}",
@@ -474,19 +481,15 @@ def _record_from(doc: InvoiceDoc, posting: Posting | None, ledger: Ledger, profi
         record.gl_accounts = [leg.label for leg in posting.expense]
         if doc.currency != profile.currency and doc.total != posting.total:
             # Billed in another currency; what it cost is what the ledger paid, in the ledger's own currency.
-            record.amounts_from = "ledger"
-            record.subtotal, record.hst, record.other_tax = posting.total - posting.tax, posting.tax, ZERO
-            record.total, record.spend = posting.total, posting.spend
+            _use_ledger_amounts(record, posting)
             record.notes.append(f"Billed {doc.currency} {fmt(doc.total)}; paid {profile.currency} {fmt(posting.total)} "
                                 f"(ledger entry {posting.entry}: \"{posting.memo}\").")
-        if posting.payee and doc.vendor and not same_vendor(doc.vendor, posting.payee) and payee_score(doc.vendor, posting.payee) < 0.5:
+        if posting.payee and doc.vendor and not same_payee(doc.vendor, posting.payee):
             record.notes.append(f"The document's vendor name reads '{doc.vendor}'; the ledger has '{posting.payee}'.")
         if doc.problems and doc.total != posting.total:
             # The document could not be read reliably and does not agree with the ledger: rather than
             # drop it from the month, show the ledger's figures and say so.
-            record.amounts_from = "ledger"
-            record.subtotal, record.hst, record.other_tax = posting.total - posting.tax, posting.tax, ZERO
-            record.total, record.spend = posting.total, posting.spend
+            _use_ledger_amounts(record, posting)
             record.notes.append(
                 f"The document could not be read reliably, so these amounts are from ledger entry {posting.entry}."
             )
@@ -503,7 +506,14 @@ def _record_from(doc: InvoiceDoc, posting: Posting | None, ledger: Ledger, profi
     return record
 
 
-def _record_from_ledger(posting: Posting, ledger: Ledger) -> InvoiceRecord:
+def _use_ledger_amounts(record: InvoiceRecord, posting: Posting) -> None:
+    """Show the ledger entry's amounts in place of the document's."""
+    record.amounts_from = "ledger"
+    record.subtotal, record.hst, record.other_tax = posting.total - posting.tax, posting.tax, ZERO
+    record.total, record.spend = posting.total, posting.spend
+
+
+def _record_from_ledger(posting: Posting) -> InvoiceRecord:
     number = posting.numbers[0] if posting.numbers else ""
     return InvoiceRecord(
         key=f"{vendor_key(posting.payee)}:{norm_number(number) or posting.entry}",
@@ -530,16 +540,30 @@ def _why_set_aside(doc: InvoiceDoc, posting: Posting | None, ledger: Ledger, kno
     return ""
 
 
+def _payables_label(ledger: Ledger, profile: Profile) -> str:
+    return account_label(ledger, profile.payables_account or "") or "Accounts payable"
+
+
+def _tax_label(ledger: Ledger, profile: Profile) -> str:
+    return account_label(ledger, profile.tax_accounts[0]) if profile.tax_accounts else "Recoverable tax"
+
+
+def _reversing_lines(first: str, posting: Posting, tax_label: str,
+                     skip_zero: bool = False) -> list[tuple[str, Decimal, Decimal]]:
+    """The lines that take a posting back out: ``first`` debited with its total, its expense and tax credited."""
+    lines = [(first, posting.total, ZERO)]
+    lines += [(leg.label, ZERO, leg.amount) for leg in posting.expense if leg.amount or not skip_zero]
+    if posting.tax:
+        lines.append((tax_label, ZERO, posting.tax))
+    return lines
+
+
 def _excluded_but_booked(doc: InvoiceDoc, posting: Posting, record: InvoiceRecord, ledger: Ledger,
                          profile: Profile, result: Payables) -> Finding:
     """The controller excluded a document that is in the ledger: the entry should come out too."""
     if posting.direct:
         return _excluded_but_paid(doc, posting, record, ledger, profile)
-    payables_name = account_label(ledger, profile.payables_account or "")
-    tax_name = account_label(ledger, profile.tax_accounts[0]) if profile.tax_accounts else "Recoverable tax"
-    lines = [(payables_name, posting.total, ZERO)] + [(leg.label, ZERO, leg.amount) for leg in posting.expense]
-    if posting.tax:
-        lines.append((tax_name, ZERO, posting.tax))
+    lines = _reversing_lines(_payables_label(ledger, profile), posting, _tax_label(ledger, profile))
     result.corrections.append(OpenCorrection(
         key=f"excluded:{record.key}", amount=posting.total,
         description=f"{record.vendor} {doc.number}: excluded by the controller, but ledger entry {posting.entry} still books it",
@@ -563,11 +587,7 @@ def _excluded_but_paid(doc: InvoiceDoc, posting: Posting, record: InvoiceRecord,
     Nothing was ever in accounts payable, so there is no payable to reverse. The cost comes
     out of expense and sits as an amount due back from the vendor until it is refunded.
     """
-    tax_name = account_label(ledger, profile.tax_accounts[0]) if profile.tax_accounts else "Recoverable tax"
-    lines = [(f"Refund due from {record.vendor} (account to choose)", posting.total, ZERO)]
-    lines += [(leg.label, ZERO, leg.amount) for leg in posting.expense]
-    if posting.tax:
-        lines.append((tax_name, ZERO, posting.tax))
+    lines = _reversing_lines(f"Refund due from {record.vendor} (account to choose)", posting, _tax_label(ledger, profile))
     return Finding(
         rule="excluded_but_in_ledger", family="ledger", scope="document",
         identity=f"excluded_but_in_ledger:{record.key}",
@@ -602,7 +622,7 @@ def _waiting_for(doc: InvoiceDoc, awaiting: list[tuple[str, str, Decimal, str]],
     waiting = [
         (vendor, entry, total, month) for vendor, entry, total, month in awaiting
         if entry not in result.awaited_arrived
-        and (same_vendor(vendor, doc.vendor) or payee_score(doc.vendor, vendor) >= 0.6)
+        and same_payee(doc.vendor, vendor, at=0.6)
     ]
     return sorted(waiting, key=lambda item: item[2] != doc.total)
 
@@ -796,9 +816,7 @@ def _paid_straight_from_bank(docs: list[InvoiceDoc], links: dict[str, Posting], 
     for entry, lines in ledger.by_entry().items():
         if any(line.account == payables for line in lines):
             continue
-        bank_legs = [line for line in lines if line.account in profile.bank_accounts]
-        tax_legs = [line for line in lines if line.account in profile.tax_accounts]
-        rest = [line for line in lines if line not in bank_legs and line not in tax_legs]
+        bank_legs, tax_legs, rest = _split_legs(lines, profile)
         paid = sum((line.credit - line.debit for line in bank_legs), ZERO)
         if not bank_legs or not rest or paid <= ZERO or sum((line.amount for line in rest + tax_legs), ZERO) != paid:
             continue
@@ -806,8 +824,7 @@ def _paid_straight_from_bank(docs: list[InvoiceDoc], links: dict[str, Posting], 
         memo = first.memo or rest[0].memo
         candidates.append((Posting(
             entry=entry, date=first.date, payee=first.payee or rest[0].payee, memo=memo, numbers=numbers_in(memo),
-            total=paid, tax=sum((line.amount for line in tax_legs), ZERO), direct=True,
-            expense=[ExpenseLeg(account=line.account, name=line.account_name, amount=line.amount) for line in rest],
+            total=paid, tax=sum((line.amount for line in tax_legs), ZERO), direct=True, expense=_expense_legs(rest),
         ), bank_legs))
 
     found: dict[str, tuple[Posting, Allocation]] = {}
@@ -825,7 +842,7 @@ def _paid_straight_from_bank(docs: list[InvoiceDoc], links: dict[str, Posting], 
             options = [(posting, legs) for posting, legs in free
                        if -5 <= (posting.date - doc.date).days <= 45
                        and ((doc.kind == "expense_claim" and _claimants_payment(doc, posting))
-                            or same_vendor(doc.vendor, posting.payee) or payee_score(doc.vendor, posting.payee) >= 0.5)]
+                            or same_payee(doc.vendor, posting.payee))]
         if len(options) != 1:
             continue
         posting, legs = options[0]
@@ -848,9 +865,9 @@ def _compare_with_ledger(doc: InvoiceDoc, posting: Posting, record: InvoiceRecor
     if over != ZERO:
         spend_over = posting.spend - (doc.spend or ZERO)
         tax_over = posting.tax - doc.recoverable_tax
-        payables_name = account_label(ledger, profile.payables_account or "")
+        payables_name = _payables_label(ledger, profile)
         expense_name = posting.expense[0].label if posting.expense else "Expense"
-        tax_name = account_label(ledger, profile.tax_accounts[0]) if profile.tax_accounts else "Recoverable tax"
+        tax_name = _tax_label(ledger, profile)
         if over > 0:
             lines = [(payables_name, over, ZERO), (expense_name, ZERO, spend_over), (tax_name, ZERO, tax_over)]
         else:
@@ -886,9 +903,8 @@ def _not_in_ledger(doc: InvoiceDoc, record: InvoiceRecord, ledger: Ledger, profi
     expense = record.gl_accounts[0] if record.gl_accounts else "Expense (account to choose)"
     lines = [(expense, doc.spend or ZERO, ZERO)]
     if doc.recoverable_tax:
-        lines.append((account_label(ledger, profile.tax_accounts[0]) if profile.tax_accounts else "Recoverable tax",
-                      doc.recoverable_tax, ZERO))
-    lines.append((account_label(ledger, profile.payables_account or "") or "Accounts payable", ZERO, doc.total or ZERO))
+        lines.append((_tax_label(ledger, profile), doc.recoverable_tax, ZERO))
+    lines.append((_payables_label(ledger, profile), ZERO, doc.total or ZERO))
     record.notes.append("Not in the ledger yet.")
     return Finding(
         rule="invoice_not_in_ledger", family="ledger", scope="document",
@@ -938,8 +954,7 @@ def _apply_adjustment(adjustment: Posting, result: Payables, carried: list[OpenC
     ))
 
 
-def _duplicate_postings(postings: list[Posting], result: Payables, ledger: Ledger | None = None,
-                        profile: Profile | None = None) -> None:
+def _duplicate_postings(postings: list[Posting], result: Payables, ledger: Ledger, profile: Profile) -> None:
     seen: dict[tuple[str, str], Posting] = {}
     for posting in postings:
         for number in posting.numbers:
@@ -948,13 +963,9 @@ def _duplicate_postings(postings: list[Posting], result: Payables, ledger: Ledge
                 first = seen[key]
                 same = first.total == posting.total
                 entry = None
-                if same and ledger is not None and profile is not None:
-                    payables_name = account_label(ledger, profile.payables_account or "") or "Accounts payable"
-                    lines = [(payables_name, posting.total, ZERO)]
-                    lines += [(leg.label, ZERO, leg.amount) for leg in posting.expense if leg.amount]
-                    if posting.tax:
-                        tax_name = account_label(ledger, profile.tax_accounts[0]) if profile.tax_accounts else "Recoverable tax"
-                        lines.append((tax_name, ZERO, posting.tax))
+                if same:
+                    lines = _reversing_lines(_payables_label(ledger, profile), posting, _tax_label(ledger, profile),
+                                             skip_zero=True)
                     entry = SuggestedEntry(date=ledger.period_end, memo=f"Reverse {posting.entry}: {number} entered twice",
                                            lines=lines, reason="The same invoice entered twice.")
                 result.findings.append(Finding(
@@ -996,7 +1007,7 @@ def _reversed_pairs(postings: list[Posting], adjustments: list[Posting]) -> list
                     and vendor_key(p.payee) == vendor_key(adjustment.payee) and numbers & {norm_number(n) for n in p.numbers}]
             options = same[1:] if len(same) > 1 else []     # the later of two entries is the one undone
         if options:
-            posting = options[-1] if len(options) > 1 else options[0]
+            posting = options[-1]
             taken.add(posting.entry)
             pairs.append((posting, adjustment))
     return pairs
@@ -1025,8 +1036,10 @@ def _allocate_payments(result: Payables, payments: list[Payment], opening: list[
 
     def find(number: str, payee: str) -> _Target | None:
         wanted = norm_number(number)
-        matches = [t for t in targets if norm_number(t.number) == wanted and wanted]
-        named = [t for t in matches if same_vendor(t.vendor, payee) or payee_score(payee, t.vendor) >= 0.5]
+        if not wanted:
+            return None
+        matches = [t for t in targets if norm_number(t.number) == wanted]
+        named = [t for t in matches if same_payee(payee, t.vendor)]
         return (named or matches or [None])[0]
 
     for payment in sorted(payments, key=lambda p: (p.date, p.entry)):
@@ -1044,15 +1057,14 @@ def _allocate_payments(result: Payables, payments: list[Payment], opening: list[
                     if part != ZERO:
                         chosen.append((target, part))
                         remaining -= part
-                remaining_after = payment.amount - sum((amount for _, amount in chosen), ZERO)
-                if remaining_after != ZERO or owed != payment.amount:
+                if remaining != ZERO or owed != payment.amount:
                     result.findings.append(_payment_differs(payment, named, owed))
         else:
-            same_payee = [t for t in targets if t.outstanding != ZERO
-                          and (same_vendor(t.vendor, payment.payee) or payee_score(payment.payee, t.vendor) >= 0.6)]
-            exact = [t for t in same_payee if t.outstanding == remaining]
-            together = _adding_up_to(same_payee, remaining) if not exact else []
-            if len(exact) >= 1:
+            vendor_items = [t for t in targets if t.outstanding != ZERO
+                            and same_payee(payment.payee, t.vendor, at=0.6)]
+            exact = [t for t in vendor_items if t.outstanding == remaining]
+            together = _adding_up_to(vendor_items, remaining) if not exact else []
+            if exact:
                 chosen = [(exact[0], remaining)]
                 note = "The payment's memo names no invoice; matched by payee and amount."
             elif together:
@@ -1060,8 +1072,8 @@ def _allocate_payments(result: Payables, payments: list[Payment], opening: list[
                 chosen = [(t, t.outstanding) for t in together]
                 note = ("The payment's memo names no invoice; it equals these of the vendor's open items together: "
                         + ", ".join(t.number or "unnumbered" for t in together) + ".")
-            elif same_payee:
-                for target in sorted(same_payee, key=lambda t: (t.record.date if t.record and t.record.date else dt.date.min)):
+            elif vendor_items:
+                for target in sorted(vendor_items, key=lambda t: (t.record.date if t.record and t.record.date else dt.date.min)):
                     part = min(target.outstanding, remaining)
                     if part > 0:
                         chosen.append((target, part))
@@ -1113,19 +1125,23 @@ def _allocate_payments(result: Payables, payments: list[Payment], opening: list[
             result.closing.append(target.item.model_copy(update={"total": target.outstanding}))
 
 
-def _adding_up_to(targets: list[_Target], amount: Decimal, largest: int = 5, most: int = 14) -> list[_Target]:
+_LARGEST_SET = 5      # most open items one payment is taken to settle together
+_MOST_ITEMS = 14      # most open items searched for such a set
+
+
+def _adding_up_to(targets: list[_Target], amount: Decimal) -> list[_Target]:
     """The one set of a vendor's open items (invoices and credit notes) that comes to exactly ``amount``.
 
     Empty when no set does, or when more than one does: then nothing says which the payment
     was for, and the oldest-first rule is the honest fallback. Sets are kept small, as real
     remittances are, which also keeps the search short.
     """
-    if not 2 <= len(targets) <= most:
+    if not 2 <= len(targets) <= _MOST_ITEMS:
         return []
     from itertools import combinations
 
     fits: list[tuple[_Target, ...]] = []
-    for size in range(2, min(largest, len(targets)) + 1):
+    for size in range(2, min(_LARGEST_SET, len(targets)) + 1):
         for group in combinations(targets, size):
             if sum((t.outstanding for t in group), ZERO) == amount:
                 fits.append(group)

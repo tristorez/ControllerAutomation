@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import re
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 
 from .. import currency
 from ..dates import parse_date
 
 from ..models import Finding, InvoiceDoc, Ledger, SourceRef
-from ..money import CENT, ZERO, fmt
-from ..names import payee_score, plain, same_vendor, vendor_key
+from ..money import ZERO, fmt, percent_of
+from ..names import plain, same_payee, same_vendor, vendor_key
 from ..profile import Profile
 from ..readers.workbook import TrackingWorkbook
 from ..reconcile.payables import InvoiceRecord, Payables, norm_number
+from ..text import file_name
 
 _POSTCODE = re.compile(r"\b([A-Z]\d[A-Z])\s?(\d[A-Z]\d)\b")
 _STREET = re.compile(r"\b(\d{1,5}\s+[A-Z]+(?:\s+[A-Z]+)?\s+(?:ROW|STREET|ST|ROAD|RD|AVENUE|AVE|DRIVE|DR|LANE|LN|WAY|BLVD|BOULEVARD|COURT|CRESCENT))\b")
@@ -23,7 +24,7 @@ _LATE_FEE = re.compile(r"\blate (?:payment )?(?:fee|charge|penalt)|\binterest on
 _PERIOD = re.compile(
     r"([A-Z][a-z]{2,8}\.? \d{1,2},? \d{4})\s*(?:to|through|until|-|\u2013)\s*([A-Z][a-z]{2,8}\.? \d{1,2},? \d{4})")
 _A_YEAR = re.compile(r"\b(annual|yearly|12[- ]month|twelve[- ]month)\b", re.IGNORECASE)
-_HST_RATE = Decimal("0.13")      # Ontario
+_HST_PERCENT = 13                # Ontario
 
 
 def _announces_bank_change(text: str) -> bool:
@@ -107,7 +108,7 @@ def invoice_findings(
 
     for doc in documents:
         record = records_by_file.get(doc.file)
-        short = doc.file.replace("\\", "/").rsplit("/", 1)[-1]
+        short = file_name(doc.file)
         who = f"{(record.vendor if record else doc.vendor) or short} {doc.number}".strip()
 
         text = texts.get(doc.file, "")
@@ -244,7 +245,7 @@ def invoice_findings(
             ))
         hst = [tax for tax in doc.taxes if tax.kind == "HST" and tax.amount]
         if doc.kind == "invoice" and len(doc.taxes) == 1 and hst and doc.subtotal and doc.subtotal > 0:
-            expected = (doc.subtotal * _HST_RATE).quantize(CENT, ROUND_HALF_UP)
+            expected = percent_of(doc.subtotal, _HST_PERCENT)
             over = hst[0].amount - expected
             if over > Decimal("0.02"):
                 findings.append(Finding(
@@ -395,7 +396,7 @@ def read_once_note(single_readings: list[str], read_alone: list[str], period_end
         rule="single_reading", family="inputs", scope="month", severity="info",
         identity=f"single_reading:{period_end}",
         # File names without their folders: the same files in a differently named folder are the same facts.
-        facts={"files": ",".join(sorted(name.replace("\\", "/").rsplit("/", 1)[-1] for name in once))},
+        facts={"files": ",".join(sorted(file_name(name) for name in once))},
         title=f"{len(once)} scan(s) or photo(s) were read once only, with no AI second reading",
         detail=detail,
         suggestion=" ".join(advice),
@@ -410,7 +411,7 @@ _REFERENCE = re.compile(r"\b([A-Z]{1,5}-?[A-Z]{0,3}-?\d{3,}[A-Z0-9]*)\b")
 
 def _same_supplier(a: str | None, b: str | None) -> bool:
     """The same vendor, however the two names are written (a ledger payee may be shortened)."""
-    return same_vendor(a, b) or payee_score(a or "", b or "") >= 0.5 or payee_score(b or "", a or "") >= 0.5
+    return same_payee(a, b) or same_payee(b, a)
 
 
 def _against_vendor_statements(documents: list[InvoiceDoc], payables: Payables) -> list[Finding]:
@@ -506,9 +507,8 @@ def _bill_to_status(doc: InvoiceDoc, profile: Profile) -> str:
     words = profile.clinic_words()
     if words and words & set(text.split()):
         return "ours"
-    spaced = re.sub(r"\s+", " ", text)
-    for marker in profile.address_markers:
-        if marker in spaced or marker.replace(" ", "") in spaced.replace(" ", ""):
+    for marker in profile.address_markers:      # plain() has already reduced every run of spaces to one
+        if marker in text or marker.replace(" ", "") in text.replace(" ", ""):
             return "ours"
     if re.search(r"\b(CLINIC|HOSPITAL)\b", text):
         return "other_clinic"

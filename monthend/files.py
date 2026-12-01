@@ -21,17 +21,21 @@ TRIES = 80          # about four seconds in all
 PAUSE = 0.05
 
 
-def put_in_place(temporary: Path, path: Path, tries: int | None = None, pause: float | None = None) -> None:
-    """Move ``temporary`` over ``path`` in one step, waiting out a moment when Windows will not allow it."""
+def _retrying(action, tries: int | None = None, pause: float | None = None):
+    """``action()``, tried again while Windows refuses it (a ``PermissionError``), up to ``tries`` times in all."""
     tries, pause = tries or TRIES, PAUSE if pause is None else pause
     for attempt in range(tries):
         try:
-            os.replace(temporary, path)
-            return
+            return action()
         except PermissionError:
             if attempt == tries - 1:
                 raise
             time.sleep(pause)
+
+
+def put_in_place(temporary: Path, path: Path, tries: int | None = None, pause: float | None = None) -> None:
+    """Move ``temporary`` over ``path`` in one step, waiting out a moment when Windows will not allow it."""
+    _retrying(lambda: os.replace(temporary, path), tries, pause)
 
 
 def _temporary(path: Path) -> Path:
@@ -65,31 +69,19 @@ def write_bytes(path: Path, data: bytes) -> None:
     _write(path, lambda temporary: temporary.write_bytes(data))
 
 
+def _read(path: Path, read, tries: int | None, pause: float | None):
+    """``read(path)``, or None if there is no such file. Waits out a moment when it is being replaced."""
+    try:
+        return _retrying(lambda: read(path), tries, pause)
+    except FileNotFoundError:
+        return None
+
+
 def read_text(path: Path, tries: int | None = None, pause: float | None = None) -> str | None:
     """The file's text, or None if there is no such file. Waits out a moment when it is being replaced."""
-    tries, pause = tries or TRIES, PAUSE if pause is None else pause
-    for attempt in range(tries):
-        try:
-            return path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return None
-        except PermissionError:
-            if attempt == tries - 1:
-                raise
-            time.sleep(pause)
-    return None
+    return _read(path, lambda file: file.read_text(encoding="utf-8"), tries, pause)
 
 
 def read_bytes(path: Path, tries: int | None = None, pause: float | None = None) -> bytes | None:
     """The file's bytes, or None if there is no such file. Waits out a moment when it is being replaced."""
-    tries, pause = tries or TRIES, PAUSE if pause is None else pause
-    for attempt in range(tries):
-        try:
-            return path.read_bytes()
-        except FileNotFoundError:
-            return None
-        except PermissionError:
-            if attempt == tries - 1:
-                raise
-            time.sleep(pause)
-    return None
+    return _read(path, lambda file: file.read_bytes(), tries, pause)

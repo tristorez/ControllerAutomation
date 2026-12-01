@@ -15,7 +15,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from openpyxl import Workbook, load_workbook
-from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.styles import Alignment, Font
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
@@ -23,17 +23,15 @@ from ..dates import tidy
 from ..models import TO_LOOK_AT, status_label
 from ..money import ZERO, fmt
 from ..names import same_vendor
-from ..readers.workbook import _role_of
+from ..readers.workbook import role_of
 from ..results import MonthResult
 from ..text import printable
+from . import output_names, save_book
 from .entries import suggested_entries
+from .report_sheet import BOLD, FLAG_FONT, HEADER_FILL, HEADER_FONT, MONEY, as_text, fill_report_sheet
 
-MONEY = '#,##0.00;(#,##0.00);"-"'
 DATE = "yyyy-mm-dd"
-_HEADER_FONT = Font(bold=True, color="FFFFFF")
-_HEADER_FILL = PatternFill("solid", fgColor="1F2937")
 _NOTE_FONT = Font(color="666666")
-_FLAG_FONT = Font(bold=True, color="B42318")
 _WRAP = Alignment(wrap_text=True, vertical="top")
 
 
@@ -43,7 +41,7 @@ def write_workbook(result: MonthResult, template: Path | None, out_dir: Path) ->
     book = load_workbook(str(template)) if template and Path(template).exists() else _blank_book()
     roles: dict[str, Worksheet] = {}
     for sheet in list(book.worksheets):
-        role, _, _ = _role_of(sheet)
+        role, _, _ = role_of(sheet)
         if role == "open_payables" and role in roles:
             # A workbook completed by the tool holds two lists. Only the later one opens this
             # month; the earlier one stays in the earlier month's workbook.
@@ -56,21 +54,14 @@ def write_workbook(result: MonthResult, template: Path | None, out_dir: Path) ->
     _invoice_log(roles.get("invoice_log") or book.create_sheet("Invoice log"), result, style)
     _open_payables(book, roles.get("open_payables"), result, style)
     _bank_rec(roles.get("bank_rec") or book.create_sheet("Bank rec"), result, style)
-    _report_tab(roles.get("report") or book.create_sheet("Vendor spend report"), result)
+    # The report tab is the operating partner's report itself, so what Dana checks is what he gets.
+    fill_report_sheet(roles.get("report") or book.create_sheet("Vendor spend report"), result)
     _exceptions_tab(_fresh(book, "Exceptions"), result, style)
     _entries_tab(_fresh(book, "Entries to book"), result, style)
     _bridge_tab(_fresh(book, "Bridge"), result, style)
     _run_notes_tab(_fresh(book, "Run notes"), result, style)
 
-    clinic = "".join(ch for ch in (result.clinic.split()[0] if result.clinic else "Clinic") if ch.isalnum())
-    path = out_dir / f"Tracking_Workbook_{clinic}_{result.month}.xlsx"
-    try:
-        book.save(str(path))
-    except PermissionError:
-        # The file is open in Excel (Windows locks it). Save beside it rather than lose the run.
-        path = out_dir / f"Tracking_Workbook_{clinic}_{result.month}_{dt.datetime.now():%H%M%S}.xlsx"
-        book.save(str(path))
-    return path
+    return save_book(book, out_dir / output_names(result)["workbook"])
 
 
 # --------------------------------------------------------------------------- helpers
@@ -82,22 +73,13 @@ class _HeaderStyle:
     def __init__(self, sheet: Worksheet | None):
         cell = sheet["A1"] if sheet is not None else None
         usable = cell is not None and cell.fill is not None and cell.fill.fill_type
-        self.font = copy.copy(cell.font) if usable else _HEADER_FONT
-        self.fill = copy.copy(cell.fill) if usable else _HEADER_FILL
+        self.font = copy.copy(cell.font) if usable else HEADER_FONT
+        self.fill = copy.copy(cell.fill) if usable else HEADER_FILL
 
-    def apply(self, sheet: Worksheet, row: int, labels: list[str]) -> None:
-        for column, label in enumerate(labels, 1):
-            cell = _as_text(sheet.cell(row=row, column=column, value=label))
-            cell.font, cell.fill, cell.alignment = copy.copy(self.font), copy.copy(self.fill), _WRAP
-
-
-def _as_text(cell):
-    """Text stays text, whatever it starts with. openpyxl stores a string that begins with "=" as a formula: a
-    vendor's name as a document prints it could put a live formula (a link, say) into the workbook, and a note
-    that starts with "=" would show blank in a viewer that does not calculate. Excel keeps such a cell as text."""
-    if isinstance(cell.value, str):
-        cell.data_type = "s"
-    return cell
+    def apply(self, sheet: Worksheet, row: int, labels: list[str], first_column: int = 1) -> None:
+        for column, label in enumerate(labels, first_column):
+            cell = as_text(sheet.cell(row=row, column=column, value=label))
+            cell.font, cell.fill, cell.alignment = self.font, self.fill, _WRAP     # stored by value: no copy needed
 
 
 def _blank_book() -> Workbook:
@@ -122,7 +104,7 @@ def _put(sheet: Worksheet, row: int, column: int, value, number_format: str | No
         value = float(value)
     elif isinstance(value, str):
         value = printable(tidy(value))      # one stray control character would lose the whole workbook
-    cell = _as_text(sheet.cell(row=row, column=column, value=value))
+    cell = as_text(sheet.cell(row=row, column=column, value=value))
     if number_format:
         cell.number_format = number_format
     if wrap:
@@ -132,8 +114,8 @@ def _put(sheet: Worksheet, row: int, column: int, value, number_format: str | No
     return cell
 
 
-def _widths(sheet: Worksheet, widths: list[float]) -> None:
-    for index, width in enumerate(widths, 1):
+def _widths(sheet: Worksheet, widths: list[float], first_column: int = 1) -> None:
+    for index, width in enumerate(widths, first_column):
         sheet.column_dimensions[get_column_letter(index)].width = width
 
 
@@ -180,6 +162,9 @@ def _invoice_log(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -> 
     style.apply(sheet, 1, labels)
     _clear(sheet, 2)
     row_number = 2
+    documents = {}
+    for document in result.documents:
+        documents.setdefault(document.file, document)      # the first, if a file was read twice
     for record in result.payables.records:
         _put(sheet, row_number, 1, record.date, DATE)
         _put(sheet, row_number, 2, record.vendor)
@@ -195,9 +180,9 @@ def _invoice_log(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -> 
             _put(sheet, row_number, 10, record.contract_amount, MONEY)
             if record.contract_variance is not None:
                 _put(sheet, row_number, 11, record.contract_variance, MONEY,
-                     font=_FLAG_FONT if record.contract_variance else None)
+                     font=FLAG_FONT if record.contract_variance else None)
         notes = list(record.notes)
-        document = next((d for d in result.documents if d.file == record.doc_file), None) if record.doc_file else None
+        document = documents.get(record.doc_file) if record.doc_file else None
         if document is not None and "controller" in document.reader.split("+"):
             notes.insert(0, document.reading_note)          # "Figures entered by the controller: <reason>"
         if record.payments:
@@ -223,7 +208,7 @@ def _invoice_log(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -> 
 
     if result.payables.set_aside:
         row_number += 1
-        _put(sheet, row_number, 1, "Documents in the folder that are not counted in this month", font=Font(bold=True))
+        _put(sheet, row_number, 1, "Documents in the folder that are not counted in this month", font=BOLD)
         row_number += 1
         for record in result.payables.set_aside:
             _put(sheet, row_number, 1, record.date, DATE)
@@ -241,13 +226,11 @@ def _open_payables(book: Workbook, earlier: Worksheet | None, result: MonthResul
     payables = result.payables
     # Last month's list: show what happened to each item.
     if earlier is not None:
-        _, header_row, _ = _role_of(earlier)
+        _, header_row, _ = role_of(earlier)
         base = earlier.max_column + 1
         if str(earlier.cell(row=header_row, column=earlier.max_column).value or "").strip().lower() != "payment entry":
-            for offset, label in enumerate(["Paid on (bank date)", "Amount paid", "Payment entry"]):
-                cell = _as_text(earlier.cell(row=header_row, column=base + offset, value=label))
-                cell.font, cell.fill, cell.alignment = copy.copy(style.font), copy.copy(style.fill), _WRAP
-                earlier.column_dimensions[get_column_letter(base + offset)].width = 16
+            style.apply(earlier, header_row, ["Paid on (bank date)", "Amount paid", "Payment entry"], first_column=base)
+            _widths(earlier, [16, 16, 16], first_column=base)
             for row in range(header_row + 1, earlier.max_row + 1):
                 number = str(earlier.cell(row=row, column=2).value or "").strip()
                 paid = payables.opening_paid.get(number)
@@ -274,10 +257,10 @@ def _open_payables(book: Workbook, earlier: Worksheet | None, result: MonthResul
         _put(sheet, row_number, 6, ("Overdue at month-end. " if overdue else "") + (item.notes or ""))
         row_number += 1
     row_number += 1
-    _put(sheet, row_number, 1, "Unpaid invoices at month-end", font=Font(bold=True))
-    _put(sheet, row_number, 4, payables.documents_closing, MONEY, font=Font(bold=True))
+    _put(sheet, row_number, 1, "Unpaid invoices at month-end", font=BOLD)
+    _put(sheet, row_number, 4, payables.documents_closing, MONEY, font=BOLD)
     row_number += 2
-    _put(sheet, row_number, 1, "How this ties to the ledger's accounts payable", font=Font(bold=True))
+    _put(sheet, row_number, 1, "How this ties to the ledger's accounts payable", font=BOLD)
     for label, amount in (
         ("Unpaid invoices at the start of the month", payables.opening_total),
         ("Ledger differences still open at the start of the month", payables.opening_corrections),
@@ -293,13 +276,13 @@ def _open_payables(book: Workbook, earlier: Worksheet | None, result: MonthResul
         _put(sheet, row_number, 1, f"Less: {correction.description}. Not owed: needs a correcting entry.", wrap=True)
         _put(sheet, row_number, 4, -correction.amount, MONEY)
     row_number += 1
-    _put(sheet, row_number, 1, "Unpaid invoices at month-end (as listed above)", font=Font(bold=True))
+    _put(sheet, row_number, 1, "Unpaid invoices at month-end (as listed above)", font=BOLD)
     _put(sheet, row_number, 4, payables.ledger_closing - sum((c.amount for c in payables.corrections), ZERO) - payables.unexplained,
-         MONEY, font=Font(bold=True))
+         MONEY, font=BOLD)
     if payables.unexplained != ZERO:
         row_number += 1
-        _put(sheet, row_number, 1, "Unexplained difference", font=_FLAG_FONT)
-        _put(sheet, row_number, 4, payables.unexplained, MONEY, font=_FLAG_FONT)
+        _put(sheet, row_number, 1, "Unexplained difference", font=FLAG_FONT)
+        _put(sheet, row_number, 4, payables.unexplained, MONEY, font=FLAG_FONT)
     row_number += 2
     _put(sheet, row_number, 1, f"Produced by the month-end tool: invoices entered in {result.month_label} and still unpaid at month-end.",
          font=_NOTE_FONT)
@@ -324,7 +307,7 @@ def _bank_rec(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -> Non
             _put(sheet, row_number, 6, ", ".join(row.ledger_entries))
             if row.ledger_amount is not None:
                 _put(sheet, row_number, 7, row.ledger_amount, MONEY)
-            _put(sheet, row_number, 8, row.status, font=_FLAG_FONT if row.status == "Exception" else None)
+            _put(sheet, row_number, 8, row.status, font=FLAG_FONT if row.status == "Exception" else None)
             _put(sheet, row_number, 9, row.reason, wrap=True)
             row_number += 1
     row_number += 1
@@ -333,7 +316,7 @@ def _bank_rec(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -> Non
     for account in result.accounts:
         row_number += 2
         _put(sheet, row_number, 1, f"Proof: {account.title} against ledger account {account.ledger_account} "
-                                   f"{account.ledger_account_name}", font=Font(bold=True))
+                                   f"{account.ledger_account_name}", font=BOLD)
         lines = [("Balance per ledger at month-end", account.ledger_closing)]
         lines += [(f"On the bank, not yet in the ledger: {l.description} ({l.date:%b %d})", l.amount) for l in account.open_bank]
         lines += [("Adjusted ledger balance", account.adjusted_ledger), ("Balance per bank statement", account.bank_closing)]
@@ -344,21 +327,14 @@ def _bank_rec(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -> Non
             _put(sheet, row_number, 3, label)
             _put(sheet, row_number, 7, amount, MONEY)
         _put(sheet, row_number, 8, "Reconciled" if account.reconciled else "NOT RECONCILED",
-             font=Font(bold=True) if account.reconciled else _FLAG_FONT)
+             font=BOLD if account.reconciled else FLAG_FONT)
     for name in result.unreconciled_accounts:
         row_number += 2
-        _put(sheet, row_number, 1, f"Ledger account {name}", font=Font(bold=True))
-        _put(sheet, row_number, 8, "NOT RECONCILED", font=_FLAG_FONT)
+        _put(sheet, row_number, 1, f"Ledger account {name}", font=BOLD)
+        _put(sheet, row_number, 8, "NOT RECONCILED", font=FLAG_FONT)
         _put(sheet, row_number, 9, "Not reconciled this month: the Exceptions tab says why.", wrap=True)
     _widths(sheet, [30, 12, 52, 13, 13, 18, 13, 22, 80])
     sheet.freeze_panes = "A2"
-
-
-def _report_tab(sheet: Worksheet, result: MonthResult) -> None:
-    """The report tab is the operating partner's report itself, so what Dana checks is what he gets."""
-    from .report_sheet import fill_report_sheet
-
-    fill_report_sheet(sheet, result)
 
 
 def _explanation(finding) -> str:
@@ -386,13 +362,13 @@ def _exceptions_tab(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) 
             _put(sheet, row_number, 7, finding.amount, MONEY)
         _put(sheet, row_number, 8, finding.source_text(), wrap=True)
         if finding.severity == "action":        # a note for information has nothing to do, so no status
-            _put(sheet, row_number, 9, status_label(finding.status), font=_FLAG_FONT if finding.status == TO_LOOK_AT else None)
+            _put(sheet, row_number, 9, status_label(finding.status), font=FLAG_FONT if finding.status == TO_LOOK_AT else None)
         _put(sheet, row_number, 10, _explanation(finding), wrap=True)
         _put(sheet, row_number, 11, finding.first_seen)
         row_number += 1
     if result.resolved:
         row_number += 1
-        _put(sheet, row_number, 1, f"Raised in {result.previous_month} and no longer found this month", font=Font(bold=True))
+        _put(sheet, row_number, 1, f"Raised in {result.previous_month} and no longer found this month", font=BOLD)
         for memo in result.resolved:
             row_number += 1
             _put(sheet, row_number, 4, memo.title, wrap=True)
@@ -435,7 +411,7 @@ def _bridge_tab(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -> N
     for line in result.report.bridge:
         if line.kind == "info":
             continue
-        bold = Font(bold=True) if line.kind in {"start", "end"} else None
+        bold = BOLD if line.kind in {"start", "end"} else None
         _put(sheet, row_number, 1, line.label, wrap=True, font=bold)
         _put(sheet, row_number, 2, line.amount, MONEY, font=bold)
         _put(sheet, row_number, 3, line.note, wrap=True)
@@ -444,7 +420,7 @@ def _bridge_tab(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -> N
     if others:
         row_number += 1
         _put(sheet, row_number, 1, "For information: expense booked by journal, not through a vendor invoice (not on the report)",
-             font=Font(bold=True))
+             font=BOLD)
         for line in others:
             row_number += 1
             _put(sheet, row_number, 1, line.label, wrap=True)
@@ -472,7 +448,7 @@ def _run_notes_tab(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -
                     ("File added", f"{added}, added on {change.at} by {change.by}, after the month was first processed.{why}"))
     row_number = 1
     for label, value in rows:
-        _put(sheet, row_number, 1, label, font=Font(bold=True))
+        _put(sheet, row_number, 1, label, font=BOLD)
         _put(sheet, row_number, 2, value, wrap=True)
         row_number += 1
     row_number += 1
@@ -490,7 +466,7 @@ def _run_notes_tab(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -
         _put(sheet, row_number, 4, " ".join(part for part in (note, item.note) if part), wrap=True)
     for file, text in result.cover_notes:
         row_number += 2
-        _put(sheet, row_number, 1, f"Cover note for reference only (it does not change any figure): {file}", font=Font(bold=True))
+        _put(sheet, row_number, 1, f"Cover note for reference only (it does not change any figure): {file}", font=BOLD)
         for line in text.splitlines():
             row_number += 1
             _put(sheet, row_number, 1, line)

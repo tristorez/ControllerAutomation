@@ -15,6 +15,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from .currency import DEFAULT as DEFAULT_CURRENCY
 from .dates import tidy
 from .money import ZERO
 
@@ -217,7 +218,7 @@ class InvoiceDoc(BaseModel):
     date: dt.date | None = None
     due_date: dt.date | None = None
     bill_to: str = ""                    # the bill-to block as printed
-    currency: str = "CAD"               # the code of the currency it is billed in (the Default currency when it names none)
+    currency: str = DEFAULT_CURRENCY    # the code of the currency it is billed in (the Default currency when it names none)
     currency_note: str = ""              # why that currency is in doubt, when something on the page suggests another
     lines: list[InvoiceLine] = Field(default_factory=list)
     subtotal: Decimal | None = None
@@ -265,16 +266,28 @@ class InvoiceDoc(BaseModel):
 # --------------------------------------------------------------------------- contracts
 
 
+ORIGINAL_AGREEMENT = "Original agreement"
+
+
 class ContractTerm(BaseModel):
     """A price in force from a date: the original agreement or a signed amendment to it."""
 
     amount: Decimal                      # per month, before tax
     effective: dt.date
-    label: str = "Original agreement"    # or "Amendment No. 1"
+    label: str = ORIGINAL_AGREEMENT      # or "Amendment No. 1"
     signed_on: dt.date | None = None
     page: int | None = None
     file: str | None = None              # set when the term came from a file of its own (an amendment sent separately)
     note: str = ""                       # for a term held back: what the reader said about its signing
+
+    @property
+    def price(self) -> tuple:
+        """What makes two terms the same price change: the amount and the day it takes effect."""
+        return (self.amount, self.effective)
+
+    @property
+    def is_original(self) -> bool:
+        return self.label == ORIGINAL_AGREEMENT
 
 
 class Contract(BaseModel):

@@ -13,6 +13,7 @@ import re
 
 from pydantic import BaseModel, Field
 
+from .currency import DEFAULT as DEFAULT_CURRENCY
 from .models import Ledger
 from .names import plain, vendor_key
 from .readers.workbook import ContractVendorRow, ReportLayout
@@ -50,7 +51,7 @@ class VendorInfo(BaseModel):
 class Profile(BaseModel):
     entity: str = ""
     clinic: str = ""
-    currency: str = "CAD"                # the ledger's currency: the Default currency setting, set on every run
+    currency: str = DEFAULT_CURRENCY     # the ledger's currency: the Default currency setting, set on every run
     bank_accounts: dict[str, str] = Field(default_factory=dict)      # ledger account -> name
     payables_account: str | None = None
     tax_accounts: list[str] = Field(default_factory=list)

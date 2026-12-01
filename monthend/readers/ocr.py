@@ -22,10 +22,10 @@ import tempfile
 import threading
 from pathlib import Path
 
+from . import office
 from .words import Page, Word, split_glued_amounts
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".webp", ".heic", ".heif"}
-_OFFICE = {".docx", ".docm", ".xlsx", ".xlsm"}   # monthend.readers.office.SUFFIXES
 
 # PDFium is not safe to call from several threads at once.
 _PDF_LOCK = threading.Lock()
@@ -211,9 +211,7 @@ def page_images(path: Path, turns: list[int] | None = None) -> list:
     suffix = path.suffix.lower()
     if suffix == ".pdf":
         images = render_pdf(path)
-    elif suffix in _OFFICE:
-        from . import office
-
+    elif suffix in office.SUFFIXES:
         images = office.page_pictures(path)    # a scan pasted into a Word file; a typed one drawn as pages
     else:
         images = open_images(path)
@@ -231,9 +229,7 @@ def ocr_file(path: Path, engine: str | None = None) -> tuple[list[Page], str]:
 
     Raises RuntimeError when no OCR engine is installed.
     """
-    engine = engine or default_engine()
-    if engine is None:
-        raise RuntimeError("No local OCR engine is installed (neither Tesseract nor RapidOCR).")
+    engine = _engine_to_use(engine)
     return [_read_page(number, image, engine) for number, image in enumerate(page_images(path), 1)], engine
 
 
@@ -242,11 +238,16 @@ def ocr_pdf_pages(path: Path, numbers: list[int], engine: str | None = None) -> 
 
     Positions are in the picture's own dots, as from ``ocr_file``; the caller fits them to the page.
     """
+    engine = _engine_to_use(engine)
+    numbers = sorted(set(numbers))
+    return [_read_page(number, image, engine) for number, image in zip(numbers, render_pdf(path, only=numbers))], engine
+
+
+def _engine_to_use(engine: str | None) -> str:
     engine = engine or default_engine()
     if engine is None:
         raise RuntimeError("No local OCR engine is installed (neither Tesseract nor RapidOCR).")
-    numbers = sorted(set(numbers))
-    return [_read_page(number, image, engine) for number, image in zip(numbers, render_pdf(path, only=numbers))], engine
+    return engine
 
 
 def _read_page(number: int, image, engine: str) -> Page:
@@ -344,9 +345,10 @@ def _tesseract_words(image) -> list[Word]:
         image = image.rotate(tilt, resample=Image.BICUBIC, fillcolor=_paper_colour(image))
     words = _tesseract_once(image)
     heights = sorted(w.bottom - w.top for w in words if sum(ch.isalnum() for ch in w.text) >= 3)
-    if not heights or heights[len(heights) // 2] >= _SMALL_LETTERS:
+    middle = heights[len(heights) // 2] if heights else None
+    if middle is None or middle >= _SMALL_LETTERS:
         return words
-    scale = min(_TESSERACT_LETTER_HEIGHT / max(heights[len(heights) // 2], 1), 4.0)
+    scale = min(_TESSERACT_LETTER_HEIGHT / max(middle, 1), 4.0)
     larger = image.resize((round(image.width * scale), round(image.height * scale)), Image.LANCZOS)
     return [Word(text=w.text, x0=w.x0 / scale, x1=w.x1 / scale, top=w.top / scale, bottom=w.bottom / scale,
                  conf=w.conf, line=w.line) for w in _tesseract_once(larger)]
@@ -455,9 +457,8 @@ def _rapidocr_words(image) -> list[Word]:
                 if not is_word(item) or item[2] is None or not str(item[0]).strip():
                     continue
                 text, score, box = item[0], item[1], item[2]
-                xs = [float(p[0]) for p in box]
-                ys = [float(p[1]) for p in box]
-                words.append(Word(text=str(text).strip(), x0=min(xs), x1=max(xs), top=min(ys), bottom=max(ys),
+                x0, x1, top, bottom = _bounds(box)
+                words.append(Word(text=str(text).strip(), x0=x0, x1=x1, top=top, bottom=bottom,
                                   conf=float(score) * 100, line=line_number))
         if words:
             return words
@@ -469,9 +470,7 @@ def _rapidocr_words(image) -> list[Word]:
     if boxes is None:
         return words
     for line_number, (box, text, score) in enumerate(zip(boxes, texts, scores)):
-        xs = [float(p[0]) for p in box]
-        ys = [float(p[1]) for p in box]
-        x0, x1, top, bottom = min(xs), max(xs), min(ys), max(ys)
+        x0, x1, top, bottom = _bounds(box)
         pieces = str(text).split()
         if not pieces:
             continue
@@ -483,3 +482,10 @@ def _rapidocr_words(image) -> list[Word]:
                               conf=float(score) * 100, line=line_number))
             cursor += width + per_char
     return words
+
+
+def _bounds(box) -> tuple[float, float, float, float]:
+    """(left, right, top, bottom) of a box given as its corner points."""
+    xs = [float(p[0]) for p in box]
+    ys = [float(p[1]) for p in box]
+    return min(xs), max(xs), min(ys), max(ys)

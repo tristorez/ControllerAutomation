@@ -88,7 +88,7 @@ def read_workbook(path: Path, relative_name: str | None = None, month_start: dt.
     book = openpyxl.load_workbook(str(path), data_only=True)
     result = TrackingWorkbook(file=relative_name or path.name)
     for sheet in book.worksheets:
-        role, header_row, columns = _role_of(sheet)
+        role, header_row, columns = role_of(sheet)
         if role is None:
             continue
         # The last sheet of a kind wins for payables (the most recent list); the first for the rest.
@@ -117,7 +117,7 @@ def _norm(value) -> str:
     return re.sub(r"\s+", " ", str(value or "").strip().lower())
 
 
-def _role_of(sheet):
+def role_of(sheet):
     """Work out what a tab is from its headings. Returns (role, header row, {heading: column index})."""
     for row_number, row in enumerate(sheet.iter_rows(min_row=1, max_row=15, values_only=True), 1):
         labels = [_norm(v) for v in row]
@@ -125,7 +125,7 @@ def _role_of(sheet):
         columns = {label: index for index, label in enumerate(labels) if label}
         if "vendor spend report" in joined or "other spend by category" in joined:
             return "report", row_number, columns
-        if "invoice no." in joined or "invoice no" in joined:
+        if "invoice no" in joined:
             if "subtotal" in joined:
                 return "invoice_log", row_number, columns
             if "vendor" in joined and ("due" in joined or "total" in joined):
@@ -136,7 +136,7 @@ def _role_of(sheet):
             return "bank_rec", row_number, columns
     # The report tab may start with its title rather than a heading row.
     for row in sheet.iter_rows(min_row=1, max_row=30, max_col=2, values_only=True):
-        if any("other spend by category" in _norm(v) or "vendor spend report" in _norm(v) for v in row):
+        if any("other spend by category" in label or "vendor spend report" in label for label in map(_norm, row)):
             return "report", 1, {}
     return None, 0, {}
 
@@ -274,7 +274,7 @@ def _layout(sheet) -> ReportLayout:
         elif lowered.startswith("exceptions"):
             mode = None
         elif not text:
-            mode = None if mode else mode
+            mode = None
         elif mode == "vendors":
             layout.contract_vendors.append(text)
         elif mode == "categories":

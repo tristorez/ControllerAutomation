@@ -15,9 +15,10 @@ from collections import Counter
 from decimal import Decimal
 from pathlib import Path
 
-from ..dates import parse_date, parse_period
+from ..dates import month_bounds, parse_date, parse_period
 from ..models import Ledger, LedgerLine
 from ..money import ZERO, money, parse_money
+from .workbook import _cell, _norm
 
 # Column names we recognise, most specific first. Compared after lower-casing and trimming.
 _COLUMNS: dict[str, tuple[str, ...]] = {
@@ -55,10 +56,7 @@ def read_ledger(path: Path, relative_name: str | None = None) -> Ledger:
     lines: list[LedgerLine] = []
     problems: list[str] = []
     for row_number, row in enumerate(sheet.iter_rows(min_row=header_row + 1, values_only=True), header_row + 1):
-        def cell(name: str):
-            index = columns.get(name)
-            return row[index] if index is not None and index < len(row) else None
-
+        cell = {name: _cell(row, index) for name, index in columns.items()}.get
         if cell("date") is None and cell("account") is None:
             continue
         date = parse_date(cell("date"))
@@ -97,9 +95,7 @@ def read_ledger(path: Path, relative_name: str | None = None) -> Ledger:
         # entry back-dated into last month does not move the whole month.
         counts = Counter((line.date.year, line.date.month) for line in lines)
         year, month = max(counts, key=lambda year_month: (counts[year_month], year_month))
-        month_start = dt.date(year, month, 1)
-        next_month = (month_start + dt.timedelta(days=32)).replace(day=1)
-        period = (month_start, next_month - dt.timedelta(days=1))
+        period = month_bounds(dt.date(year, month, 1))
         problems.append("The export does not state its period, so I used the month most of its entries fall in.")
 
     account_names = {line.account: line.account_name for line in lines if line.account_name}
@@ -167,10 +163,6 @@ def _csv_rows(path: Path) -> list[list]:
     except csv.Error:
         dialect = csv.excel
     return [[(cell.strip() or None) for cell in row] for row in csv.reader(io.StringIO(text), dialect)]
-
-
-def _norm(value) -> str:
-    return re.sub(r"\s+", " ", str(value or "").strip().lower())
 
 
 def _find_header(workbook):
@@ -269,7 +261,8 @@ def _amount(value) -> Decimal:
 
 def _self_checks(ledger: Ledger) -> list[str]:
     problems: list[str] = []
-    for entry, lines in ledger.by_entry().items():
+    entries = ledger.by_entry()
+    for entry, lines in entries.items():
         difference = sum((line.amount for line in lines), ZERO)
         if difference != ZERO:
             problems.append(f"Entry {entry} does not balance: debits and credits differ by {abs(difference):,.2f}.")
@@ -280,7 +273,7 @@ def _self_checks(ledger: Ledger) -> list[str]:
             f"{len(entries)} entr{'y is' if len(entries) == 1 else 'ies are'} dated outside the export's period: "
             + ", ".join(entries[:6]) + ("..." if len(entries) > 6 else "")
         )
-    numbered = sorted({int(m.group(2)) for e in ledger.by_entry() if (m := re.fullmatch(r"(\D*)(\d+)", e))})
+    numbered = sorted({int(m.group(2)) for e in entries if (m := re.fullmatch(r"(\D*)(\d+)", e))})
     if len(numbered) >= 3:
         missing = sorted(set(range(numbered[0], numbered[-1] + 1)) - set(numbered))
         if missing:

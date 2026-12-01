@@ -18,7 +18,7 @@ _DEDUCTIONS = re.compile(r"source deductions|payroll (?:tax|deductions?|remittan
 def payroll_findings(ledger: Ledger, profile: Profile, last_month_deductions: Decimal | None,
                      last_month: str = "") -> tuple[list[Finding], Decimal | None]:
     """Returns the findings and this month's deductions held back (to check next month's remittance against)."""
-    accounts = [account for account, name in ledger.account_names.items() if _DEDUCTIONS.search(name)]
+    accounts = {account for account, name in ledger.account_names.items() if _DEDUCTIONS.search(name)}
     if not accounts:
         return [], None
 

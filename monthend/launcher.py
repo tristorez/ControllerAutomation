@@ -122,8 +122,13 @@ def tool_log() -> Path:
 
 def memory_folder() -> Path:
     """Where the tool keeps its memory, worked out as ``settings.get_settings`` does, without moving anything."""
-    named = os.environ.get("MONTHEND_WORKSPACE", "").strip() or _from_settings_file("MONTHEND_WORKSPACE")
+    named = _named_workspace()
     return Path(named).expanduser() if named else places.default_workspace()
+
+
+def _named_workspace() -> str:
+    """The memory folder named by the environment or the settings file; blank when none is."""
+    return os.environ.get("MONTHEND_WORKSPACE", "").strip() or _from_settings_file("MONTHEND_WORKSPACE")
 
 
 def _from_settings_file(name: str) -> str:
@@ -135,6 +140,11 @@ def _from_settings_file(name: str) -> str:
     except OSError:
         pass
     return ""
+
+
+def _number(info: dict | None, key: str) -> int:
+    """A process number or a port from a note; 0 when there is no note or it does not say."""
+    return int((info or {}).get(key, 0) or 0)
 
 
 def read_json(path: Path) -> dict:
@@ -287,7 +297,7 @@ def carry_over_earlier_version(download: Path, out: Output) -> None:
     installed from a download runs from elsewhere, so the download's folder is looked at here,
     in case it was unzipped over an earlier version: ``Tool files`` and the folder holding it.
     """
-    named = os.environ.get("MONTHEND_WORKSPACE", "").strip() or _from_settings_file("MONTHEND_WORKSPACE")
+    named = _named_workspace()
     for folder in (download, download.parent):
         memory, settings_file = folder / "workspace", folder / ".env"
         if not named and is_tool_memory(memory) and places.carry_over_memory(memory, places.default_workspace()):
@@ -438,19 +448,19 @@ def is_the_tool(info: dict) -> bool:
     the tool must answer on the note's port instead. That is a last resort only: any Streamlit
     app on that port would answer the same health check.
     """
-    pid = int(info.get("pid", 0) or 0) if info else 0
+    pid = _number(info, "pid")
     if not pid_alive(pid):
         return False
     recorded, now = info.get("process_started", ""), process_started(pid)
     if recorded and now:
         return recorded == now
-    return answers(int(info.get("port", 0) or 0))
+    return answers(_number(info, "port"))
 
 
 def running_tool() -> dict | None:
     """The tool running on this computer, if one is: what ``serve`` wrote, checked against the process and the port."""
     info = read_json(running_file())
-    if info and is_the_tool(info) and answers(int(info.get("port", 0) or 0)):
+    if info and is_the_tool(info) and answers(_number(info, "port")):
         return info
     return None
 
@@ -476,7 +486,7 @@ def month_in_progress(memory: Path) -> bool:
 def stop_tool(info: dict | None = None) -> bool:
     """Close the running tool. True if one was running. Nothing is ended that is not shown to be the tool."""
     info = info or read_json(running_file())
-    pid = int(info.get("pid", 0) or 0) if info else 0
+    pid = _number(info, "pid")
     if not pid or not is_the_tool(info):
         forget_running(pid or None)            # a note left by a tool that is gone: forget it, end nothing
         return False
@@ -496,7 +506,7 @@ def stop_tool(info: dict | None = None) -> bool:
                 os.kill(pid, signal.SIGKILL)
             except OSError:
                 pass
-    port = int(info.get("port", 0) or 0)
+    port = _number(info, "port")
     for _ in range(100):
         if not pid_alive(pid) and not answers(port):
             break
@@ -530,7 +540,7 @@ class StartLock:
             except FileExistsError:
                 holder = read_json(path)
                 young = time.time() - float(holder.get("at", 0) or 0) < 30 * 60
-                if young and pid_alive(int(holder.get("pid", 0) or 0)):
+                if young and pid_alive(_number(holder, "pid")):
                     return False
                 try:
                     path.unlink()                 # left by a start that is no longer running
@@ -559,7 +569,7 @@ def wait_for_other_start(seconds: float = 600) -> dict | None:
         if info:
             return info
         holder = read_json(lock_file())
-        if not holder or not pid_alive(int(holder.get("pid", 0) or 0)):
+        if not holder or not pid_alive(_number(holder, "pid")):
             return running_tool()
         time.sleep(1)
     return None
@@ -686,9 +696,13 @@ def file_hash(path: Path) -> str:
         return ""
 
 
+def _clean_environment() -> dict[str, str]:
+    """This process's environment without VIRTUAL_ENV, which would point uv and the tool's Python at another one."""
+    return {key: value for key, value in os.environ.items() if key != "VIRTUAL_ENV"}
+
+
 def uv_environment() -> dict[str, str]:
-    environment = dict(os.environ)
-    environment.pop("VIRTUAL_ENV", None)
+    environment = _clean_environment()
     environment["UV_PROJECT_ENVIRONMENT"] = str(venv_folder())
     environment.setdefault("UV_SYSTEM_CERTS", "1")
     if WINDOWS:
@@ -754,7 +768,7 @@ def check_imports(root: Path) -> dict:
     try:
         done = subprocess.run([str(python), "-c", CHECK_SCRIPT, ",".join(REQUIRED_MODULES)], cwd=root,
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300,
-                              env={k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"})
+                              env=_clean_environment())
     except (OSError, subprocess.TimeoutExpired) as error:
         return {"bad": {"python": str(error)}, "ocr": "not checked"}
     for line in done.stdout.splitlines():
@@ -856,7 +870,7 @@ def spawn_tool(root: Path, port: int) -> subprocess.Popen:
             os.replace(log, log.with_name("tool.previous.log"))
         except OSError:
             pass
-    environment = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
+    environment = _clean_environment()
     environment["PYTHONUTF8"] = "1"
     options: dict = {"cwd": root, "stdin": subprocess.DEVNULL, "env": environment, "close_fds": True}
     if WINDOWS:

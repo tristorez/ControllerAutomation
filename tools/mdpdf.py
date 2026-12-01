@@ -53,7 +53,7 @@ BARE_TABLE_RULE = re.compile(r"^ *:?-{3,}:? *(\| *:?-{3,}:? *)+\|? *$")   # a ta
 
 def parse(text: str, source: str) -> list[Block]:
     """The document's blocks, or CannotRender naming the first thing that is not understood."""
-    lines = [(number, line.rstrip("\n").rstrip()) for number, line in enumerate(text.splitlines(), start=1)]
+    lines = [(number, line.rstrip()) for number, line in enumerate(text.splitlines(), start=1)]
     for number, line in lines:
         if "\t" in line:
             raise CannotRender(f"{source} line {number}: a tab. Use spaces.")
@@ -66,6 +66,13 @@ def parse(text: str, source: str) -> list[Block]:
 
 def _indent(line: str) -> int:
     return len(line) - len(line.lstrip(" "))
+
+
+def _next_filled(lines, k: int) -> int:
+    """The first line from ``k`` on that is not blank (``len(lines)`` when there is none)."""
+    while k < len(lines) and not lines[k][1].strip():
+        k += 1
+    return k
 
 
 def _starts_block(line: str) -> bool:
@@ -221,9 +228,7 @@ def _list(lines, i, source, blocks) -> int:
     while j < len(lines):
         number, line = lines[j]
         if not line.strip():
-            k = j
-            while k < len(lines) and not lines[k][1].strip():
-                k += 1
+            k = _next_filled(lines, j)
             same = k < len(lines) and LIST_ITEM.match(lines[k][1])
             if same and len(same.group(1)) == base and same.group(2)[0].isdigit() == ordered:
                 j = k
@@ -240,9 +245,7 @@ def _list(lines, i, source, blocks) -> int:
         while k < len(lines):
             line_number, text = lines[k]
             if not text.strip():
-                m = k
-                while m < len(lines) and not lines[m][1].strip():
-                    m += 1
+                m = _next_filled(lines, k)
                 if m < len(lines) and _indent(lines[m][1]) > base and not (
                         LIST_ITEM.match(lines[m][1]) and _indent(lines[m][1]) == base):
                     inside.extend((n, "") for n, _ in lines[k:m])
@@ -307,6 +310,7 @@ def render(text: str, source: str, target: Path) -> list[tuple[int, str, str]]:
     from reportlab.lib.pagesizes import letter
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import cm
+    from reportlab.pdfbase.pdfmetrics import stringWidth
     from reportlab.platypus import (ListFlowable, ListItem, Paragraph, Preformatted, SimpleDocTemplate, Spacer, Table,
                                     TableStyle)
 
@@ -332,24 +336,59 @@ def render(text: str, source: str, target: Path) -> list[tuple[int, str, str]]:
     width = letter[0] - 4 * cm
     expected: list[tuple[int, str, str]] = []
 
+    def table(block: Block, width: float):
+        rows, shown = [], []
+        for r, row in enumerate(block.rows):
+            paragraphs, seen = [], []
+            for c, text in enumerate(row):
+                markup = inline(text, source, block.line + (r + 1 if r else 0))
+                style = head if r == 0 else (cell_right if block.align[c] == "RIGHT" else cell)
+                paragraphs.append(Paragraph(markup, style))
+                seen.append(plain(markup))
+                if seen[-1].strip():
+                    expected.append((block.line, f"cell {block.line} {r}", seen[-1]))
+            rows.append(paragraphs)
+            shown.append(seen)
+        # Each column is at least as wide as its longest word (a word cannot wrap, and one wider than its
+        # column is cut off), and shares out what is left by how much text it holds.
+        columns = len(block.rows[0])
+        narrowest, weights = [], []
+        for c in range(columns):
+            texts = [row[c] for row in shown]
+            longest_word = max((stringWidth(word, "Helvetica-Bold", 8.8) for text in texts for word in text.split()),
+                               default=0)
+            narrowest.append(longest_word + 10)
+            weights.append(min(max(max(len(text) for text in texts), 6), 70))
+        spare = width - sum(narrowest)
+        if spare < 0:
+            raise CannotRender(f"{source} line {block.line}: this table's words are too long to fit across the page.")
+        widths = [narrowest[c] + spare * weights[c] / sum(weights) for c in range(columns)]
+        flowable = Table(rows, colWidths=widths, repeatRows=1)
+        flowable.setStyle(TableStyle([
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E8EEF4")),
+            ("LINEBELOW", (0, 0), (-1, -1), 0.4, colors.HexColor("#C5CED8")),
+            ("BOX", (0, 0), (-1, -1), 0.4, colors.HexColor("#C5CED8")),
+            ("LEFTPADDING", (0, 0), (-1, -1), 4),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+            ("TOPPADDING", (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+        ]))
+        return flowable
+
     def flow(block_list: list[Block], depth: int) -> list:
         made = []
         for block in block_list:
-            if block.kind == "heading":
+            if block.kind in {"heading", "paragraph"}:
                 markup = inline(block.text, source, block.line)
-                made.append(Paragraph(markup, headings[block.level]))
-                expected.append((block.line, "text", plain(markup)))
-            elif block.kind == "paragraph":
-                markup = inline(block.text, source, block.line)
-                made.append(Paragraph(markup, body))
+                made.append(Paragraph(markup, headings[block.level] if block.kind == "heading" else body))
                 expected.append((block.line, "text", plain(markup)))
             elif block.kind == "code":
                 shown = "\n".join(_wrap(line) for line in block.code)
                 made.append(Preformatted(shown, code))
                 expected.extend((block.line, "text", line) for line in block.code if line.strip())
             elif block.kind == "table":
-                made.append(_table_flowable(block, width - 18 * depth, cell, cell_right, head, Table, TableStyle,
-                                            Paragraph, colors, source, expected))
+                made.append(table(block, width - 18 * depth))
                 made.append(Spacer(1, 6))
             elif block.kind == "list":
                 items = [ListItem(flow(item, depth + 1) or [Spacer(1, 1)]) for item in block.items]
@@ -388,47 +427,6 @@ def _wrap(line: str) -> str:
         line = "    " + line[cut:].lstrip()
     pieces.append(line)
     return "\n".join(pieces)
-
-
-def _table_flowable(block, width, cell, cell_right, head, Table, TableStyle, Paragraph, colors, source, expected):
-    rows = []
-    for r, row in enumerate(block.rows):
-        made = []
-        for c, text in enumerate(row):
-            markup = inline(text, source, block.line + (r + 1 if r else 0))
-            style = head if r == 0 else (cell_right if block.align[c] == "RIGHT" else cell)
-            made.append(Paragraph(markup, style))
-            if plain(markup).strip():
-                expected.append((block.line, f"cell {block.line} {r}", plain(markup)))
-        rows.append(made)
-    # Each column is at least as wide as its longest word (a word cannot wrap, and one wider than its
-    # column is cut off), and shares out what is left by how much text it holds.
-    from reportlab.pdfbase.pdfmetrics import stringWidth
-
-    columns = len(block.rows[0])
-    narrowest, weights = [], []
-    for c in range(columns):
-        texts = [plain(inline(row[c], source, block.line)) for row in block.rows]
-        longest_word = max((stringWidth(word, "Helvetica-Bold", 8.8) for text in texts for word in text.split()),
-                           default=0)
-        narrowest.append(longest_word + 10)
-        weights.append(min(max(max(len(text) for text in texts), 6), 70))
-    spare = width - sum(narrowest)
-    if spare < 0:
-        raise CannotRender(f"{source} line {block.line}: this table's words are too long to fit across the page.")
-    widths = [narrowest[c] + spare * weights[c] / sum(weights) for c in range(columns)]
-    table = Table(rows, colWidths=widths, repeatRows=1)
-    table.setStyle(TableStyle([
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E8EEF4")),
-        ("LINEBELOW", (0, 0), (-1, -1), 0.4, colors.HexColor("#C5CED8")),
-        ("BOX", (0, 0), (-1, -1), 0.4, colors.HexColor("#C5CED8")),
-        ("LEFTPADDING", (0, 0), (-1, -1), 4),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
-        ("TOPPADDING", (0, 0), (-1, -1), 3),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-    ]))
-    return table
 
 
 # --------------------------------------------------------------------------- reading it back

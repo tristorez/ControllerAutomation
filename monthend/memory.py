@@ -29,6 +29,7 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, Field
 
 from . import files
+from .dates import key_label
 from .models import (
     ACCEPTED,
     STATUSES,
@@ -42,6 +43,7 @@ from .models import (
 from .names import slug
 from .profile import Profile
 from .reconcile.payables import OpenCorrection, OpenItem
+from .text import first_line
 
 # --------------------------------------------------------------------------- storage
 
@@ -231,7 +233,7 @@ class ClinicMemory:
         return self._key(*parts) in self.unreadable
 
     def _unreadable(self, key: str, error: Exception, kept: bool = False, now: bool = False) -> None:
-        first = (str(error).strip().splitlines() or [type(error).__name__])[0][:160]
+        first = first_line(error, 160) or type(error).__name__
         problem = (f"{key.split('/', 1)[-1]} could not be {'opened just now' if now else 'read'} ({first})."
                    + (f" A copy is kept as {key.rsplit('/', 1)[-1]}.damaged." if kept else ""))
         if problem not in self.problems:
@@ -252,10 +254,6 @@ class ClinicMemory:
     def save_contracts(self, contracts: list[Contract]) -> None:
         self.store.write_text(self._key("contracts.json"),
                               json.dumps([c.model_dump(mode="json") for c in contracts], indent=1))
-
-    def save_template(self, month: str, workbook: Path) -> None:
-        """Keep a copy of a month's completed workbook: the template for a later month if Dana sends none."""
-        self.store.write_bytes(self._key("months", month, "workbook.xlsx"), Path(workbook).read_bytes())
 
     def save_output(self, month: str, name: str, path: Path) -> None:
         """Keep a month's finished output (``workbook.xlsx``, ``report.xlsx``) with the month, for download later."""
@@ -298,9 +296,10 @@ class ClinicMemory:
         earlier = [name for name in self.months() if name < month]
         if not earlier:
             return None
-        found = self.snapshot(max(earlier))
+        latest = max(earlier)
+        found = self.snapshot(latest)
         if found is None:
-            self.unread_base = max(earlier)     # never an older month in its place: that would carry the wrong items
+            self.unread_base = latest           # never an older month in its place: that would carry the wrong items
         return found
 
     def save_month(self, snapshot: Snapshot, result_json: str) -> None:
@@ -340,11 +339,7 @@ class ClinicMemory:
 
     def decisions(self) -> dict[str, Decision]:
         """The latest decision for each exception."""
-        latest: dict[str, Decision] = {}
-        for entry in self.log():
-            if entry.kind == "decision":
-                latest[entry.identity] = entry
-        return latest
+        return self._standing("decision")
 
     def _standing(self, kind: str) -> dict[str, Decision]:
         """The latest of one kind of decision for each thing it is about, less those since taken back."""
@@ -414,7 +409,7 @@ def apply_decisions(findings: list[Finding], decisions: dict[str, Decision], pre
 def _month_words(month: str) -> str:
     """" in September 2026" for "2026-09"; nothing when the month is not known."""
     try:
-        return f" in {dt.date.fromisoformat(month + '-01'):%B %Y}"
+        return f" in {key_label(month)}"
     except (TypeError, ValueError):
         return ""
 

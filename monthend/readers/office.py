@@ -31,7 +31,7 @@ from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree
 
 from ..text import printable
-from .words import Page, Word
+from .words import TYPED_PAGE_WORDS, Page, Word
 
 WORD = {".docx", ".docm"}
 EXCEL = {".xlsx", ".xlsm"}
@@ -122,6 +122,15 @@ class _Typesetter:
         if self.pages[-1].words:
             self.y += LINE * lines
 
+    def keep_together(self, depth: int) -> None:
+        """Start a new page when ``depth`` lines would run off this one but fit on a fresh one."""
+        if self.y + depth * LINE > PAGE_HEIGHT - MARGIN and depth * LINE < PAGE_HEIGHT - 2 * MARGIN:
+            self._new_page()
+
+    def room_for_line(self) -> None:
+        if self.y + LINE > PAGE_HEIGHT - MARGIN:
+            self._new_page()
+
     def row(self, cells: list[Cell], text: str | None = None) -> None:
         """One line of cells; a cell with line breaks in it carries on underneath."""
         cells = [cell for cell in cells if cell.text.strip()]
@@ -129,11 +138,9 @@ class _Typesetter:
             return
         pieces = [self._lines(cell) for cell in cells]
         depth = max(len(lines) for lines in pieces)
-        if self.y + depth * LINE > PAGE_HEIGHT - MARGIN and depth * LINE < PAGE_HEIGHT - 2 * MARGIN:
-            self._new_page()
+        self.keep_together(depth)
         for index in range(depth):
-            if self.y + LINE > PAGE_HEIGHT - MARGIN:
-                self._new_page()
+            self.room_for_line()
             for cell, lines in zip(cells, pieces):
                 if index < len(lines):
                     self._set(cell, lines[index])
@@ -290,7 +297,7 @@ class _Paragraph:
 
     @property
     def text(self) -> str:
-        return printable("".join(self.parts).replace("\x0b", "\n"))
+        return printable("".join(self.parts))
 
 
 class _WordFile:
@@ -425,11 +432,9 @@ class _WordFile:
         depth = max((len(lines) for lines, _ in boxes), default=0)
         if not depth:
             return
-        if self.page.y + depth * LINE > PAGE_HEIGHT - MARGIN and depth * LINE < PAGE_HEIGHT - 2 * MARGIN:
-            self.page._new_page()
+        self.page.keep_together(depth)
         for index in range(depth):
-            if self.page.y + LINE > PAGE_HEIGHT - MARGIN:
-                self.page._new_page()
+            self.page.room_for_line()
             page = self.page.pages[-1]
             for lines, _ in boxes:
                 if index < len(lines):
@@ -743,8 +748,8 @@ def _shown(value, number_format: str | None, money: bool = False) -> str:
 def _number(value: Decimal, number_format: str) -> str:
     sections = _SECTION_SPLIT.split(number_format)
     negative = value < 0
-    section = sections[1] if negative and len(sections) > 1 and sections[1].strip() else sections[0]
-    signed_by_format = negative and len(sections) > 1 and sections[1].strip() != ""
+    signed_by_format = negative and len(sections) > 1 and bool(sections[1].strip())
+    section = sections[1] if signed_by_format else sections[0]
     plain = re.sub(r'"[^"]*"|_.|\*.', "", section)                # literal text, spacing and fill characters
     plain = re.sub(r"\\(.)", r"\1", plain)                          # an escaped character is shown as itself
     plain = re.sub(r"\[(?!\$)[^\]]*\]", "", plain)                 # colours and conditions, not a currency
@@ -855,13 +860,13 @@ def page_pictures(path: Path) -> list:
     """
     from PIL import Image
 
+    from .ocr import _plain_rgb
+
     layout = read(path)
     if is_pictures(layout):
         images = []
         for data in layout.pictures:
             with Image.open(io.BytesIO(data)) as image:
-                from .ocr import _plain_rgb
-
                 images.append(_plain_rgb(image))
         return images
     return [draw(page) for page in layout.pages]
@@ -869,8 +874,6 @@ def page_pictures(path: Path) -> list:
 
 def is_pictures(layout: Layout) -> bool:
     """A file whose content is pictures (a scan pasted into Word), with next to no typed words of its own."""
-    from .words import TYPED_PAGE_WORDS
-
     return bool(layout.pictures) and layout.words < TYPED_PAGE_WORDS
 
 

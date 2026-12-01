@@ -25,14 +25,14 @@ from pathlib import Path
 from typing import Callable
 
 from .cache import ReadingCache
-from .dates import month_key, month_label
+from .dates import key_label, month_key, month_label
 from .intake import SPREADSHEET_UNOPENED, Inventory, Item, take_inventory
 from .memory import Awaiting, ClinicMemory, LocalStore, Snapshot, apply_decisions, clinics_in, memos_for
 from .models import (ACCEPTED, TO_LOOK_AT, BankStatement, Contract, Finding, InvoiceDoc, InvoiceLine, Ledger, SourceRef,
                      TaxLine, status_now)
 from .money import ZERO, fmt
 from .names import same_vendor, slug, vendor_key
-from .profile import Profile, VendorInfo, build_profile
+from .profile import Profile, VendorInfo, account_label, build_profile
 from .readers.ai import PROMPT_VERSION, AIReader
 from .readers.ladder import Readings, read_documents
 from .readers.ledger import read_ledger
@@ -47,6 +47,7 @@ from .results import InventoryRow, MonthResult
 from .rules.invoices import documents_for_other_clinics, invoice_findings, split_duplicates
 from .rules.payroll import payroll_findings
 from .settings import Settings
+from .text import file_name, first_line
 
 Progress = Callable[[str, int, int, str], None]
 
@@ -75,10 +76,11 @@ def find_clinic_memory(settings: Settings, ledger: Ledger, inventory: Inventory,
     named = clinic_memory(settings, ledger.clinic or ledger.entity or "clinic")
     if named.load_profile() is not None or named.could_not_read("profile.json"):
         return named                    # (a profile there but unreadable is still this clinic's: it is said later)
-    store = LocalStore(settings.workspace / "clinics")
+    store = named.store
+    known = clinics_in(store)
     texts = [item.text for item in inventory.of("statement")]
     matches = []
-    for key in clinics_in(store):
+    for key in known:
         remembered = ClinicMemory(store, key)
         profile = remembered.load_profile()
         numbers = [number for number in (profile.statement_accounts if profile else {}) if len(number) >= 6]
@@ -95,13 +97,13 @@ def find_clinic_memory(settings: Settings, ledger: Ledger, inventory: Inventory,
             sources=[SourceRef(kind="file", file=ledger.file)],
         ))
         return found
-    if clinics_in(store):
+    if known:
         result.findings.append(Finding(
             rule="no_earlier_month", family="inputs", scope="month", severity="info",
             identity=f"no_earlier_month:{named.base}",
             title=(f"No earlier month is remembered for '{ledger.clinic or ledger.entity}', so this month starts fresh: "
                    "nothing is carried forward from an earlier close"),
-            detail=("Memory exists for: " + ", ".join(clinics_in(store))
+            detail=("Memory exists for: " + ", ".join(known)
                     + ". If this is one of those clinics, its export names it differently and no bank account number matched."),
             sources=[SourceRef(kind="file", file=ledger.file)],
         ))
@@ -253,7 +255,7 @@ def run_month(source: Path | str, settings: Settings, progress: Progress | None 
     payroll, result.payroll_deductions = _step(
         result, "checking payroll", ([], None), payroll_findings,
         ledger, profile, previous.payroll_deductions if previous else None,
-        month_label(dt.date.fromisoformat(previous.month + "-01")) if previous else "",
+        key_label(previous.month) if previous else "",
         affects="Payroll is not checked against last month's deductions.")
     result.findings.extend(payroll)
     texts = {item.name: item.text for item in inventory.of("invoice")}
@@ -304,6 +306,10 @@ def memory_of(settings: Settings, result: MonthResult) -> ClinicMemory:
     return clinic_memory(settings, result.clinic_key or result.clinic or result.entity or "clinic")
 
 
+# What the month's outputs are kept as, in the month's memory.
+STORED_OUTPUTS = {"workbook": "workbook.xlsx", "report": "report.xlsx"}
+
+
 def remember_outputs(settings: Settings, result: MonthResult, written: dict[str, Path] | Path | None) -> None:
     """Keep the month's completed workbook and report with the month.
 
@@ -315,7 +321,7 @@ def remember_outputs(settings: Settings, result: MonthResult, written: dict[str,
     memory = memory_of(settings, result)
     errors = Path(files["errors"]).read_text(encoding="utf-8").splitlines() if files.get("errors") else []
     status = memory.output_status(result.month)
-    for name, stored in (("workbook", "workbook.xlsx"), ("report", "report.xlsx")):
+    for name, stored in STORED_OUTPUTS.items():
         path = files.get(name)
         if path is not None and Path(path).exists():
             memory.save_output(result.month, stored, Path(path))
@@ -337,7 +343,7 @@ def _where(error: Exception) -> str:
     """An error in a line support can act on: what it was, and where in the tool it happened."""
     frames = [frame for frame in traceback.extract_tb(error.__traceback__) if "monthend" in frame.filename]
     place = f" (in {Path(frames[-1].filename).name}, line {frames[-1].lineno})" if frames else ""
-    words = (str(error).strip().splitlines() or [""])[0][:200]
+    words = first_line(error, 200)
     return f"{type(error).__name__}: {words}{place}." if words else f"{type(error).__name__}{place}."
 
 
@@ -370,6 +376,25 @@ def _step(result: MonthResult, what: str, fallback, call, *args, for_marcus: boo
         return fallback
 
 
+def _failing_alone(items: list, attempt, before_each=None) -> list[tuple]:
+    """Each item tried alone with ``attempt([item])``: the ones it fails on, each with its error."""
+    failing = []
+    for item in items:
+        if before_each is not None:
+            before_each()
+        try:
+            attempt([item])
+        except Exception as error:
+            failing.append((item, error))
+    return failing
+
+
+def _without(items: list, failing: list[tuple]) -> list:
+    """``items`` less the ones in ``failing`` (the very objects, not equal ones)."""
+    bad = {id(item) for item, _ in failing}
+    return [item for item in items if id(item) not in bad]
+
+
 def _payables_without_failures(result: MonthResult, payables_from) -> Payables:
     """The month's invoices tied to the ledger and to payments, leaving out any document the tool fails on.
 
@@ -383,19 +408,14 @@ def _payables_without_failures(result: MonthResult, payables_from) -> Payables:
         return payables_from(result.documents)
     except Exception as error:
         first = error
-    failing: list[tuple[InvoiceDoc, Exception]] = []
-    for document in result.documents:
-        try:
-            payables_from([document], True)
-        except Exception as error:
-            failing.append((document, error))
+    failing = _failing_alone(result.documents, lambda documents: payables_from(documents, True))
     if not failing:
         raise first
-    result.documents = [document for document in result.documents if all(document is not bad for bad, _ in failing)]
+    result.documents = _without(result.documents, failing)
     payables = payables_from(result.documents, True)
     for document, error in failing:
         result.failed_documents.append(document)
-        name = document.file.replace("\\", "/").rsplit("/", 1)[-1].split("#p")[0]
+        name = file_name(document.file).split("#p")[0]
         result.findings.append(Finding(
             rule="document_failed", family="invoices", scope="document", for_marcus=True,
             identity=f"document_failed:{_short_id(document.sha) if document.sha else document.file}",
@@ -426,15 +446,9 @@ def _contracts_without_failures(result: MonthResult, contract_check, history: di
         return contract_check(result.contracts)
     except Exception as error:
         first = error
-    failing: list[tuple[Contract, Exception]] = []
-    for contract in result.contracts:
-        clean_slate()
-        try:
-            contract_check([contract])
-        except Exception as error:
-            failing.append((contract, error))
+    failing = _failing_alone(result.contracts, contract_check, before_each=clean_slate)
     clean_slate()
-    kept = [contract for contract in result.contracts if all(contract is not bad for bad, _ in failing)]
+    kept = _without(result.contracts, failing)
     if failing:
         try:
             checked = contract_check(kept)
@@ -465,7 +479,7 @@ def _memory_findings(memory: ClinicMemory, result: MonthResult) -> list[Finding]
     """Files of the clinic's memory that could not be read: the month was made without them, and says so."""
     if not memory.problems:
         return []
-    base = (f" {month_label(dt.date.fromisoformat(memory.unread_base + '-01'))}'s close is one of them, so nothing was "
+    base = (f" {key_label(memory.unread_base)}'s close is one of them, so nothing was "
             "carried forward from it, and this month is marked as needing an update." if memory.unread_base else "")
     return [Finding(
         rule="memory_unreadable", family="inputs", scope="month", for_marcus=bool(memory.unread_base),
@@ -615,7 +629,10 @@ def _contract_price_records(contracts: list[Contract], rows: list, findings: lis
     """
     notes: list[Finding] = []
     for contract in contracts:
-        decision = records.get(vendor_key(contract.vendor)) if contract.vendor else None
+        if not contract.vendor:
+            continue
+        key = vendor_key(contract.vendor)
+        decision = records.get(key)
         if decision is None:
             continue
         try:
@@ -623,7 +640,6 @@ def _contract_price_records(contracts: list[Contract], rows: list, findings: lis
             effective = dt.date.fromisoformat(decision.figures["effective"])
         except (ArithmeticError, ValueError, KeyError):
             continue
-        key = vendor_key(contract.vendor)
         read = contract.rate_for(max(effective, result.period_start or effective))
         recorded = f"{fmt(amount)} a month from {effective:%b %d, %Y}"
         if read is not None and read.amount == amount:
@@ -824,7 +840,7 @@ def _second_reading(item: Item, local: BankStatement | None, why: str, second: _
 
 
 def _read_statements(inventory: Inventory, ledger: Ledger, result: MonthResult,
-                     second: _SecondReader | None = None, progress: Progress = _quiet) -> list[BankStatement]:
+                     second: _SecondReader, progress: Progress = _quiet) -> list[BankStatement]:
     read: list[BankStatement] = []
     other_month: list[tuple[BankStatement, str]] = []
     for item in inventory.of("statement"):
@@ -834,15 +850,14 @@ def _read_statements(inventory: Inventory, ledger: Ledger, result: MonthResult,
         except Exception as error:
             trouble = str(error)
         why = _does_not_add_up(statement)
-        if why and second is not None:
+        if why:
             statement = _second_reading(item, statement, why, second, ledger, result, progress)
         if statement is None:
             result.findings.append(Finding(
                 rule="statement_unreadable", family="inputs", scope="month",
                 identity=f"statement_unreadable:{item.sha[:16] or item.name}",
-                title=f"A bank statement could not be read: {item.name.replace(chr(92), '/').rsplit('/', 1)[-1]}",
-                detail=(trouble or item.note) + ("" if second is None or second.switched_on
-                                                 else " The AI reader is switched off in settings."),
+                title=f"A bank statement could not be read: {file_name(item.name)}",
+                detail=(trouble or item.note) + ("" if second.switched_on else " The AI reader is switched off in settings."),
                 sources=[SourceRef(kind="file", file=item.name)],
             ))
             continue
@@ -967,7 +982,7 @@ def _opening_from_last_month(ledger: Ledger, account: str, previous: Snapshot | 
     Without an opening balance the account cannot be reconciled at all. Last month's close is
     the same figure unless entries were since posted back into last month.
     """
-    name = f"{account} {ledger.account_names.get(account, '')}".strip()
+    name = account_label(ledger, account)
     closing = previous.ledger_closing.get(account) if previous else None
     if closing is not None:
         ledger.opening_balances[account] = closing
@@ -999,7 +1014,7 @@ def _read_workbook(inventory: Inventory, ledger: Ledger, result: MonthResult) ->
         except Exception as error:
             result.findings.append(Finding(
                 rule="workbook_unreadable", family="inputs", scope="month", identity=f"workbook_unreadable:{item.sha[:16] or item.name}",
-                title=f"The tracking workbook could not be read: {item.name.replace(chr(92), '/').rsplit('/', 1)[-1]}", detail=str(error),
+                title=f"The tracking workbook could not be read: {file_name(item.name)}", detail=str(error),
                 sources=[SourceRef(kind="file", file=item.name)],
             ))
             continue
@@ -1062,7 +1077,7 @@ def _earlier_open_items(memory: ClinicMemory, result: MonthResult, decisions: di
             if memo.rule == "ledger_amount_differs" and "keying:" + memo.identity.split(":", 1)[1] not in open_corrections:
                 cleared.append(memo)
                 continue
-            raised = month_label(dt.date.fromisoformat(memo.first_seen + "-01")) if memo.first_seen else month
+            raised = key_label(memo.first_seen) if memo.first_seen else month
             reminder = Finding(
                 rule="still_open_from_earlier", family="review", scope="document",
                 identity=memo.identity, carried_hash=memo.facts_hash,
@@ -1153,15 +1168,8 @@ def _workbook_from_memory(memory: ClinicMemory, profile: Profile, ledger: Ledger
     return workbook
 
 
-_ORIGINAL = "Original agreement"
-
-
 def _has_original(contract: Contract) -> bool:
-    return any(term.label == _ORIGINAL for term in contract.terms)
-
-
-def _price(term) -> tuple:
-    return (term.amount, term.effective)
+    return any(term.is_original for term in contract.terms)
 
 
 def _with_terms_of(base: Contract, extra: Contract) -> Contract:
@@ -1173,22 +1181,22 @@ def _with_terms_of(base: Contract, extra: Contract) -> Contract:
     are dropped; anything else wrong with it is kept.
     """
     joined = base.model_copy(deep=True)
-    have = {_price(term) for term in joined.terms}
+    have = {term.price for term in joined.terms}
     for term in extra.terms:
-        if _price(term) not in have:
+        if term.price not in have:
             joined.terms.append(term.model_copy(update={"file": term.file or extra.file}))
-            have.add(_price(term))
+            have.add(term.price)
             continue
         # Two copies of one change: the one signed and dated wins, whichever was read first. A copy signed by the
         # vendor only and the countersigned copy can both be in the folder (the second added beside the first).
-        twin = next(index for index, held in enumerate(joined.terms) if _price(held) == _price(term))
+        twin = next(index for index, held in enumerate(joined.terms) if held.price == term.price)
         if joined.terms[twin].signed_on is None and term.signed_on is not None:
             joined.terms[twin] = term.model_copy(update={"file": term.file or extra.file})
     # A price change now signed is no longer waiting for a signature; one still unsigned waits on.
     waiting = joined.unsigned + [term.model_copy(update={"file": term.file or extra.file}) for term in extra.unsigned]
     joined.unsigned = []
     for term in waiting:
-        if _price(term) not in have and _price(term) not in {_price(held) for held in joined.unsigned}:
+        if term.price not in have and term.price not in {held.price for held in joined.unsigned}:
             joined.unsigned.append(term)
     expected = ("original monthly amount", "no monthly amount could be read", "original agreement")
     joined.problems = list(joined.problems) + [
@@ -1229,9 +1237,9 @@ def _hold_unsigned_amendments(contract: Contract) -> None:
     """
     if not contract.needs_written_amendment:
         return
-    for term in [term for term in contract.terms if term.label != _ORIGINAL and term.signed_on is None]:
+    for term in [term for term in contract.terms if not term.is_original and term.signed_on is None]:
         contract.terms.remove(term)
-        if _price(term) not in {_price(held) for held in contract.unsigned}:
+        if term.price not in {held.price for held in contract.unsigned}:
             contract.unsigned.append(term.model_copy(update={"note": term.note or "No signing date could be read from it."}))
 
 
@@ -1294,17 +1302,17 @@ def _merge_contracts(read_now: list[Contract], remembered: list[Contract], resul
         elif _has_original(new):
             # The agreement itself was sent again: amendments that came as files of their own still stand,
             # and one still waiting for a signature still waits.
-            fresh = {_price(term) for term in new.terms}
-            kept = [term for term in old.terms if term.file and term.file != new.file and _price(term) not in fresh]
+            fresh = {term.price for term in new.terms}
+            kept = [term for term in old.terms if term.file and term.file != new.file and term.price not in fresh]
             waiting = [term for term in old.unsigned if term.file and term.file != new.file
-                       and _price(term) not in fresh | {_price(held) for held in new.unsigned}]
+                       and term.price not in fresh | {held.price for held in new.unsigned}]
             if kept or waiting:
                 new = new.model_copy(deep=True)
                 new.terms.extend(kept)
                 new.unsigned.extend(waiting)
         _hold_unsigned_amendments(new)
-        before = sorted(_price(term) for term in old.terms)
-        after = sorted(_price(term) for term in new.terms)
+        before = sorted(term.price for term in old.terms)
+        after = sorted(term.price for term in new.terms)
         if before != after:
             latest = max(new.terms, key=lambda t: t.effective) if new.terms else None
             result.findings.append(Finding(

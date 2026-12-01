@@ -165,12 +165,14 @@ SKIPPED = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", "workspace",
 
 
 def files_from_folder(folder: Path) -> list[Entry]:
+    found = []
+    for top, names, files in os.walk(folder):
+        names[:] = [name for name in names if name not in SKIPPED]       # not walked into at all (.venv, .git)
+        found.extend(Path(top) / name for name in files if name not in SKIPPED)
     entries = []
-    for path in sorted(folder.rglob("*")):
-        relative = path.relative_to(folder)
-        if not path.is_file() or any(part in SKIPPED for part in relative.parts):
-            continue
-        entries.append(Entry(relative.as_posix(), path.read_bytes(), bool(path.stat().st_mode & 0o111)))
+    for path in sorted(found):
+        if path.is_file():
+            entries.append(Entry(path.relative_to(folder).as_posix(), path.read_bytes(), bool(path.stat().st_mode & 0o111)))
     return entries
 
 
@@ -218,7 +220,7 @@ def system_entries(system: str, files: list[Entry], cache: Path) -> list[Entry]:
         executable = entry.executable or entry.name == spec["start"]
         entries.append(Entry(f"{TOOL_FOLDER}/{entry.name}", data, executable))
     for name in spec["uv"]:
-        release_file, _, _, target = UV_DOWNLOADS[name]
+        *_, target = UV_DOWNLOADS[name]
         entries.append(Entry(f"{TOOL_FOLDER}/{target}", fetch_uv(name, cache), executable=True))
     url = UV_RELEASE.format(version=UV_VERSION, file="")
     notice = UV_NOTICE.format(version=UV_VERSION, url=url).replace("\n", spec["newline"])
@@ -231,7 +233,7 @@ def write_zip(path: Path, entries: list[Entry]) -> None:
     stamp = time.localtime()[:6]
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".partial")
-    with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+    with zipfile.ZipFile(temporary, "w") as archive:          # each entry says how it is compressed
         for entry in entries:
             info = zipfile.ZipInfo(entry.name, date_time=stamp)
             info.create_system = 3                                  # Unix, so the permissions below are read
@@ -262,9 +264,9 @@ def _results(files: list[Entry]) -> list[tuple[str, Entry]]:
     return sent
 
 
-def handover_names(files: list[Entry]) -> set[str]:
-    """Every file this build puts in the handover folder, by its path in it."""
-    return ({pdf for _, pdf in HANDOVER_DOCUMENTS} | {path for path, _ in _results(files)}
+def handover_names(results: list[tuple[str, Entry]]) -> set[str]:
+    """Every file this build puts in the handover folder, by its path in it, given the month's results (``_results``)."""
+    return ({pdf for _, pdf in HANDOVER_DOCUMENTS} | {path for path, _ in results}
             | {spec["zip"] for spec in SYSTEMS.values()} | {"Source code.zip"})
 
 
@@ -276,12 +278,16 @@ def _made_before(out: Path) -> set[str]:
         return set()
 
 
+def _files_in(folder: Path) -> list[str]:
+    """The files in a folder, by their path in it, sorted, leaving out those a computer makes by itself."""
+    return sorted(name for name in (path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file())
+                  if not is_system_file(name))
+
+
 def _not_ours(folder: Path, ours: set[str]) -> list[str]:
     if not folder.is_dir():
         return []
-    return sorted(name for name in (path.relative_to(folder).as_posix() for path in folder.rglob("*")
-                                    if path.is_file())
-                  if name not in ours and not is_system_file(name))
+    return [name for name in _files_in(folder) if name not in ours]
 
 
 def places(out: Path | None) -> tuple[Path, Path]:
@@ -310,12 +316,13 @@ def start_handover(home: Path, work: Path, files: list[Entry]) -> Path:
         raise SystemExit(f"Making the handover's PDFs needs the tool's Python ({error}). Run "
                          "`uv run --no-sync python tools/package.py`, or build one zip with --system.") from error
     folder = home / HANDOVER
-    strangers = _not_ours(folder, _made_before(work) | handover_names(files))
+    results = _results(files)
+    strangers = _not_ours(folder, _made_before(work) | handover_names(results))
     if strangers:
         raise SystemExit(f"{folder} holds files this build did not make: " + ", ".join(strangers)
                          + ". Move them out of the folder, then build again. Nothing was changed.")
     by_name = {entry.name: entry for entry in files}
-    if not _results(files):
+    if not results:
         raise SystemExit(f"There is nothing in {RESULTS_FOLDER} to send as the month's results. Nothing was changed.")
     work.mkdir(parents=True, exist_ok=True)
     staging = work / f".{HANDOVER}.partial-{os.getpid()}"
@@ -330,7 +337,7 @@ def start_handover(home: Path, work: Path, files: list[Entry]) -> Path:
                 mdpdf.make_pdf(by_name[document].data.decode("utf-8"), document, staging / pdf_name)
             except mdpdf.CannotRender as error:
                 raise SystemExit(f"The handover was not built. {error} Nothing was changed.") from error
-        for path, entry in _results(files):
+        for path, entry in results:
             target = staging / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(entry.data)                   # copied as committed, never re-made
@@ -349,8 +356,7 @@ def finish_handover(home: Path, work: Path, staging: Path, system_zips: dict[str
         for path in system_zips.values():
             shutil.copyfile(path, staging / path.name)
         shutil.copyfile(source_zip, staging / "Source code.zip")
-        made = sorted(name for name in (path.relative_to(staging).as_posix() for path in staging.rglob("*")
-                                        if path.is_file()) if not is_system_file(name))
+        made = _files_in(staging)
         write_zip(partial_zip, [Entry(name, (staging / name).read_bytes()) for name in made])
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)

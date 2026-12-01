@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import datetime as dt
 import math
-import re
 from decimal import Decimal
 from pathlib import Path
 
@@ -22,13 +21,14 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
-from ..dates import tidy
-from ..models import ACCEPTED, Finding, SourceRef, status_label
+from ..dates import day_text, tidy
+from ..models import ACCEPTED, ORIGINAL_AGREEMENT, Finding, SourceRef, status_label
 from ..money import fmt
 from ..names import same_vendor
 from ..reconcile.contracts import ABOVE_FLAGS, RENEWAL_DAYS, ContractRow, Renewal, renewals_due
 from ..results import MonthResult
 from ..text import printable
+from . import output_names, save_book
 
 SHEET_TITLE = "Vendor spend report"
 MONEY = '#,##0.00;(#,##0.00);"-"'
@@ -36,8 +36,11 @@ DAY = "mmm d, yyyy"
 WIDTHS = [44, 16, 16, 16, 16, 46, 60]      # A to G, as in Dana's layout
 
 _DARK, _ACCENT, _RED, _AMBER, _GREY = "1F2937", "1D3A5F", "B42318", "B54708", "667085"
-_HEAD_FONT = Font(bold=True, color="FFFFFF")
-_HEAD_FILL = PatternFill("solid", fgColor=_DARK)
+# Shared with the tracking workbook (outputs.workbook), so the two read alike.
+HEADER_FONT = Font(bold=True, color="FFFFFF")
+HEADER_FILL = PatternFill("solid", fgColor=_DARK)
+FLAG_FONT = Font(bold=True, color=_RED)
+BOLD = Font(bold=True)
 _TOTAL_FILL = PatternFill("solid", fgColor="F2F4F7")
 _NOTES_FILL = PatternFill("solid", fgColor="FFFBEB")       # pale: the notes column is there to be written in
 _SOURCE_FONT = Font(color=_GREY, size=10)
@@ -61,15 +64,7 @@ def write_report_xlsx(result: MonthResult, out_dir: Path) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     book = Workbook()
     fill_report_sheet(book.active, result)
-    clinic = "".join(ch for ch in (result.clinic.split()[0] if result.clinic else "Clinic") if ch.isalnum())
-    path = out_dir / f"Vendor_Spend_Report_{clinic}_{result.month}.xlsx"
-    try:
-        book.save(str(path))
-    except PermissionError:
-        # Last run's report is open in Excel (Windows locks it). Save beside it rather than lose the run.
-        path = out_dir / f"Vendor_Spend_Report_{clinic}_{result.month}_{dt.datetime.now():%H%M%S}.xlsx"
-        book.save(str(path))
-    return path
+    return save_book(book, out_dir / output_names(result)["report"])
 
 
 def fill_report_sheet(sheet: Worksheet, result: MonthResult) -> None:
@@ -111,9 +106,9 @@ def _renewals(sheet: Worksheet, row: int, result: MonthResult) -> int:
     for renewal, decide in due:
         row += 1
         _put(sheet, row, 1, renewal.vendor)
-        _put(sheet, row, 2, renewal.deadline, DAY, font=Font(bold=True, color=_AMBER), right=True)
+        _put(sheet, row, 2, renewal.deadline, DAY, font=_CAUTION_FONT, right=True)
         _put(sheet, row, 3, renewal.term_end, DAY, right=True)
-        _put(sheet, row, 4, renewal.monthly * 12 if renewal.monthly is not None else None, MONEY)
+        _put(sheet, row, 4, renewal.yearly, MONEY)
         _put(sheet, row, 5, decide)
         _merge(sheet, row, 5, 7)
         _height(sheet, row, [(renewal.vendor, 44), (decide, 122)])
@@ -146,9 +141,10 @@ def _contract_table(sheet: Worksheet, row: int, result: MonthResult) -> int:
         _put(sheet, row, 6, source, font=_SOURCE_FONT)
         _put(sheet, row, 7, note)
         _height(sheet, row, [(line.vendor, 44), (source, 52), (note, 60)])
-    if contracts_set_aside(result):
+    set_aside = contracts_set_aside(result)
+    if set_aside:
         row += 2
-        _put(sheet, row, 1, contracts_set_aside(result), font=_CAUTION_FONT)
+        _put(sheet, row, 1, set_aside, font=_CAUTION_FONT)
         _merge(sheet, row, 1, 7)
     return row
 
@@ -175,9 +171,9 @@ def _total(sheet: Worksheet, row: int, result: MonthResult) -> int:
     for column in range(1, 8):
         cell = sheet.cell(row=row, column=column)
         cell.border, cell.fill = _TOTAL_LINE, _TOTAL_FILL
-    _put(sheet, row, 1, "Total vendor spend this month (before HST)", font=Font(bold=True), fill=_TOTAL_FILL, line=False)
-    _put(sheet, row, 2, result.report.report_spend, MONEY, font=Font(bold=True), fill=_TOTAL_FILL, line=False)
-    _put(sheet, row, 6, note, font=_SOURCE_FONT, fill=_TOTAL_FILL, line=False)
+    _put(sheet, row, 1, "Total vendor spend this month (before HST)", font=BOLD, line=False)
+    _put(sheet, row, 2, result.report.report_spend, MONEY, font=BOLD, line=False)
+    _put(sheet, row, 6, note, font=_SOURCE_FONT, line=False)
     sheet.merge_cells(start_row=row, start_column=6, end_row=row, end_column=7)
     _height(sheet, row, [(note, 106)])
     return row
@@ -251,7 +247,7 @@ def _new_price(letter: Finding, now: Decimal | None = None) -> str:
         return ""
     starts = _when(letter.facts.get("from"))
     way = "at" if now is None or amount == now else ("up to" if amount > now else "down to")
-    return f"{way} {fmt(amount)} a month" + (f" from {_day(starts)}" if starts else "")
+    return f"{way} {fmt(amount)} a month" + (f" from {day_text(starts)}" if starts else "")
 
 
 def contract_note(row: ContractRow, report) -> str:
@@ -285,9 +281,9 @@ def _variance_font(row: ContractRow) -> Font | None:
     if not row.variance:
         return None
     if row.flag in ABOVE_FLAGS:
-        return Font(bold=True, color=_RED)
+        return FLAG_FONT
     if row.flag == "below":
-        return Font(bold=True, color=_AMBER)
+        return _CAUTION_FONT
     return None
 
 
@@ -304,7 +300,7 @@ def _ref(ref: SourceRef, contract_file: str | None = None) -> str:
         name = "Contract"
     where = f" p. {ref.page}" if ref.page else ""      # a non-breaking space keeps "p. 1" on one line
     extra = ""
-    if ref.kind == "file" and ref.locator and ref.locator != "Original agreement" and ref.locator not in name:
+    if ref.kind == "file" and ref.locator and ref.locator != ORIGINAL_AGREEMENT and ref.locator not in name:
         extra = f" ({ref.locator})"
     return f"{name}{where}{extra}"
 
@@ -330,10 +326,6 @@ def _when(text: str | None) -> dt.date | None:
         return dt.date.fromisoformat(text) if text else None
     except ValueError:
         return None
-
-
-def _day(date: dt.date) -> str:
-    return f"{date:%b} {date.day}, {date.year}"
 
 
 # --------------------------------------------------------------------------- cells
@@ -369,9 +361,7 @@ def _put(sheet: Worksheet, row: int, column: int, value, number_format: str | No
         value = float(value)
     elif isinstance(value, str):
         value = _text(value) or None
-    cell = sheet.cell(row=row, column=column, value=value)
-    if isinstance(value, str):
-        cell.data_type = "s"            # as typed: text that starts with "=" is not made a formula (see workbook._as_text)
+    cell = as_text(sheet.cell(row=row, column=column, value=value))
     cell.alignment = Alignment(wrap_text=wrap, vertical="top",
                                horizontal="right" if right or number_format == MONEY else None)
     if number_format:
@@ -385,6 +375,15 @@ def _put(sheet: Worksheet, row: int, column: int, value, number_format: str | No
     return cell
 
 
+def as_text(cell):
+    """Text stays text, whatever it starts with. openpyxl stores a string that begins with "=" as a formula: a
+    vendor's name as a document prints it could put a live formula (a link, say) into the workbook, and a note
+    that starts with "=" would show blank in a viewer that does not calculate. Excel keeps such a cell as text."""
+    if isinstance(cell.value, str):
+        cell.data_type = "s"
+    return cell
+
+
 def _merge(sheet: Worksheet, row: int, first: int, last: int) -> None:
     for column in range(first + 1, last + 1):
         sheet.cell(row=row, column=column).border = _LINE
@@ -393,7 +392,7 @@ def _merge(sheet: Worksheet, row: int, first: int, last: int) -> None:
 
 def _header(sheet: Worksheet, row: int, labels: list[str], numeric: tuple = (), merges: list[tuple[int, int]] = ()) -> None:
     for column, label in enumerate(labels, 1):
-        _put(sheet, row, column, label or None, font=_HEAD_FONT, fill=_HEAD_FILL, right=column in numeric, line=False)
+        _put(sheet, row, column, label, font=HEADER_FONT, fill=HEADER_FILL, right=column in numeric, line=False)
     for first, last in merges:
         sheet.merge_cells(start_row=row, start_column=first, end_row=row, end_column=last)
     sheet.row_dimensions[row].height = 32
@@ -401,6 +400,6 @@ def _header(sheet: Worksheet, row: int, labels: list[str], numeric: tuple = (), 
 
 def _height(sheet: Worksheet, row: int, texts: list[tuple[str | None, int]]) -> None:
     """Enough height for the longest wrapped cell in the row. Excel does not size a merged cell's row by itself."""
-    lines = max([sum(max(1, math.ceil(len(part) / width)) for part in re.split(r"\n", text))
+    lines = max([sum(max(1, math.ceil(len(part) / width)) for part in text.split("\n"))
                  for text, width in texts if text] or [1])
     sheet.row_dimensions[row].height = min(lines * 15 + 2, _TALLEST_ROW)

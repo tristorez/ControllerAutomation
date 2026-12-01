@@ -17,7 +17,7 @@ from .. import currency
 from ..dates import in_month_of, parse_date
 from ..models import InvoiceDoc, InvoiceLine, TaxLine
 from ..money import CENT, ZERO, is_printed_amount, parse_money, percent_of
-from .words import Page, Word
+from .words import Page, Word, left_block, row_text
 
 # Rows that are headings, not a vendor's name.
 _NOT_A_NAME = re.compile(r"^(tax\s+)?invoice$|^your bill$|^amount due|^credit (note|memo)$|^statement|^page \d", re.IGNORECASE)
@@ -60,7 +60,7 @@ def split_invoices(pages: list[Page]) -> list[list[Page]]:
     groups: list[list[Page]] = []
     number, totalled = None, False
     for page in pages:
-        texts = [_text(row) for row in page.rows()]
+        texts = [row_text(row) for row in page.rows()]
         found = _NUMBER.search("\n".join(texts))
         here = found.group(1).upper() if found else None
         if groups and here and number and here != number and totalled:
@@ -84,7 +84,7 @@ def read_invoice(pages: list[Page], file: str, reader: str, sha: str = "", home:
     doc = InvoiceDoc(file=file, sha=sha, reader=reader, pages=len(pages), currency=currency.clean(home))
     rows: list[list[Word]] = [row for page in pages for row in page.rows()]
     page_of = [number for number, page in enumerate(pages) for _ in page.rows()]
-    texts = [_text(row) for row in rows]
+    texts = [row_text(row) for row in rows]
     everything = "\n".join(texts)
 
     doc.kind = _kind(texts)
@@ -106,21 +106,25 @@ def read_invoice(pages: list[Page], file: str, reader: str, sha: str = "", home:
         doc.previous_balance = ZERO if m.group(1).lower() in {"nil", "none"} else parse_money(m.group(1))
 
     _table_and_totals(doc, rows, texts, page_of)
+    finish(doc)
+    return doc
+
+
+def finish(doc: InvoiceDoc) -> None:
+    """What every reading of an invoice ends with, whoever read it: the month its lines cover, if it does not say,
+    a credit note's amounts made negative, totals worked out where they could not be read, and the checks."""
     for line in doc.lines:
         if doc.service_month is None:
             doc.service_month = _service_month(line.description, doc.date)
-
     if doc.kind == "credit_note":
         _negate(doc)
-    _self_checks(doc)
-    return doc
+    complete_from_lines(doc)
+    doc.problems.extend(check_invoice(doc))
 
 
 # --------------------------------------------------------------------------- pieces
 
 
-def _text(row: list[Word]) -> str:
-    return " ".join(word.text for word in row)
 
 
 def _kind(texts: list[str]) -> str:
@@ -134,12 +138,7 @@ def _kind(texts: list[str]) -> str:
 def _vendor(rows: list[list[Word]]) -> str:
     """The vendor's name: the left-hand block of the first row that is not a generic heading."""
     for row in rows[:5]:
-        block = [row[0]]
-        for word in row[1:]:
-            if word.x0 - block[-1].x1 > 4 * word.height:
-                break
-            block.append(word)
-        name = _text(block).strip()
+        name = row_text(left_block(row)).strip()
         if name and not _NOT_A_NAME.match(name) and re.search(r"[A-Za-z]{2}", name):
             return name
     return ""
@@ -162,7 +161,7 @@ def _bill_to(pages: list[Page]) -> str:
     page = pages[0]
     rows = page.rows()
     for index, row in enumerate(rows):
-        text = _text(row)
+        text = row_text(row)
         m = _BILL_TO.search(text)
         if not m:
             continue
@@ -258,8 +257,8 @@ def _table_and_totals(doc: InvoiceDoc, rows: list[list[Word]], texts: list[str],
             doc.taxes.append(_tax_line(text, value))
             leftovers.append(_extra_words(row, None))
         elif _TOTAL.match(text):
-            if doc.total is None or value is not None:
-                doc.total = value if value is not None else doc.total
+            if value is not None:
+                doc.total = value
             leftovers.append(_extra_words(row, _TOTAL.match(text).end()))
     note = " ".join(piece for piece in leftovers if piece).strip()
     if re.search(r"[A-Za-z]{2}", note):
@@ -267,7 +266,7 @@ def _table_and_totals(doc: InvoiceDoc, rows: list[list[Word]], texts: list[str],
 
     # A total printed in a box at the top of the page should agree with the one at the bottom.
     for index, text in enumerate(texts[:first]):
-        if re.match(r"^\s*(total amount due|amount due)\b", text, re.IGNORECASE) or "amount due" in text.lower():
+        if "amount due" in text.lower():
             for row in rows[index: index + 3]:
                 boxed = _amounts(row)
                 if boxed:
@@ -288,7 +287,7 @@ def _read_expense_claim(doc: InvoiceDoc, pages: list[Page]) -> None:
     and an item marked as having no receipt is noted.
     """
     rows = pages[0].rows() if pages else []
-    texts = [_text(row) for row in rows]
+    texts = [row_text(row) for row in rows]
     for text in texts:
         if m := re.match(r"^\s*(?:employee|claimant|name|submitted by)\s*:\s*(.+)$", text, re.IGNORECASE):
             doc.vendor = m.group(1).strip()
@@ -399,7 +398,7 @@ def _extra_words(row: list[Word], label_end: int | None) -> str:
         after = row[row.index(amounts[-1]) + 1:]
         words = [w.text for w in after]
     else:
-        text = _text(row)
+        text = row_text(row)
         rest = text[label_end:] if label_end is not None else re.sub(r"^.*?%\)?", "", text, count=1)
         if re.search(r"\bcad\b|\breg\b|registration|exempt", rest, re.IGNORECASE):
             return ""     # ordinary wording on a totals row, not a note
@@ -455,11 +454,6 @@ def complete_from_lines(doc: InvoiceDoc) -> None:
     if doc.total is None and doc.subtotal is not None and all(tax.amount is not None for tax in doc.taxes):
         doc.total = doc.subtotal + doc.tax_total
         doc.computed.append("total (subtotal plus tax)")
-
-
-def _self_checks(doc: InvoiceDoc) -> None:
-    complete_from_lines(doc)
-    doc.problems.extend(check_invoice(doc))
 
 
 def check_invoice(doc: InvoiceDoc) -> list[str]:

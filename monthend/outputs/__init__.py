@@ -2,9 +2,31 @@
 
 from __future__ import annotations
 
+import datetime as dt
 from pathlib import Path
 
 from ..results import MonthResult
+
+
+def output_names(result: MonthResult) -> dict[str, str]:
+    """The file names of the month's completed workbook and of Marcus's report."""
+    clinic = "".join(ch for ch in (result.clinic.split()[0] if result.clinic else "Clinic") if ch.isalnum())
+    return {"workbook": f"Tracking_Workbook_{clinic}_{result.month}.xlsx",
+            "report": f"Vendor_Spend_Report_{clinic}_{result.month}.xlsx"}
+
+
+def save_book(book, path: Path) -> Path:
+    """Save an openpyxl workbook at ``path`` and return where it went.
+
+    When the file is open in Excel (Windows locks it), it is saved beside it, with the time in
+    its name, rather than losing the run.
+    """
+    try:
+        book.save(str(path))
+    except PermissionError:
+        path = path.with_name(f"{path.stem}_{dt.datetime.now():%H%M%S}{path.suffix}")
+        book.save(str(path))
+    return path
 
 
 def write_outputs(result: MonthResult, out_dir: Path) -> dict[str, Path]:

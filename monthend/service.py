@@ -32,13 +32,13 @@ from decimal import Decimal
 from . import currency, files
 from .cache import file_hash
 from .dates import parse_date
-from .engine import NoLedgerError, clinic_memory, memory_of, remember_outputs, run_month
+from .engine import STORED_OUTPUTS, NoLedgerError, clinic_memory, memory_of, remember_outputs, run_month
 from .intake import CannotOpenFiles, is_system_file
 from .memory import Decision, LocalStore, clinics_in
 from .models import ACCEPTED, WAITING, status_now
 from .money import fmt, parse_money
 from .names import vendor_key
-from .outputs import write_outputs
+from .outputs import output_names, write_outputs  # noqa: F401  (output_names: the app names its downloads with it)
 from .results import FileChange, MonthResult
 from .settings import Settings
 from .text import printable
@@ -54,6 +54,14 @@ def current_user() -> str:
         return getpass.getuser()
     except Exception:
         return "unknown"
+
+
+def _record(settings: Settings, result: MonthResult, user: str, **fields) -> Decision:
+    """Add one entry to the clinic's log of decisions, saying who made it and when, and return it."""
+    decision = Decision(**fields, by=user or current_user(), at=dt.datetime.now().replace(microsecond=0),
+                        month=result.month)
+    memory_of(settings, result).record(decision)
+    return decision
 
 
 # --------------------------------------------------------------------------- what has been run
@@ -122,12 +130,8 @@ def save_review(settings: Settings, result: MonthResult, identity: str, status: 
     finding = next((f for f in result.findings if f.identity == identity), None)
     if finding is None:
         raise ValueError("That exception is not in this month's results.")
-    decision = Decision(
-        kind="decision", identity=identity, status=status, note=note, facts_hash=finding.facts_hash,
-        title=finding.title, by=user or current_user(), at=dt.datetime.now().replace(microsecond=0), month=result.month,
-    )
-    memory_of(settings, result).record(decision)
-    return decision
+    return _record(settings, result, user, kind="decision", identity=identity, status=status, note=note,
+                   facts_hash=finding.facts_hash, title=finding.title)
 
 
 def exclude_document(settings: Settings, result: MonthResult, file: str, reason: str, user: str = "") -> Decision:
@@ -136,12 +140,7 @@ def exclude_document(settings: Settings, result: MonthResult, file: str, reason:
     if not reason.strip():
         raise ValueError("A reason is needed to exclude a document.")
     sha, title = _file_to_leave_out(result, file)
-    decision = Decision(
-        kind="exclusion", identity=sha, note=printable(reason).strip(), title=title,
-        by=user or current_user(), at=dt.datetime.now().replace(microsecond=0), month=result.month,
-    )
-    memory_of(settings, result).record(decision)
-    return decision
+    return _record(settings, result, user, kind="exclusion", identity=sha, note=printable(reason).strip(), title=title)
 
 
 def _file_to_leave_out(result: MonthResult, file: str) -> tuple[str, str]:
@@ -157,18 +156,14 @@ def _file_to_leave_out(result: MonthResult, file: str) -> tuple[str, str]:
 
 def include_document(settings: Settings, result: MonthResult, file: str, user: str = "") -> None:
     """Undo an exclusion. A contract left out is no longer among the month's contracts, so it is found by its file."""
-    exclusions = memory_of(settings, result).exclusions()
     try:
         sha, _ = _file_to_leave_out(result, file)
     except ValueError:
         sha = next((finding.facts.get("sha", "") for finding in result.findings if finding.rule == "contract_left_out"
                     and any(ref.file == file or Path(ref.file or "").name == file for ref in finding.sources)), "")
-        if sha not in exclusions:
+        if sha not in memory_of(settings, result).exclusions():
             raise
-    memory_of(settings, result).record(Decision(
-        kind="exclusion_removed", identity=sha, title=file, by=user or current_user(),
-        at=dt.datetime.now().replace(microsecond=0), month=result.month,
-    ))
+    _record(settings, result, user, kind="exclusion_removed", identity=sha, title=file)
 
 
 def excluded_files(settings: Settings, result: MonthResult) -> dict[str, str]:
@@ -236,21 +231,13 @@ def correct_document(settings: Settings, result: MonthResult, file: str, figures
     reason. ``figures`` come from ``check_figures``."""
     if not reason.strip():
         raise ValueError("A reason is needed: it prints on the report beside the figures.")
-    decision = Decision(
-        kind="correction", identity=_file_sha(settings, result, file), note=printable(reason).strip(),
-        figures=figures, title=f"Figures entered for {file}", by=user or current_user(),
-        at=dt.datetime.now().replace(microsecond=0), month=result.month,
-    )
-    memory_of(settings, result).record(decision)
-    return decision
+    return _record(settings, result, user, kind="correction", identity=_file_sha(settings, result, file),
+                   note=printable(reason).strip(), figures=figures, title=f"Figures entered for {file}")
 
 
 def undo_correction(settings: Settings, result: MonthResult, file: str, user: str = "") -> None:
     """Go back to the tool's own reading of an invoice."""
-    memory_of(settings, result).record(Decision(
-        kind="correction_removed", identity=_file_sha(settings, result, file), title=file, by=user or current_user(),
-        at=dt.datetime.now().replace(microsecond=0), month=result.month,
-    ))
+    _record(settings, result, user, kind="correction_removed", identity=_file_sha(settings, result, file), title=file)
 
 
 def corrected_files(settings: Settings, result: MonthResult) -> dict[str, Decision]:
@@ -279,21 +266,15 @@ def record_contract_price(settings: Settings, result: MonthResult, vendor: str, 
         raise ValueError("Enter the date the price applies from, such as 2026-09-01.")
     if not any(contract.vendor == vendor for contract in result.contracts):
         raise ValueError(f"No contract for {vendor} is on file this month.")
-    decision = Decision(
-        kind="contract_price", identity=vendor_key(vendor), note=printable(reason).strip(),
-        figures={"amount": str(value), "effective": when.isoformat()}, title=f"Contract price recorded for {vendor}",
-        by=user or current_user(), at=dt.datetime.now().replace(microsecond=0), month=result.month,
-    )
-    memory_of(settings, result).record(decision)
-    return decision
+    return _record(settings, result, user, kind="contract_price", identity=vendor_key(vendor),
+                   note=printable(reason).strip(), figures={"amount": str(value), "effective": when.isoformat()},
+                   title=f"Contract price recorded for {vendor}")
 
 
 def take_back_contract_price(settings: Settings, result: MonthResult, vendor: str, user: str = "") -> None:
     """Take back the price the controller recorded for a contract: only the price read is shown again."""
-    memory_of(settings, result).record(Decision(
-        kind="contract_price_removed", identity=vendor_key(vendor), title=f"Contract price recorded for {vendor}",
-        by=user or current_user(), at=dt.datetime.now().replace(microsecond=0), month=result.month,
-    ))
+    _record(settings, result, user, kind="contract_price_removed", identity=vendor_key(vendor),
+            title=f"Contract price recorded for {vendor}")
 
 
 def contract_price_record(settings: Settings, result: MonthResult, vendor: str) -> Decision | None:
@@ -461,11 +442,6 @@ def start_run(settings: Settings, source: Path, run_id: str | None = None, refre
     return run_id
 
 
-def run_result(settings: Settings, run_id: str) -> MonthResult | None:
-    path = _run_dir(settings, run_id) / "outputs" / "result.json"
-    return MonthResult.model_validate_json(path.read_text(encoding="utf-8")) if path.exists() else None
-
-
 def rerun(settings: Settings, result: MonthResult) -> tuple[MonthResult, dict[str, Path]]:
     """Run a month again from the same files, so a decision or an exclusion shows in its outputs.
 
@@ -478,21 +454,25 @@ def rerun(settings: Settings, result: MonthResult) -> tuple[MonthResult, dict[st
     return run_now(settings, source)
 
 
+def _put_new(target: Path, data: bytes) -> Path:
+    """Write ``data`` at ``target``, or, when a file of that name is already there, beside it (two files with the same
+    name: keep both), as name_1, then name_1_2, and so on. Returns where it was written."""
+    counter = 1
+    while target.exists():
+        target = target.with_name(f"{target.stem}_{counter}{target.suffix}")
+        counter += 1
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+    return target
+
+
 def stash_uploads(settings: Settings, files: list[tuple[str, bytes]]) -> tuple[str, Path]:
     """Put uploaded files in a new run folder and return (run id, what to run): the folder, or the zip if that is all there is."""
-    from pathlib import PurePosixPath
-
     run_id, folder = new_run_folder(settings)
     inputs = folder / "inputs"
     for name, data in files:
         parts = [part for part in PurePosixPath(name.replace("\\", "/")).parts if part not in {"", ".", "..", "/"}]
-        target = inputs.joinpath(*parts) if parts else inputs / "file"
-        counter = 1
-        while target.exists():          # two files with the same name: keep both
-            target = target.with_name(f"{target.stem}_{counter}{target.suffix}")
-            counter += 1
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+        _put_new(inputs.joinpath(*parts) if parts else inputs / "file", data)
     only = [path for path in inputs.rglob("*") if path.is_file()]
     if len(only) == 1 and only[0].suffix.lower() == ".zip":
         return run_id, only[0]
@@ -647,13 +627,7 @@ def add_files(settings: Settings, result: MonthResult, chosen: list[tuple[str, b
         root = _unzip_except(source, inputs / source.stem, leave_out=replaces)
     added = []
     for name, data in chosen:
-        target = root / ADDED_FOLDER / (PurePosixPath(name.replace("\\", "/")).name or "file")
-        counter = 1
-        while target.exists():
-            target = target.with_name(f"{target.stem}_{counter}{target.suffix}")
-            counter += 1
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+        target = _put_new(root / ADDED_FOLDER / (PurePosixPath(name.replace("\\", "/")).name or "file"), data)
         added.append(target.relative_to(root).as_posix())
     change = FileChange(at=f"{dt.datetime.now():%Y-%m-%d %H:%M}", by=user or current_user(), added=added,
                         replaced=replaces, based_on=str(source), note=printable(note).strip())
@@ -673,19 +647,13 @@ def earlier_files(settings: Settings, result: MonthResult) -> Path | None:
 # --------------------------------------------------------------------------- a month's files
 
 
-def output_names(result: MonthResult) -> dict[str, str]:
-    clinic = "".join(ch for ch in (result.clinic.split()[0] if result.clinic else "Clinic") if ch.isalnum())
-    return {"workbook": f"Tracking_Workbook_{clinic}_{result.month}.xlsx",
-            "report": f"Vendor_Spend_Report_{clinic}_{result.month}.xlsx"}
-
-
 def month_output(settings: Settings, result: MonthResult, name: str) -> bytes | None:
     """The month's completed workbook ("workbook") or vendor spend report ("report"), as last produced.
 
     The report has been an Excel sheet since the PDF was retired. A month processed before then
     keeps only its old report.pdf, so there is no report to give until it is processed again.
     """
-    stored = {"workbook": "workbook.xlsx", "report": "report.xlsx"}[name]
+    stored = STORED_OUTPUTS[name]
     return memory_of(settings, result).output(result.month, stored)
 
 
@@ -729,6 +697,7 @@ class Check:
     value: str
     ok: bool
     needed: bool = True          # False: the tool works without it
+    optional: bool = False       # the AI checks: the tool runs without them, and says which documents were read once
 
 
 def environment(settings: Settings) -> list[Check]:
@@ -753,11 +722,11 @@ def environment(settings: Settings) -> list[Check]:
         Check("Workspace folder", str(settings.workspace) + ("" if writable else " (cannot be written to)"), writable),
         Check("AI reader", "on" if settings.ai_enabled else
               "switched off in settings: no document is sent to the AI service, and no saved AI reading is used",
-              settings.ai_enabled, needed=False),
+              settings.ai_enabled, needed=False, optional=True),
         Check("AI key", "found" if settings.api_key_present else
               "not set: scanned invoices, photos and contracts will get a local reading only, and say so", settings.api_key_present,
-              needed=settings.ai_enabled),
-        Check("AI model", settings.model, True),
+              needed=settings.ai_enabled, optional=True),
+        Check("AI model", settings.model, True, optional=True),
         Check("Portable OCR (RapidOCR)", "ready" if rapid else ocr.rapidocr_missing(problem), rapid,
               needed=settings.ocr_enabled and not tesseract),
         Check("Tesseract OCR", tesseract or "not installed (not needed when RapidOCR is ready)", bool(tesseract),
@@ -812,8 +781,6 @@ def save_setting(name: str, value: str) -> Path:
     Never to the memory, the outputs or the repository. The file is in the computer's
     settings folder for applications, which is not synced, and only its owner can read it.
     """
-    import os
-
     from .settings import OLD_SETTINGS, settings_file, write_private
 
     path = settings_file()

@@ -31,6 +31,7 @@ _SWISS = re.compile(r"(\d{1,3}(?:['\u2019]\d{3})+)\.(\d{2})")
 # A currency sign printed against an amount: "€1,234.56", "US$1,234.56", "1.234,56€", "£45.00". It
 # says which currency the amount is in (see monthend.currency), not what it is.
 _SIGN = re.compile(r"^(?:(?:US|U\.S\.|C|CA|CAN|CDN|A|AU|NZ|HK|S|R|MX)?\$|[€£¥₹₩₪₱]|CHF\s?)|(?:\s?[€£¥₹₩₪₱]|\s?\$)$")
+_ENGLISH = re.compile(r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
 
 
 def without_sign(text: str) -> str:
@@ -45,7 +46,6 @@ def without_sign(text: str) -> str:
             trail, text = text[-1] + trail, text[:-1]
         text = lead + _SIGN.sub("", text) + trail
     return text
-_ENGLISH = re.compile(r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
 
 
 def money(value) -> Decimal:
@@ -164,7 +164,4 @@ def fmt(amount: Decimal | None, blank: str = "") -> str:
 
 def total(amounts) -> Decimal:
     """Sum of amounts as a Decimal (an empty list is 0.00)."""
-    result = ZERO
-    for amount in amounts:
-        result += Decimal(amount)
-    return result.quantize(CENT, rounding=ROUND_HALF_UP)
+    return sum((Decimal(amount) for amount in amounts), ZERO).quantize(CENT, rounding=ROUND_HALF_UP)

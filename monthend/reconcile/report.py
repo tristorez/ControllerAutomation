@@ -14,6 +14,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from ..dates import month_key
 from ..models import ACCEPTED, TO_LOOK_AT, WAITING, Finding, Ledger
 from ..money import ZERO, fmt
 from ..profile import Profile
@@ -59,15 +60,6 @@ class CategoryRow(BaseModel):
     @property
     def label(self) -> str:
         return f"{self.code} {self.name}".strip()
-
-    def source_text(self) -> str:
-        parts = []
-        if self.numbers:
-            shown = ", ".join(self.numbers[:4]) + (f" and {len(self.numbers) - 4} more" if len(self.numbers) > 4 else "")
-            parts.append(f"Invoices {shown} (Invoice log)")
-        if self.entries:
-            parts.append(("Ledger entry " if len(self.entries) == 1 else "Ledger entries ") + ", ".join(self.entries))
-        return "; ".join(parts)
 
 
 class BridgeLine(BaseModel):
@@ -175,10 +167,11 @@ def _categories(standard: list[Category], payables: Payables, findings: list[Fin
         if not record.counts_this_month or record.is_contract:
             continue
         label = record.gl_accounts[0] if record.gl_accounts else "Not yet categorised"
-        key = _code_of(label) or label
+        code = _code_of(label)
+        key = code or label
         if key not in rows:
-            name = label[len(_code_of(label)):].strip() if _code_of(label) else label
-            rows[key] = CategoryRow(code=_code_of(label), name=name, standard=False, note="New category this month.")
+            name = label[len(code):].strip() if code else label
+            rows[key] = CategoryRow(code=code, name=name, standard=False, note="New category this month.")
             order.append(key)
         members.setdefault(key, []).append(record)
 
@@ -203,8 +196,7 @@ def _categories(standard: list[Category], payables: Payables, findings: list[Fin
             # Tax that cannot be recovered, an invoice split across accounts and a ledger entry that differs
             # from its invoice are the controller's: the invoice log notes each one against its invoice,
             # and the Bridge tab carries the ledger's differences. The operating partner's report does not.
-            if record.service_month and record.date and (record.service_month.year, record.service_month.month) != (
-                    record.date.year, record.date.month):
+            if record.service_month and record.date and month_key(record.service_month) != month_key(record.date):
                 notes.append(f"{record.vendor}'s bill covers {record.service_month:%B} usage.")
             if record.amounts_from == "ledger" and record.doc_file:
                 notes.append(f"{record.number or record.doc_file} could not be read reliably; amount from the ledger.")

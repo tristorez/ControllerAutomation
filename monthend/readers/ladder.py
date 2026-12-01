@@ -28,11 +28,11 @@ from ..cache import ReadingCache
 from ..intake import Inventory, Item
 from ..models import Contract, Finding, InvoiceDoc, SourceRef
 from ..settings import Settings
+from ..text import file_name
 from . import office
 from .ai import PROMPT_VERSION, AIReader
 from .contract_text import read_contract_text
 from .invoice_text import read_invoice, split_invoices
-from .statement import looks_like_statement  # noqa: F401  (kept for callers that classify)
 
 
 @dataclass
@@ -116,7 +116,6 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
 
     # ---- 3. AI readings, a few at a time, inside a time limit
     if to_call and reader.enabled:
-        done_count = 0
         answers: queue.Queue = queue.Queue()
 
         def job(kind: str, item: Item):
@@ -146,7 +145,6 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
             except queue.Empty:
                 continue
             pending -= 1
-            done_count += 1
             if reading is not None:
                 if item.sha:
                     cache.put(item.sha, _ai_key(kind, settings), PROMPT_VERSION, reading.model_dump(mode="json"))
@@ -157,7 +155,7 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
                     else:
                         ai_contracts[target.name] = own
             if progress:
-                progress("Second reading by AI", done_count, len(to_call), "")
+                progress("Second reading by AI", len(to_call) - pending, len(to_call), "")
         reader.cancel()   # start nothing more; anything still running is left to finish unused
         if pending:
             reader.failures.append(
@@ -181,7 +179,7 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
             out.findings.append(Finding(
                 rule="document_unreadable", family="inputs", scope="document",
                 identity=f"document_unreadable:{item.sha[:16] or item.name}",
-                title=f"{item.name.replace(chr(92), '/').rsplit('/', 1)[-1]} could not be read",
+                title=f"{file_name(item.name)} could not be read",
                 detail=(BOTH_SWITCHED_OFF if not settings.ai_enabled and not settings.ocr_enabled and not item.pages else
                         (item.note or "Neither the local reader nor the AI produced a reading.") + switched_off) + fault,
                 suggestion=("Enter its figures with Correct the figures, beside the document, or add a clearer copy to "
@@ -200,9 +198,9 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
         if document.kind == "expense_claim":
             document.reading_note = ("The claim form was read on this computer; the receipts behind it are its "
                                      "evidence, not more spending.")
-        if item.name in more:
-            document.reading_note = (document.reading_note + " " if document.reading_note else "") + (
-                f"One of {len(more[item.name]) + 1} invoices in {item.name}, read on its own.")
+        one_of = f"One of {len(more[item.name]) + 1} invoices in {item.name}, read on its own." if item.name in more else ""
+        if one_of:
+            _add_note(document, one_of)
         out.documents.append(document)
         for extra in more.get(item.name, []):
             try:
@@ -210,8 +208,7 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
             except Exception:
                 settled = None
             if settled is not None:
-                settled.reading_note = (settled.reading_note + " " if settled.reading_note else "") + (
-                    f"One of {len(more[item.name]) + 1} invoices in {item.name}, read on its own.")
+                _add_note(settled, one_of)
                 out.documents.append(settled)
 
     for item in contract_items:
@@ -231,7 +228,7 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
             out.findings.append(Finding(
                 rule="contract_unreadable", family="inputs", scope="document",
                 identity=f"contract_unreadable:{item.sha[:16] or item.name}",
-                title=f"The contract {item.name.replace(chr(92), '/').rsplit('/', 1)[-1]} could not be read",
+                title=f"The contract {file_name(item.name)} could not be read",
                 suggestion="Check the file opens; the contract tab in the workbook will be used for this vendor.",
                 sources=[SourceRef(kind="file", file=item.name)],
             ))
@@ -265,8 +262,8 @@ BOTH_SWITCHED_OFF = ("A scan or photo. Text recognition on this computer and the
 # --------------------------------------------------------------------------- settling two readings
 
 
-def _same(a, b) -> bool:
-    return a == b or (a is None and b is None)
+def _add_note(document: InvoiceDoc, note: str) -> None:
+    document.reading_note = (document.reading_note + " " if document.reading_note else "") + note
 
 
 def ask_ai_about(reading: InvoiceDoc | None, image_only: bool, several: bool) -> str:
@@ -325,7 +322,7 @@ def settle_invoice(local: InvoiceDoc | None, ai: InvoiceDoc | None, image_only: 
 
     if norm_number(local.number) != norm_number(ai.number):
         differences.append(f"invoice number (OCR {local.number or 'none'}, AI {ai.number or 'none'})")
-    if not _same(local.date, ai.date):
+    if local.date != ai.date:
         differences.append(f"date (OCR {local.date}, AI {ai.date})")
     if local.currency != ai.currency:
         differences.append(f"currency (OCR {local.currency}, AI {ai.currency})")
@@ -333,15 +330,12 @@ def settle_invoice(local: InvoiceDoc | None, ai: InvoiceDoc | None, image_only: 
         ai.currency_note = local.currency_note     # what the page suggested about its currency stands
     for label, left, right in (("subtotal", local.subtotal, ai.subtotal), ("total", local.total, ai.total),
                                ("tax", local.tax_total, ai.tax_total)):
-        if not _same(left, right):
+        if left != right:
             differences.append(f"{label} (OCR {left}, AI {right})")
     if [l.amount for l in local.lines] != [l.amount for l in ai.lines]:
         differences.append("line amounts")
 
-    if ai.annotations:
-        pass                                   # the AI's description of handwriting is the fuller one
-    elif local.annotations:
-        ai.annotations = local.annotations
+    ai.annotations = ai.annotations or local.annotations     # the AI's description of handwriting is the fuller one
     if differences:
         ai.problems = list(ai.problems) + ["The two readings disagree on: " + "; ".join(differences) + "."]
         ai.reading_note = "Two readings were taken and they differ; check this document by eye."
@@ -378,7 +372,7 @@ def settle_contract(local: Contract | None, ai: Contract | None) -> Contract | N
         # page and the AI left out is, nearly always, an amendment nobody (or one side) has signed.
         listed = set(ai_terms)
         left_out = [term for term in local.terms if (term.amount, term.effective) not in listed
-                    and term.label != "Original agreement" and term.signed_on is None]
+                    and not term.is_original and term.signed_on is None]
         explained = set(ai_terms) | {(term.amount, term.effective) for term in left_out}
         if left_out and set(local_terms) == explained:
             # That accounts for every difference between the two readings: they are not at odds.

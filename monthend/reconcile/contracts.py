@@ -20,7 +20,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from ..dates import month_key, parse_date
-from ..models import Contract, Finding, SourceRef
+from ..models import ORIGINAL_AGREEMENT, Contract, Finding, SourceRef
 from ..money import ZERO, fmt, parse_money
 from ..names import plain, same_vendor, vendor_key
 from ..readers.workbook import ContractVendorRow, TrackingWorkbook
@@ -59,9 +59,6 @@ class ContractRow(BaseModel):
     # month, but nil with the earlier months. "no_invoice": nothing billed yet. Blank: at contract.
     flag: Literal["", "price_rise", "extra_charges", "billed_twice", "below", "caught_up", "no_invoice"] = ""
 
-    def source_text(self) -> str:
-        return "; ".join(ref.label() for ref in self.sources)
-
 
 def _add_months(date: dt.date, months: int) -> dt.date:
     index = date.month - 1 + months
@@ -69,8 +66,13 @@ def _add_months(date: dt.date, months: int) -> dt.date:
     return dt.date(year, month, min(date.day, calendar.monthrange(year, month)[1]))
 
 
-def _first_of(date: dt.date) -> dt.date:
-    return date.replace(day=1)
+def _service_key(record: InvoiceRecord, period_start: dt.date) -> str:
+    """The month an invoice covers, as a month key: the month its lines name, else its date's, else this month."""
+    return month_key(record.service_month or record.date or period_start)
+
+
+# The term label of a contract vendor with no contract on file, priced from Dana's contract tab.
+_PER_TAB = "Per the workbook's contract tab"
 
 
 # Steps of a month's run, by name, whose failure Marcus's report must show as "not checked" (report_sheet.py).
@@ -124,7 +126,7 @@ def check_contracts(
             row.contract_amount, row.term_label, row.term_effective = term.amount, term.label, term.effective
             row.sources.append(contract.ref(term))
         elif tab is not None and row.workbook_amount is not None:
-            row.contract_amount, row.term_label = row.workbook_amount, "Per the workbook's contract tab"
+            row.contract_amount, row.term_label = row.workbook_amount, _PER_TAB
             findings.append(Finding(
                 rule="contract_not_on_file", family="contracts", scope="standing", identity=f"contract_not_on_file:{key}",
                 facts={"amount": str(row.workbook_amount)},
@@ -133,6 +135,8 @@ def check_contracts(
             ))
 
         # ---- this month's invoices
+        months = history.setdefault(key, {})
+        in_month = ZERO
         for record in mine:
             record.is_contract = True
             row.invoiced += record.subtotal or ZERO
@@ -140,15 +144,13 @@ def check_contracts(
             if record.number:
                 row.invoice_numbers.append(record.number)
             row.sources.extend(record.sources()[:1])
-            service = month_key(record.service_month or record.date or period_start)
-            months = history.setdefault(key, {})
+            service = _service_key(record, period_start)
             if service == this_month:
+                in_month += record.subtotal or ZERO
                 continue
             # An invoice for another month (a catch-up or a late bill) is filed under the month it covers.
             months[service] = str(Decimal(months.get(service, "0")) + (record.subtotal or ZERO))
-        in_month = sum((r.subtotal or ZERO for r in mine
-                        if month_key(r.service_month or r.date or period_start) == this_month), ZERO)
-        history.setdefault(key, {})[this_month] = str(in_month)
+        months[this_month] = str(in_month)
 
         if row.contract_amount is not None:
             row.variance = row.invoiced - row.contract_amount
@@ -157,13 +159,13 @@ def check_contracts(
                 record.contract_variance = row.variance if len(mine) == 1 else None
             if contract is not None:
                 running = ZERO
-                for month, amount in history.get(key, {}).items():
+                for month, amount in months.items():
                     year, number = (int(part) for part in month.split("-"))
                     rate = contract.rate_for(dt.date(year, number, 1))
                     if rate is not None:
                         running += Decimal(amount) - rate.amount
                 row.running_variance = running
-                row.months_tracked = len(history.get(key, {}))
+                row.months_tracked = len(months)
 
         findings.extend(_row_findings(row, contract, tab, mine, period_start, period_end, key))
         earlier = [(number, amount) for vendor, number, amount in (paid_on_earlier or []) if same_vendor(vendor, name)]
@@ -195,7 +197,7 @@ def _row_findings(row: ContractRow, contract: Contract | None, tab: ContractVend
                   period_start: dt.date, period_end: dt.date, key: str) -> list[Finding]:
     findings: list[Finding] = []
     name = row.vendor
-    amendment = row.term_label not in {"", "Original agreement", "Per the workbook's contract tab"}
+    amendment = row.term_label not in {"", ORIGINAL_AGREEMENT, _PER_TAB}
 
     # Dana's tab against the contract itself.
     if contract is not None and tab is not None and row.contract_amount is not None and row.workbook_amount != row.contract_amount:
@@ -226,7 +228,7 @@ def _row_findings(row: ContractRow, contract: Contract | None, tab: ContractVend
 
     months_billed: dict[str, list[InvoiceRecord]] = {}
     for record in mine:
-        months_billed.setdefault(month_key(record.service_month or record.date or period_start), []).append(record)
+        months_billed.setdefault(_service_key(record, period_start), []).append(record)
     doubled = {month: recs for month, recs in months_billed.items() if len(recs) > 1}
     for month, recs in doubled.items():
         findings.append(Finding(
@@ -332,7 +334,7 @@ def _extra_lines(mine: list[InvoiceRecord], contract_amount: Decimal | None, con
     text = f"Extra lines beyond the contract price: {described}."
     if contract:
         for item in contract.included_items:
-            words = {w for w in re.findall(r"[a-z]{5,}", item.lower())}
+            words = set(re.findall(r"[a-z]{5,}", item.lower()))
             if any(words & set(re.findall(r"[a-z]{5,}", line.description.lower())) for line in others):
                 text += f" The contract includes at no extra charge: \"{item.rstrip('.')}\"."
                 break
@@ -350,6 +352,16 @@ def _term_end(contract: Contract, period_end: dt.date) -> dt.date | None:
     return term_end if term_end >= period_end else None
 
 
+def _notice_deadline(contract: Contract, period_end: dt.date) -> tuple[dt.date, dt.date] | None:
+    """The end of the fixed term running at month-end and the last day to give notice; None with no notice period or no such term."""
+    if not contract.notice_days:
+        return None
+    term_end = _term_end(contract, period_end)
+    if term_end is None:
+        return None
+    return term_end, term_end - dt.timedelta(days=contract.notice_days)
+
+
 class Renewal(BaseModel):
     """A fixed-term contract that renews unless notice is given, and the last day to give it."""
 
@@ -360,6 +372,11 @@ class Renewal(BaseModel):
     monthly: Decimal | None = None       # the price in force at month-end, before tax
     contract_file: str = ""
 
+    @property
+    def yearly(self) -> Decimal | None:
+        """A year at the price in force."""
+        return self.monthly * 12 if self.monthly is not None else None
+
 
 def renewals_due(contracts: list[Contract], period_end: dt.date, within_days: int = RENEWAL_DAYS) -> list[Renewal]:
     """Fixed-term contracts that renew unless notice is given, whose last day for notice falls within
@@ -367,12 +384,10 @@ def renewals_due(contracts: list[Contract], period_end: dt.date, within_days: in
     is not one: there is no renewal to decide on."""
     due: list[Renewal] = []
     for contract in contracts:
-        if not contract.renewal_months or not contract.notice_days:
+        dates = _notice_deadline(contract, period_end) if contract.renewal_months else None
+        if dates is None:
             continue
-        term_end = _term_end(contract, period_end)
-        if term_end is None:
-            continue
-        deadline = term_end - dt.timedelta(days=contract.notice_days)
+        term_end, deadline = dates
         if not (0 <= (deadline - period_end).days <= within_days):
             continue
         current = contract.rate_for(period_end)
@@ -386,12 +401,10 @@ def key_date_findings(contracts: list[Contract], period_end: dt.date) -> list[Fi
     """Notice deadlines coming up: when a contract renews unless someone says otherwise."""
     findings: list[Finding] = []
     for contract in contracts:
-        if not contract.notice_days:
+        dates = _notice_deadline(contract, period_end)
+        if dates is None:
             continue
-        term_end = _term_end(contract, period_end)
-        if term_end is None:
-            continue
-        deadline = term_end - dt.timedelta(days=contract.notice_days)
+        term_end, deadline = dates
         days = (deadline - period_end).days
         if not (0 <= days <= KEY_DATE_DAYS):
             continue
@@ -432,8 +445,7 @@ def price_notices(papers: list[tuple[str, str]], contracts: list[Contract], peri
         contract = next((c for c in contracts if c.vendor and plain(c.vendor) in flat), None)
         if contract is None:
             continue
-        current = next((t for t in sorted(contract.terms, key=lambda t: t.effective, reverse=True)
-                        if t.effective <= period_end), None)
+        current = contract.rate_for(period_end)
         prices = [parse_money(m.group(1)) for m in _NEW_PRICE.finditer(text)]
         new = next((p for p in prices if p is not None and (current is None or p != current.amount)), None)
         if new is None:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import statistics
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -56,10 +57,25 @@ class Page:
         return self._rows
 
     def lines(self) -> list[str]:
-        return [" ".join(w.text for w in row) for row in self.rows()]
+        return [row_text(row) for row in self.rows()]
 
     def text(self) -> str:
         return "\n".join(self.lines())
+
+
+def row_text(row: list[Word]) -> str:
+    """A row's words as one line of text."""
+    return " ".join(word.text for word in row)
+
+
+def left_block(row: list[Word]) -> list[Word]:
+    """The left-hand block of a row: its words up to the first wide gap (a letterhead's name, not the columns beside it)."""
+    block = [row[0]]
+    for word in row[1:]:
+        if word.x0 - block[-1].x1 > 4 * word.height:
+            break
+        block.append(word)
+    return block
 
 
 def rows_of(words: list[Word]) -> list[list[Word]]:
@@ -191,9 +207,9 @@ def split_glued_amounts(words: list[Word]) -> list[Word]:
     Signs and brackets stay attached to their amount ('(1,234.56)', '1,234.56-', '1,234.56CR').
     """
     result: list[Word] = []
-    pending = join_spaced_thousands(list(words))
+    pending = deque(join_spaced_thousands(words))
     while pending:
-        word = pending.pop(0)
+        word = pending.popleft()
         text = word.text
         match = _AMOUNT_INSIDE.search(text)
         if match is None or (match.start() == 0 and match.end() == len(text)):
@@ -216,7 +232,7 @@ def split_glued_amounts(words: list[Word]) -> list[Word]:
         # The tail may hold another amount ('...$74,874.54Total'): look at it again.
         result.extend(pieces[:-1] if match.end() < len(text) else pieces)
         if match.end() < len(text):
-            pending.insert(0, pieces[-1])
+            pending.appendleft(pieces[-1])
     return result
 
 

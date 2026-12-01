@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 
 from ..dates import parse_date
-from ..models import Contract, ContractTerm
+from ..models import ORIGINAL_AGREEMENT, Contract, ContractTerm
 from ..money import parse_money
 from ..names import same_vendor
 from .words import Page
@@ -52,6 +52,7 @@ _SLOT = re.compile(r"/s/\s*[A-Za-z][^/_]*|(?:docusigned by|signed electronically
 _DATE_VALUE = re.compile(r"\bDate\s*:\s*((?:[A-Za-z]+\.? \d{1,2},? \d{4})|(?:\d{4}-\d{1,2}-\d{1,2})|(?:\d{1,2}/\d{1,2}/\d{2,4}))")
 _DATE_LABEL = re.compile(r"\bDate\s*:\s*(.+)$")
 _AMENDMENT_HEADING = re.compile(r"amend(?:ment|ing)", re.IGNORECASE)
+_CLAUSE_HEADING = re.compile(r"^\d+\.\s*[A-Za-z ]+\.\s*")     # '7. Price changes. ' before a clause's sentence
 _NUMBER_WORDS = {
     "twelve": 12, "eighteen": 18, "twenty-four": 24, "thirty-six": 36, "forty-eight": 48, "sixty": 60,
     "one": 1, "two": 2, "three": 3, "five": 5, "ten": 10,
@@ -90,7 +91,7 @@ def read_contract_text(pages: list[Page], file: str, sha: str = "", customer_hin
         if alone:
             heading = lines[0] if _AMENDMENT_HEADING.search(lines[0]) else titled
         if is_amendment or not sections:
-            label = _tidy_label(heading) if is_amendment else "Original agreement"
+            label = _tidy_label(heading) if is_amendment else ORIGINAL_AGREEMENT
             sections.append((label, number, text))
         else:
             label, page, earlier = sections[-1]
@@ -98,19 +99,16 @@ def read_contract_text(pages: list[Page], file: str, sha: str = "", customer_hin
 
     for label, page, text in sections:
         body = re.sub(r"\s+", " ", text)
-        amounts = ((_NEW_PRICE.findall(body) if label != "Original agreement" else [])
+        amounts = ((_NEW_PRICE.findall(body) if label != ORIGINAL_AGREEMENT else [])
                    or _PER_MONTH.findall(body) or _MONTHLY.findall(body))
         if not amounts:
             continue
         amount = parse_money(amounts[0])
-        if label == "Original agreement":
-            start = _START.search(body)
-            effective = parse_date(start.group(1)) if start else None
-        else:
-            applies = [parse_date(m.group(1)) for m in _APPLIES_FROM.finditer(body)]
-            effective = next((date for date in applies if date), None)
-            if effective is None and (start := _START.search(body)):
-                effective = parse_date(start.group(1))       # an amendment that states its own 'Effective date:'
+        # An amendment says when it applies from; the agreement, or an amendment that states its own, has an 'Effective date:'.
+        applies = [] if label == ORIGINAL_AGREEMENT else [parse_date(m.group(1)) for m in _APPLIES_FROM.finditer(body)]
+        effective = next((date for date in applies if date), None)
+        if effective is None and (start := _START.search(body)):
+            effective = parse_date(start.group(1))
         if amount is None or effective is None:
             contract.problems.append(f"{label}: the monthly amount or the date it applies from could not be read.")
             continue
@@ -118,7 +116,7 @@ def read_contract_text(pages: list[Page], file: str, sha: str = "", customer_hin
         signed_on, note = None, ""
         if signed:
             signed_on = parse_date(signed.group(1))
-        elif label != "Original agreement":
+        elif label != ORIGINAL_AGREEMENT:
             signed_on, note = _signature_blocks(text)      # an amendment counts only once both parties have signed
         contract.terms.append(ContractTerm(
             amount=amount, effective=effective, label=label, page=page, signed_on=signed_on, note=note,
@@ -130,12 +128,12 @@ def read_contract_text(pages: list[Page], file: str, sha: str = "", customer_hin
         if not contract.change_rule and re.search(r"only by|in writing|written amendment", lowered) and re.search(
             r"price|fee|rent|payment|amend|chang|variation", lowered
         ):
-            contract.change_rule = re.sub(r"^\d+\.\s*[A-Za-z ]+\.\s*", "", sentence).strip()
+            contract.change_rule = _CLAUSE_HEADING.sub("", sentence).strip()
             contract.needs_written_amendment = True
         if re.search(r"included in|at no additional charge|at no extra charge|provides all|will supply|no additional cost", lowered):
-            contract.included_items.append(re.sub(r"^\d+\.\s*[A-Za-z ]+\.\s*", "", sentence).strip())
+            contract.included_items.append(_CLAUSE_HEADING.sub("", sentence).strip())
         if "invoice" in lowered and not contract.invoice_timing and re.search(r"first day|monthly|in advance|due", lowered):
-            contract.invoice_timing = re.sub(r"^\d+\.\s*[A-Za-z ]+\.\s*", "", sentence).strip()
+            contract.invoice_timing = _CLAUSE_HEADING.sub("", sentence).strip()
 
     if m := re.search(r"(\d+|[a-z]+(?:-[a-z]+)?)\s+months\s+from\s+the\s+(?:effective|commencement)\s+date", flat, re.IGNORECASE):
         contract.initial_term_months = _number(m.group(1))
@@ -180,11 +178,7 @@ def _signature_blocks(text: str):
             blocks += _blocks_side_by_side(side_by_side, lines[index + 1:index + 4])
             continue
         party, rest = opening.group(1).lower(), opening.group(2).strip()
-        own: list[str] = []
-        for below in lines[index + 1:index + 4]:
-            if not below or _BLOCK_START.match(below):
-                break
-            own.append(below)
+        own = _own_lines(lines[index + 1:index + 4])
         signature_line = rest or (own.pop(0) if own else "")
         signed = bool(_SIGNATURE_MARK.search(signature_line))
         when = None
@@ -218,18 +212,24 @@ def _blocks_side_by_side(parties: list[str], below: list[str]) -> list[tuple[str
     cannot be told apart, nobody is taken to have signed. Dates are read in the same order from
     the 'Date:' labels of the next lines.
     """
-    own: list[str] = []
-    for line in below:
-        if not line or _BLOCK_START.match(line):
-            break
-        own.append(line)
+    own = _own_lines(below)
     slots = _SLOT.findall(own[0]) if own else []
     if len(slots) != len(parties):
         return [(party, False, None) for party in parties]
     dates = [parse_date(m.group(1)) for line in own for m in _DATE_VALUE.finditer(line)]
     dates = dates if len(dates) == len(parties) else [None] * len(parties)
-    return [(party, bool(_SIGNATURE_MARK.search(" " + slot)), when if _SIGNATURE_MARK.search(" " + slot) else None)
-            for party, slot, when in zip(parties, slots, dates)]
+    signed = [bool(_SIGNATURE_MARK.search(" " + slot)) for slot in slots]
+    return [(party, has, when if has else None) for party, has, when in zip(parties, signed, dates)]
+
+
+def _own_lines(below: list[str]) -> list[str]:
+    """A signature block's own lines: those under its opening, up to a blank line or the next block."""
+    own: list[str] = []
+    for line in below:
+        if not line or _BLOCK_START.match(line):
+            break
+        own.append(line)
+    return own
 
 
 def _tidy_label(heading: str) -> str:

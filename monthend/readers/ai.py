@@ -24,11 +24,12 @@ from pydantic import BaseModel
 
 from .. import currency as currency_codes
 from ..dates import parse_date
-from ..models import BalanceGap, BankLine, BankStatement, Contract, ContractTerm, InvoiceDoc, InvoiceLine, TaxLine
+from ..models import ORIGINAL_AGREEMENT, BankLine, BankStatement, Contract, ContractTerm, InvoiceDoc, InvoiceLine, TaxLine
 from ..money import ZERO, parse_money, parse_number
 from ..settings import Settings
 from . import ocr
-from .invoice_text import complete_from_lines
+from .invoice_text import _service_month, finish
+from .statement import _closing_checks, _direction_by_balance, balance_gap, carried_balance
 
 PROMPT_VERSION = "3"
 
@@ -385,8 +386,6 @@ def _tax_kind(label: str) -> str:
 
 def invoice_from_ai(data: dict, name: str, sha: str = "", home: str = currency_codes.DEFAULT) -> InvoiceDoc:
     """Convert the model's answer to an ``InvoiceDoc`` and run the same completion and checks as any reading."""
-    from .invoice_text import _negate, _service_month, check_invoice
-
     doc = InvoiceDoc(file=name, sha=sha, reader="ai", kind=data.get("document_type") or "invoice")
     doc.vendor = (data.get("vendor_name") or "").strip()
     doc.vendor_tax_number = (data.get("vendor_tax_number") or "").strip()
@@ -410,18 +409,11 @@ def invoice_from_ai(data: dict, name: str, sha: str = "", home: str = currency_c
         doc.taxes.append(TaxLine(label=(tax.get("label") or "").strip(), kind=_tax_kind(tax.get("label") or ""),
                                  rate=rate, amount=amount))
     doc.total = parse_money(data.get("total"))
-    previous = data.get("previous_balance")
-    if previous:
-        doc.previous_balance = parse_money(previous) if parse_money(previous) is not None else None
+    if previous := data.get("previous_balance"):
+        doc.previous_balance = parse_money(previous)
     doc.annotations = [note.strip() for note in data.get("handwriting_and_stamps") or [] if note and note.strip()]
     doc.service_month = _service_month(data.get("service_period") or "", doc.date)
-    for line in doc.lines:
-        if doc.service_month is None:
-            doc.service_month = _service_month(line.description, doc.date)
-    if doc.kind == "credit_note":
-        _negate(doc)
-    complete_from_lines(doc)
-    doc.problems = check_invoice(doc)
+    finish(doc)
     return doc
 
 
@@ -433,8 +425,6 @@ def statement_from_ai(data: dict, name: str, default_year: int | None = None) ->
     where it does not follow at all, the break is recorded as a gap, exactly as for a scan
     read on this computer. So a transcription with a wrong or missing line cannot pass.
     """
-    from .statement import _closing_checks, _direction_by_balance
-
     statement = BankStatement(file=name, reader="ai")
     statement.bank = (data.get("bank_name") or "").strip() or None
     statement.holder = (data.get("account_holder") or "").strip() or None
@@ -472,20 +462,11 @@ def statement_from_ai(data: dict, name: str, default_year: int | None = None) ->
             withdrawal=amount if direction == "withdrawal" else ZERO,
             deposit=amount if direction == "deposit" else ZERO, balance=balance, page=page,
         )
-        if by_balance is None and previous_balance is not None and balance is not None \
-                and previous_balance + line.amount != balance:
-            statement.gaps.append(BalanceGap(
-                before_seq=previous_line.seq if previous_line else None, after_seq=line.seq,
-                net=balance - (previous_balance + line.amount),
-                from_date=previous_line.date if previous_line else statement.period_start, to_date=date,
-                missing_pages=list(range((previous_line.page or page) + 1, page)) if previous_line else [],
-            ))
+        if by_balance is None and (gap := balance_gap(statement, previous_balance, previous_line, line)):
+            statement.gaps.append(gap)
         statement.lines.append(line)
         previous_line = line
-        if balance is not None:
-            previous_balance = balance
-        elif previous_balance is not None:
-            previous_balance = previous_balance + line.amount
+        previous_balance = carried_balance(previous_balance, line)
     for part in data.get("not_legible") or []:
         if part and str(part).strip():
             statement.problems.append(f"Could not be read: {str(part).strip().rstrip('.')}.")
@@ -503,7 +484,7 @@ def contract_from_ai(data: dict, name: str, sha: str = "") -> Contract:
     base_amount = parse_money(data.get("base_monthly_amount"))
     base_date = parse_date(data.get("base_effective_date"))
     if base_amount is not None and base_date is not None:
-        contract.terms.append(ContractTerm(amount=base_amount, effective=base_date, label="Original agreement", page=1))
+        contract.terms.append(ContractTerm(amount=base_amount, effective=base_date, label=ORIGINAL_AGREEMENT, page=1))
     else:
         contract.problems.append("The original monthly amount or its start date could not be read.")
     for amendment in data.get("amendments") or []:

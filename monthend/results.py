@@ -3,17 +3,16 @@
 from __future__ import annotations
 
 import datetime as dt
+from decimal import Decimal
 
 from pydantic import BaseModel, Field
 
 from . import __version__
-from decimal import Decimal
-
 from .memory import FindingMemo
 from .models import Contract, Finding, InvoiceDoc
 from .profile import Profile
 from .reconcile.bank import AccountRec
-from .reconcile.contracts import CONTRACT_STEP, LETTERS_STEP, MERGE_STEP, NOTICE_DATES_STEP, ContractRow
+from .reconcile.contracts import CONTRACT_STEP, LETTERS_STEP, MERGE_STEP, NOTICE_DATES_STEP
 from .reconcile.payables import Payables
 from .reconcile.report import ReportData
 
@@ -114,9 +113,6 @@ class MonthResult(BaseModel):
     def notice_dates_checked(self) -> bool:
         """Contract notice dates, and the deadlines in vendors' price letters, were looked for."""
         return not ({NOTICE_DATES_STEP, MERGE_STEP, LETTERS_STEP} & self.steps_not_done)
-
-    def findings_for(self, family: str) -> list[Finding]:
-        return [f for f in self.findings if f.family == family]
 
     @property
     def action_findings(self) -> list[Finding]:

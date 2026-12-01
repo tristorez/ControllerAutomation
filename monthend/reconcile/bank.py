@@ -29,6 +29,7 @@ from ..dates import month_key
 from ..models import BankLine, BankStatement, Finding, Ledger, LedgerLine, Match, SourceRef, SuggestedEntry
 from ..money import ZERO, fmt
 from ..names import payee_score, slug
+from ..text import file_name
 
 WINDOW = (-1, 7)          # bank date minus ledger date, in days, for an ordinary match
 WIDE_WINDOW = (-7, 14)    # allowed only when amount and payee single out one pair
@@ -44,6 +45,26 @@ def _cheque_number(text: str) -> str | None:
     """The cheque number in a bank description or a ledger memo: 'CHEQUE 1045', 'Cheque 1045, invoice ...'."""
     found = _CHEQUE.search(text or "")
     return found.group(1) if found else None
+
+
+def _entry_cheque(entry: LedgerLine) -> str | None:
+    """The cheque number a ledger entry names, in its memo or its payee."""
+    return _cheque_number(f"{entry.memo} {entry.payee}")
+
+
+def _bank_ref(file: str, line: BankLine) -> SourceRef:
+    """Where a bank line is: the statement, its page, and the line's date and wording."""
+    return SourceRef(kind="bank", file=file, page=line.page, locator=f"{line.date:%b %d} {line.description}")
+
+
+def _bank_only_identity(line: BankLine) -> str:
+    """The identity of the finding for a bank line not in the ledger (link_across_accounts finds it by this)."""
+    return f"bank_only:{line.account}:{line.date}:{slug(line.description)}:{line.amount}"
+
+
+def _not_on_bank_identity(ledger_account: str, entry: LedgerLine) -> str:
+    """The identity of the finding for a ledger entry not on the bank (link_across_accounts and confirm_after_month find it by this)."""
+    return f"ledger_not_on_bank:{ledger_account}:{entry.entry}:{entry.amount}"
 
 
 def _business_days_after(day: dt.date, end: dt.date) -> int:
@@ -80,10 +101,6 @@ class Cleared(BaseModel):
     page: int | None = None
     description: str = ""
     file: str = ""
-
-    def ref(self) -> SourceRef:
-        return SourceRef(kind="bank", file=self.file, page=self.page,
-                         locator=f"{self.date:%b %d} {self.description}" if self.date else self.description)
 
 
 class AccountRec(BaseModel):
@@ -251,8 +268,8 @@ def reconcile_account(
         carried_ledger_month[key] = month
     books.update({line.id: line for line in ledger.on_account(ledger_account)})
 
-    state = _State(bank, books, carried_ledger_month, aliases)
-    state.chart = {**(chart or {}), **ledger.account_names}     # every account the clinic's ledger is known to have
+    # The chart: every account the clinic's ledger is known to have.
+    state = _State(bank, books, carried_ledger_month, aliases, chart={**(chart or {}), **ledger.account_names})
     _pass_one_to_one(state, need_name=True, window=WINDOW, kind="exact")
     _pass_one_to_one(state, need_name=False, window=WINDOW, kind="amount_date")
     _pass_wide_window(state)
@@ -274,7 +291,7 @@ def reconcile_account(
                 rec.cleared[ledger_id] = Cleared(how="bank", date=last.date, page=last.page,
                                                  description=last.description, file=statement.file)
     state.history = _booked_by_wording(state, ledger, ledger_account)
-    _leftovers(state, statement, ledger, rec, near_misses)
+    _leftovers(state, statement, rec, near_misses)
     _explain_opening_difference(rec)
     _statement_findings(statement, rec, state)
     _proof(rec)
@@ -325,11 +342,12 @@ def _alias_key(description: str) -> str:
 
 class _State:
     def __init__(self, bank: dict[str, BankLine], books: dict[str, LedgerLine], carried_ledger_month: dict[str, str],
-                 aliases: dict[str, str] | None = None):
+                 aliases: dict[str, str] | None = None, chart: dict[str, str] | None = None):
         self.bank = bank
         self.books = books
         self.carried_ledger_month = carried_ledger_month
         self.aliases: dict[str, str] = dict(aliases or {})   # bank wording -> ledger payee
+        self.chart: dict[str, str] = chart or {}             # account number -> name
         self.bank_match: dict[str, Match] = {}
         self.ledger_match: dict[str, Match] = {}
         self.matches: list[Match] = []
@@ -359,8 +377,7 @@ class _State:
 
     def same_cheque(self, bank_id: str, ledger_id: str) -> bool:
         number = _cheque_number(self.bank[bank_id].description)
-        entry = self.books[ledger_id]
-        return number is not None and number == _cheque_number(f"{entry.memo} {entry.payee}")
+        return number is not None and number == _entry_cheque(self.books[ledger_id])
 
     def name(self, bank_id: str, ledger_id: str) -> float:
         entry = self.books[ledger_id]
@@ -410,10 +427,10 @@ def _settle_backdated(rec: AccountRec, carry_bank: list[BankLine], carry_ledger:
         return carry_bank, carry_ledger
 
     # Which carried items are still open? Look for the one subset that explains the difference.
+    # A pool too large to search in full is not searched: part of it could not prove the one answer.
     solutions = []
-    for size in range(0, len(items) + 1):
-        if len(items) > MAX_POOL:
-            break
+    sizes = range(0, len(items) + 1) if len(items) <= MAX_POOL else range(0)
+    for size in sizes:
         for subset in combinations(range(len(items)), size):
             if sum((items[i][2] for i in subset), ZERO) == required:
                 solutions.append(set(subset))
@@ -571,11 +588,10 @@ def _pass_groups(state: _State, rec: AccountRec) -> None:
     def same_sign(a: Decimal, b: Decimal) -> bool:
         return (a > 0) == (b > 0)
 
-    # One bank line made up of several ledger entries.
+    # One bank line made up of several ledger entries. In each of the two loops a match takes only
+    # the item the loop is on, so every item still to come in its list is still open when reached.
     for bank_id in state.open_bank():
         line = state.bank[bank_id]
-        if bank_id in state.bank_match:
-            continue
         eligible = [i for i in state.open_ledger() if state.eligible(bank_id, i, WINDOW)]
         named = [(i, state.books[i].amount) for i in eligible if state.name(bank_id, i) >= NAME_OK]
         same_day = [(i, state.books[i].amount) for i in eligible
@@ -592,14 +608,11 @@ def _pass_groups(state: _State, rec: AccountRec) -> None:
                 break
             if len(solutions) > 1:
                 rec.findings.append(_ambiguous(rec, f"{line.date:%b %d} {line.description} {fmt(abs(line.amount))}",
-                                               SourceRef(kind="bank", file=rec.statement_file, page=line.page,
-                                                         locator=f"{line.date:%b %d} {line.description}")))
+                                               _bank_ref(rec.statement_file, line)))
                 break
 
     # One ledger entry made up of several bank lines (including several of last month's open items booked as one).
     for ledger_id in state.open_ledger():
-        if ledger_id in state.ledger_match:
-            continue
         entry = state.books[ledger_id]
         eligible = [i for i in state.open_bank() if state.eligible(i, ledger_id, WINDOW)]
         named = [(i, state.bank[i].amount) for i in eligible
@@ -651,6 +664,7 @@ def _pass_reversals(state: _State) -> None:
         if first_id in state.bank_match:
             continue
         first = state.bank[first_id]
+        words_a = set(_alias_key(first.description).split())     # the wording without its numbers
         for second_id in open_ids[index + 1:]:
             if second_id in state.bank_match:
                 continue
@@ -663,8 +677,7 @@ def _pass_reversals(state: _State) -> None:
                     f"Returned to the account on {earlier.date:%b %d} ({earlier.description}) and sent again on "
                     f"{later.date:%b %d} ({later.description}). The two cancel out; nothing to book.")))
                 break
-            words_a = {w for w in first.description.upper().split() if not any(ch.isdigit() for ch in w)}
-            words_b = {w for w in second.description.upper().split() if not any(ch.isdigit() for ch in w)}
+            words_b = set(_alias_key(second.description).split())
             says_so = any(key in f"{first.description} {second.description}".upper()
                           for key in ("REVERS", "CORRECTION", "ADJUST", "ERROR", "RETURN"))
             shared = len(words_a & words_b) >= max(1, min(len(words_a), len(words_b)) - 1)
@@ -776,11 +789,12 @@ def _suggest_entry(line: BankLine, rec: AccountRec, chart: dict[str, str] | None
     is_deposit = line.amount > 0
     other = "Unidentified deposit (to be identified)" if is_deposit else "Unidentified payment (to be identified)"
     reason = "On the bank statement but not in the ledger."
-    booked_before = (history or {}).get(_alias_key(line.description))
+    wording = _alias_key(line.description)
+    booked_before = (history or {}).get(wording)
     if booked_before:
         # The ledger's own practice is the best guide: the same wording, booked by Dana, this month.
         other = booked_before
-        reason += f" The ledger books the other '{_alias_key(line.description)}' lines this month to {booked_before}."
+        reason += f" The ledger books the other '{wording}' lines this month to {booked_before}."
     else:
         for words, deposit, account in _ENTRY_HINTS:
             if deposit == is_deposit and all(word in lowered for word in words):
@@ -800,9 +814,7 @@ def _booked_by_wording(state: _State, ledger: Ledger, ledger_account: str) -> di
     an unbooked Pawsure deposit belongs there too. A wording whose entries disagree, or that
     only matched last month's items, teaches nothing.
     """
-    legs: dict[str, list[LedgerLine]] = {}
-    for leg in ledger.lines:
-        legs.setdefault(leg.entry, []).append(leg)
+    legs = ledger.by_entry()
     seen: dict[str, set[str]] = {}
     for match in state.matches:
         if match.kind in ("gap_total", "reversal", "carry_in") or not match.bank_ids or not match.ledger_ids:
@@ -818,19 +830,17 @@ def _booked_by_wording(state: _State, ledger: Ledger, ledger_account: str) -> di
     return {wording: next(iter(accounts)) for wording, accounts in seen.items() if wording and len(accounts) == 1}
 
 
-def _leftovers(state: _State, statement: BankStatement, ledger: Ledger, rec: AccountRec,
-               near_misses: list[tuple[str, str]]) -> None:
+def _leftovers(state: _State, statement: BankStatement, rec: AccountRec, near_misses: list[tuple[str, str]]) -> None:
     near_bank = {b: l for b, l in near_misses}
     near_ledger = {l: b for b, l in near_misses}
-    period_end = rec.period_end or ledger.period_end
+    period_end = rec.period_end      # set by reconcile_account, from the statement or else the ledger
     # This month's matched bank lines, to spot the same payment leaving the account twice.
     matched_payments = [state.bank[i] for i in state.bank_match if not state.bank[i].carried_from]
 
     for bank_id in state.open_bank():
         line = state.bank[bank_id]
         rec.open_bank.append(line)
-        source = SourceRef(kind="bank", file=rec.statement_file, page=line.page,
-                           locator=f"{line.date:%b %d} {line.description}")
+        source = _bank_ref(rec.statement_file, line)
         if bank_id in near_bank:
             entry = state.books[near_bank[bank_id]]
             difference = abs(abs(line.amount) - abs(entry.amount))
@@ -861,7 +871,7 @@ def _leftovers(state: _State, statement: BankStatement, ledger: Ledger, rec: Acc
         if line.carried_from:
             rec.findings.append(Finding(
                 rule="bank_item_still_unbooked", family="bank", scope="document",
-                identity=f"bank_only:{line.account}:{line.date}:{slug(line.description)}:{line.amount}",
+                identity=_bank_only_identity(line),
                 facts={"amount": str(line.amount), "months_open": line.carried_from},
                 amount=abs(line.amount),
                 title=f"{rec.title}: {line.description} {fmt(abs(line.amount))} from {line.date:%b %d} is still not in the ledger",
@@ -881,7 +891,7 @@ def _leftovers(state: _State, statement: BankStatement, ledger: Ledger, rec: Acc
                           "refund or a credit.")
         rec.findings.append(Finding(
             rule="bank_only", family="bank", scope="document",
-            identity=f"bank_only:{line.account}:{line.date}:{slug(line.description)}:{line.amount}",
+            identity=_bank_only_identity(line),
             facts={"amount": str(line.amount)},
             amount=abs(line.amount),
             title=f"{rec.title}: {line.description} {fmt(abs(line.amount))} on {line.date:%b %d} is on the bank but not in the ledger",
@@ -904,7 +914,7 @@ def _leftovers(state: _State, statement: BankStatement, ledger: Ledger, rec: Acc
         if state.ledger_is_carried(ledger_id):
             rec.findings.append(Finding(
                 rule="ledger_item_still_outstanding", family="bank", scope="document",
-                identity=f"ledger_not_on_bank:{rec.ledger_account}:{entry.entry}:{entry.amount}",
+                identity=_not_on_bank_identity(rec.ledger_account, entry),
                 facts={"amount": str(entry.amount), "since": first_open},
                 amount=abs(entry.amount),
                 title=f"{rec.title}: {what} has still not reached the bank",
@@ -914,10 +924,10 @@ def _leftovers(state: _State, statement: BankStatement, ledger: Ledger, rec: Acc
                 sources=[entry.ref()],
             ))
         elif timing:
-            cheque = _cheque_number(f"{entry.memo} {entry.payee}")
+            cheque = _entry_cheque(entry)
             rec.findings.append(Finding(
                 rule="in_transit", family="bank", scope="document", severity="info",
-                identity=f"ledger_not_on_bank:{rec.ledger_account}:{entry.entry}:{entry.amount}",
+                identity=_not_on_bank_identity(rec.ledger_account, entry),
                 facts={"amount": str(entry.amount)},
                 amount=abs(entry.amount),
                 title=(f"{rec.title}: cheque {cheque} ({entry.payee}, {fmt(abs(entry.amount))}) had not been cashed by month-end"
@@ -929,7 +939,7 @@ def _leftovers(state: _State, statement: BankStatement, ledger: Ledger, rec: Acc
         elif why:
             rec.findings.append(Finding(
                 rule="ledger_not_on_bank", family="bank", scope="document",
-                identity=f"ledger_not_on_bank:{rec.ledger_account}:{entry.entry}:{entry.amount}",
+                identity=_not_on_bank_identity(rec.ledger_account, entry),
                 facts={"amount": str(entry.amount)},
                 amount=abs(entry.amount),
                 title=f"{rec.title}: {what} is in the ledger but not on the bank statement",
@@ -943,7 +953,7 @@ def _leftovers(state: _State, statement: BankStatement, ledger: Ledger, rec: Acc
             in_gap = any(g.from_date and g.to_date and g.from_date <= entry.date <= g.to_date for g in statement.gaps)
             rec.findings.append(Finding(
                 rule="ledger_not_on_bank", family="bank", scope="document",
-                identity=f"ledger_not_on_bank:{rec.ledger_account}:{entry.entry}:{entry.amount}",
+                identity=_not_on_bank_identity(rec.ledger_account, entry),
                 facts={"amount": str(entry.amount)},
                 amount=abs(entry.amount),
                 title=f"{rec.title}: {what} is in the ledger but not on the bank statement",
@@ -980,7 +990,7 @@ def _timing(state: _State, entry: LedgerLine, period_end: dt.date) -> tuple[bool
     days_to_end = (period_end - entry.date).days
     if days_to_end < 0:
         return False, ""
-    if _cheque_number(f"{entry.memo} {entry.payee}") and entry.amount < 0:
+    if _entry_cheque(entry) and entry.amount < 0:
         return days_to_end <= CHEQUE_WINDOW[1], ("An outstanding cheque is normal timing; it should clear on a later "
                                                  "statement. A cheque not cashed within six months is stale.")
     left = _business_days_after(entry.date, period_end)
@@ -998,6 +1008,7 @@ def _timing(state: _State, entry: LedgerLine, period_end: dt.date) -> tuple[bool
 def _statement_findings(statement: BankStatement, rec: AccountRec, state: _State) -> None:
     """Findings about the statement itself: missing pages, totals that do not hold."""
     visible = len(statement.lines)
+    month = month_key(rec.period_end) if rec.period_end else ""
     for problem in statement.problems:
         rec.findings.append(Finding(
             rule="statement_reading", family="inputs", scope="month",
@@ -1042,7 +1053,7 @@ def _statement_findings(statement: BankStatement, rec: AccountRec, state: _State
                           "statement's own withdrawal and deposit totals, do not agree), so none of them is confirmed.")
         rec.findings.append(Finding(
             rule="statement_incomplete", family="inputs", scope="month",
-            identity=f"statement_incomplete:{rec.bank_account}:{month_key(rec.period_end) if rec.period_end else ''}",
+            identity=f"statement_incomplete:{rec.bank_account}:{month}",
             facts={"pages_missing": ",".join(str(p) for p in pages), "net": str(net_missing),
                    "lines_missing": str(missing_count), "confirmed": str(len(confirmed))},
             amount=abs(net_missing),
@@ -1056,7 +1067,7 @@ def _statement_findings(statement: BankStatement, rec: AccountRec, state: _State
         if statement.deposits != statement.stated_deposits or statement.withdrawals != statement.stated_withdrawals:
             rec.findings.append(Finding(
                 rule="statement_totals", family="inputs", scope="month",
-                identity=f"statement_totals:{rec.bank_account}:{month_key(rec.period_end) if rec.period_end else ''}",
+                identity=f"statement_totals:{rec.bank_account}:{month}",
                 facts={"read_deposits": str(statement.deposits), "read_withdrawals": str(statement.withdrawals)},
                 title=f"{rec.title}: the lines read do not add up to the statement's own totals",
                 detail=(f"Lines read: deposits {fmt(statement.deposits)}, withdrawals {fmt(statement.withdrawals)}. "
@@ -1067,7 +1078,7 @@ def _statement_findings(statement: BankStatement, rec: AccountRec, state: _State
     if statement.stated_count is not None and not statement.gaps and statement.stated_count != visible:
         rec.findings.append(Finding(
             rule="statement_count", family="inputs", scope="month",
-            identity=f"statement_count:{rec.bank_account}:{month_key(rec.period_end) if rec.period_end else ''}",
+            identity=f"statement_count:{rec.bank_account}:{month}",
             facts={"read": str(visible), "stated": str(statement.stated_count)},
             title=f"{rec.title}: {visible} lines were read but the statement says it has {statement.stated_count}",
             sources=[SourceRef(kind="file", file=statement.file)],
@@ -1123,15 +1134,14 @@ def _rows(state: _State, statement: BankStatement, rec: AccountRec, near_misses:
 
     for line in statement.lines:
         rec.rows.append(bank_row(line))
-    for bank_id, line in state.bank.items():
+    for line in state.bank.values():
         if line.carried_from:
             rec.rows.append(bank_row(line))
 
     for ledger_id, entry in state.books.items():
         match = state.ledger_match.get(ledger_id)
-        if match and match.kind != "gap_total":
-            if match.bank_ids:
-                continue          # shown on its bank line
+        if match and match.kind != "gap_total" and match.bank_ids:
+            continue              # shown on its bank line
         row = RecRow(side="ledger", date=entry.date, description=f"{entry.payee}: {entry.memo}".strip(": "),
                      withdrawal=abs(entry.amount) if entry.amount < 0 else ZERO,
                      deposit=entry.amount if entry.amount > 0 else ZERO,
@@ -1145,7 +1155,7 @@ def _rows(state: _State, statement: BankStatement, rec: AccountRec, near_misses:
         elif state.ledger_is_carried(ledger_id):
             row.reason = f"In the ledger since {state.carried_ledger_month[ledger_id]}, still not on the bank."
         else:
-            timing, _ = _timing(state, entry, rec.period_end or entry.date)
+            timing, _ = _timing(state, entry, rec.period_end)
             row.reason = ("In the ledger, not yet on the bank at month-end (timing)."
                           if timing else "In the ledger, not on the bank statement.")
         rec.rows.append(row)
@@ -1173,8 +1183,8 @@ def link_across_accounts(accounts: list[AccountRec]) -> None:
                 if len(candidates) != 1:
                     continue
                 entry = candidates[0]
-                bank_side = f"bank_only:{line.account}:{line.date}:{slug(line.description)}:{line.amount}"
-                ledger_side = f"ledger_not_on_bank:{there.ledger_account}:{entry.entry}:{entry.amount}"
+                bank_side = _bank_only_identity(line)
+                ledger_side = _not_on_bank_identity(there.ledger_account, entry)
                 here.findings = [f for f in here.findings if f.identity != bank_side]
                 there.findings = [f for f in there.findings if f.identity != ledger_side]
                 right = f"{here.ledger_account} {here.ledger_account_name}".strip()
@@ -1196,8 +1206,7 @@ def link_across_accounts(accounts: list[AccountRec]) -> None:
                                 "without it."),
                     entry=SuggestedEntry(date=line.date, memo=f"Reclassify {entry.entry}: {entry.payee} went through {here.title}",
                                          lines=lines, reason="Booked against the wrong bank account."),
-                    sources=[SourceRef(kind="bank", file=here.statement_file, page=line.page,
-                                       locator=f"{line.date:%b %d} {line.description}"), entry.ref()],
+                    sources=[_bank_ref(here.statement_file, line), entry.ref()],
                 ))
                 for row in here.rows:
                     if row.side == "bank" and row.date == line.date and row.description == line.description and row.status == "Exception":
@@ -1269,7 +1278,7 @@ def confirm_after_month(accounts: list[AccountRec], later: list[tuple[str, str, 
             if finding.rule != "in_transit" or finding.amount is None:
                 continue
             entry = next((line for line in rec.open_ledger
-                          if f"ledger_not_on_bank:{rec.ledger_account}:{line.entry}:{line.amount}" == finding.identity), None)
+                          if _not_on_bank_identity(rec.ledger_account, line) == finding.identity), None)
             if entry is None:
                 continue
             for index, (file, account, when, description, amount) in enumerate(later):
@@ -1279,5 +1288,5 @@ def confirm_after_month(accounts: list[AccountRec], later: list[tuple[str, str, 
                     continue
                 used.add(index)
                 finding.detail += (f" It went through on {when:%b} {when.day} ({description}), per "
-                                   f"{file.replace(chr(92), '/').rsplit('/', 1)[-1]}.")
+                                   f"{file_name(file)}.")
                 break
