@@ -213,7 +213,7 @@ def run_month(source: Path | str, settings: Settings, progress: Progress | None 
     result.findings.extend(payroll)
     texts = {item.name: item.text for item in inventory.of("invoice")}
     result.findings.extend(invoice_findings(result.documents, result.payables, profile, ledger, texts,
-                                            readings.single_readings, workbook))
+                                            readings.single_readings, workbook, read_alone=readings.read_alone))
     _learn_vendors(profile, result)
 
     # The controller's decisions: which of these are new, which she has already dealt with.
@@ -348,7 +348,9 @@ def _does_not_add_up(statement: BankStatement | None) -> str:
 
     A page missing from the file is not a fault in the reading (no second reading can supply
     it), so a statement that is short only where its pages are missing counts as proven. A
-    break anywhere else is a fault in the reading, missing page or not.
+    break anywhere else is a fault in the reading, missing page or not, and so is a balance
+    not read from a page that is there: the opening balance on the first page, the closing
+    balance on the last.
     """
     if statement is None or not statement.lines:
         return "no transaction lines could be read"
@@ -356,6 +358,10 @@ def _does_not_add_up(statement: BankStatement | None) -> str:
     if elsewhere:
         return "the running balance does not follow from one line to the next"
     if statement.missing_pages:
+        if statement.opening is None and 1 not in statement.missing_pages:
+            return "the opening balance could not be read"
+        if statement.closing is None and statement.pages_expected not in statement.missing_pages:
+            return "the closing balance could not be read"
         return ""
     if statement.opening is None or statement.closing is None:
         return "the opening or the closing balance could not be read"

@@ -783,23 +783,23 @@ def _pdf_pages_summary(data: bytes) -> tuple[list[int], int, str] | None:
     """(pages missing, pages it says it has, the account if it is a bank statement) for a typed PDF that prints its
     page count. None when there is nothing to judge as the files are chosen: no "Page n of N" anywhere, or a page
     that is a scan (the run reads scans, and still raises a missing page of a statement)."""
-    with tempfile.TemporaryDirectory() as scratch:
-        path = Path(scratch) / "file.pdf"
-        path.write_bytes(data)
-        try:
+    try:              # a file it cannot make sense of is simply not judged: nothing here may stop the page
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "file.pdf"
+            path.write_bytes(data)
             pages = pdf_pages(path)
             if not pages or any(not page.words for page in pages):
                 return None
             if any(page.picture for page in pages) and pages_with_hidden_text(path):
                 return None               # a scanner's own reading under a scan, not typed text
-        except Exception:
+        expected = own_page_count(pages)
+        if not expected:
             return None
-    expected = own_page_count(pages)
-    if not expected:
+        text = "\n".join(page.text() for page in pages)
+        account = read_statement(pages, "file.pdf", "text").account if looks_like_statement(text) else ""
+        return missing_pages(pages), expected, account or ""
+    except Exception:
         return None
-    text = "\n".join(page.text() for page in pages)
-    account = read_statement(pages, "file.pdf", "text").account if looks_like_statement(text) else ""
-    return missing_pages(pages), expected, account or ""
 
 
 def pages_to_ask_for(found: list[tuple[str, list[int], int, str]]) -> list[tuple[str, list[int], int, str]]:
@@ -833,7 +833,7 @@ def missing_pages_notice(pdfs: dict) -> None:
     for name, read in pdfs.items():
         try:
             summary = _pdf_pages_summary(read())
-        except OSError:
+        except Exception:     # gone, or a zip changed since it was listed: not judged, and nothing held up
             continue
         if summary:
             found.append((name, *summary))
@@ -1062,11 +1062,33 @@ def one_at_a_time(result: MonthResult, shown: list, listed: list, notes: list, v
                 decide(result, finding, shown, index, view)
         with right:
             show_source(result, finding.sources, key=finding.identity)
-            document = next((ref.file for ref in finding.sources
-                             if ref.file and any(doc.file == ref.file for doc in result.documents)), None)
+            document = finding_document(result, finding)
             if document:
                 exclusion_controls(result, document, key=f"x-{finding.identity}", focus=("exceptions", finding.identity))
     return finding
+
+
+def finding_document(result: MonthResult, finding) -> str | None:
+    """The document an exception is about, as the month names it, for leaving it out.
+
+    A file holding several invoices names the later ones "file#p<page>" after the page each
+    starts on, and their exceptions point at a page of the file. The invoice is the one that
+    starts last at or before that page (one may run over two pages). Taken by the file name
+    alone, leaving one out would leave out the file's first invoice instead, and change the
+    wrong figures.
+    """
+    names = {doc.file for doc in result.documents}
+    for ref in finding.sources:
+        if not ref.file:
+            continue
+        starts = [int(name[len(ref.file) + 2:]) for name in names
+                  if name.startswith(f"{ref.file}#p") and name[len(ref.file) + 2:].isdigit()]
+        before = [start for start in starts if start <= (ref.page or 1)]
+        if before:
+            return f"{ref.file}#p{max(before)}"
+        if ref.file in names:
+            return ref.file
+    return None
 
 
 def decide(result: MonthResult, finding, shown: list, index: int, view: str) -> None:
@@ -1545,9 +1567,10 @@ def setup_page() -> None:
         else:
             st.info("No AI key is saved on this computer yet.", icon=":material/key:")
         st.write("Scanned and photographed invoices, and contracts, are read twice: once on this computer and once by an "
-                 "AI model, and the two readings are compared. (A scanned bank statement is read once and checked line "
-                 "by line against its own running balance.) The AI reading needs a key from Anthropic. Without one the "
-                 "tool still runs, and marks those documents as read once.")
+                 "AI model, and the two readings are compared. (A scanned bank statement is read on this computer and "
+                 "checked line by line against its own running balance; only if it does not add up is it read again "
+                 "by AI.) The AI reading needs a key from Anthropic. Without one the tool still runs, and marks those "
+                 "documents as read once.")
         with st.form("key"):
             key = st.text_input("Anthropic API key", type="password", placeholder="sk-ant-...",
                                 help="Paste the key you were given. It replaces any key saved before.")

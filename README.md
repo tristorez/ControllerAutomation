@@ -67,7 +67,9 @@ after it.
 **The AI key.** Scanned and photographed invoices, and contracts, get a second reading from an AI model.
 A scanned bank statement gets one only if its own figures do not prove the first.
 Paste an Anthropic API key on the app's Set up page, which saves it in this computer's settings
-folder for the tool, or put it in a `.env` file in the tool's folder, as `.env.example` shows. Without a key the tool still runs, and marks those documents as read once.
+folder for the tool, or put it in a `.env` file in the tool's folder, as `.env.example` shows.
+That settings folder is read first: once a key has been saved there (the Set up page, or the first
+start, which copies a `.env` across), change the key on the Set up page, not in the `.env`. Without a key the tool still runs, and marks those documents as read once.
 
 **Switching the machine reading off.** Both readers that use machine-learning models can be
 switched off on the Set up page, and stay off on that computer until switched on again: the

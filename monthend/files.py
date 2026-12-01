@@ -13,6 +13,7 @@ temporary name beside it and then moved into place, so a reader never sees half 
 from __future__ import annotations
 
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -33,20 +34,35 @@ def put_in_place(temporary: Path, path: Path, tries: int | None = None, pause: f
             time.sleep(pause)
 
 
+def _temporary(path: Path) -> Path:
+    """A name beside ``path`` for writing it, used by this writer alone.
+
+    Two writers of the same file at once (the same month processed in two tabs) must not share
+    one: the second would overwrite the first's half-written file, or find it gone.
+    """
+    return path.with_name(f"{path.name}.{os.getpid()}-{threading.get_ident()}.tmp")
+
+
+def _write(path: Path, write) -> None:
+    """Write ``path`` whole through a temporary file of its own, or leave it as it was."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = _temporary(path)
+    try:
+        write(temporary)
+        put_in_place(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
 def write_text(path: Path, text: str) -> None:
     """Write the whole of ``text`` to ``path``, or leave ``path`` as it was."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(text, encoding="utf-8")
-    put_in_place(temporary, path)
+    _write(path, lambda temporary: temporary.write_text(text, encoding="utf-8"))
 
 
 def write_bytes(path: Path, data: bytes) -> None:
     """Write the whole of ``data`` to ``path``, or leave ``path`` as it was."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_bytes(data)
-    put_in_place(temporary, path)
+    _write(path, lambda temporary: temporary.write_bytes(data))
 
 
 def read_text(path: Path, tries: int | None = None, pause: float | None = None) -> str | None:

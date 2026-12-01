@@ -106,6 +106,15 @@ def unzip_safely(archive: Path, destination: Path) -> Path:
     return destination
 
 
+def _unpack_folder(staging: Path | None) -> Path:
+    """A new, empty folder for a zip found inside the month's files: beside the run's ``staging`` folder if it has one."""
+    if staging is None:
+        return Path(tempfile.mkdtemp(prefix="monthend-zip-"))
+    beside = staging.with_name(f"{staging.name}-zips")
+    beside.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix="zip-", dir=beside))
+
+
 def take_inventory(source: Path, cache: ReadingCache, staging: Path | None = None, progress=None,
                    use_ocr: bool = True) -> Inventory:
     """List and classify every file under ``source`` (a folder or a zip).
@@ -130,9 +139,11 @@ def take_inventory(source: Path, cache: ReadingCache, staging: Path | None = Non
         if path.suffix.lower() == ".zip":
             # A zip inside the folder: unpack it to a working folder of its own and read its
             # contents too. Never beside Dana's files: that would change her folder, and the
-            # next run would read the unpacked copy as well as the zip.
-            inner = unzip_safely(path, Path(tempfile.mkdtemp(prefix="monthend-zip-")))
-            nested = take_inventory(inner, cache, progress=None, use_ocr=use_ocr)
+            # next run would read the unpacked copy as well as the zip. A run that has a folder
+            # of its own unpacks it there, beside its own copy of the files, so its documents
+            # can still be shown later; the computer's temporary folder is emptied now and then.
+            inner = unzip_safely(path, _unpack_folder(staging))
+            nested = take_inventory(inner, cache, staging=staging, progress=None, use_ocr=use_ocr)
             for item in nested.items:
                 item.name = f"{relative.with_suffix('')}/{item.name}"
                 inventory.items.append(item)

@@ -9,7 +9,7 @@ from ..dates import parse_date
 
 from ..models import Finding, InvoiceDoc, Ledger, SourceRef
 from ..money import CENT, ZERO, fmt
-from ..names import plain, same_vendor, vendor_key
+from ..names import payee_score, plain, same_vendor, vendor_key
 from ..profile import Profile
 from ..readers.workbook import TrackingWorkbook
 from ..reconcile.payables import InvoiceRecord, Payables, norm_number
@@ -98,6 +98,7 @@ def invoice_findings(
     texts: dict[str, str],
     single_readings: list[str],
     workbook: TrackingWorkbook | None,
+    read_alone: list[str] = (),
 ) -> list[Finding]:
     findings: list[Finding] = []
     records_by_file = {r.doc_file: r for r in payables.records + payables.set_aside if r.doc_file}
@@ -322,23 +323,53 @@ def invoice_findings(
     findings.extend(_likely_duplicates(payables.records))
     findings.extend(_against_danas_log(payables.records, workbook, ledger))
 
-    if single_readings:
-        findings.append(Finding(
-            rule="single_reading", family="inputs", scope="month", severity="info",
-            identity=f"single_reading:{ledger.period_end}",
-            # File names without their folders: the same files in a differently named folder are the same facts.
-            facts={"files": ",".join(sorted(name.replace("\\", "/").rsplit("/", 1)[-1] for name in single_readings))},
-            title=f"{len(single_readings)} scan(s) or photo(s) were read once only, with no AI second reading",
-            detail="Files: " + ", ".join(sorted(single_readings)) + ". Their arithmetic was still checked.",
-            suggestion="Run again with the AI key in place for a second reading and for any handwriting.",
-        ))
+    read_once = read_once_note(single_readings, list(read_alone), ledger.period_end)
+    if read_once is not None:
+        findings.append(read_once)
     return findings
+
+
+def read_once_note(single_readings: list[str], read_alone: list[str], period_end) -> Finding | None:
+    """The scans and photos read once only, with what to do about them.
+
+    ``single_readings`` missed a second reading that an AI key would give. ``read_alone`` are
+    read on this computer only, on purpose (a file of several invoices, a scanned expense
+    claim form), so an AI key would not change them, and they are the ones to check by eye.
+    """
+    once = sorted([*single_readings, *read_alone])
+    if not once:
+        return None
+    detail = "Files: " + ", ".join(once) + ". Their arithmetic was still checked."
+    if read_alone:
+        one = len(read_alone) == 1
+        detail += (f" {', '.join(sorted(read_alone))} {'is' if one else 'are'} read on this computer only, on purpose, "
+                   f"and an AI key would not give {'it' if one else 'them'} a second reading: a file holding several "
+                   "invoices is read invoice by invoice, and an expense claim from its form.")
+    advice = []
+    if single_readings:
+        advice.append("Run again with the AI key in place for a second reading and for any handwriting.")
+    if read_alone:
+        advice.append(f"Check {'that file' if len(read_alone) == 1 else 'those files'} against the paper.")
+    return Finding(
+        rule="single_reading", family="inputs", scope="month", severity="info",
+        identity=f"single_reading:{period_end}",
+        # File names without their folders: the same files in a differently named folder are the same facts.
+        facts={"files": ",".join(sorted(name.replace("\\", "/").rsplit("/", 1)[-1] for name in once))},
+        title=f"{len(once)} scan(s) or photo(s) were read once only, with no AI second reading",
+        detail=detail,
+        suggestion=" ".join(advice),
+    )
 
 
 # --------------------------------------------------------------------------- helpers
 
 
 _REFERENCE = re.compile(r"\b([A-Z]{1,5}-?[A-Z]{0,3}-?\d{3,}[A-Z0-9]*)\b")
+
+
+def _same_supplier(a: str | None, b: str | None) -> bool:
+    """The same vendor, however the two names are written (a ledger payee may be shortened)."""
+    return same_vendor(a, b) or payee_score(a or "", b or "") >= 0.5 or payee_score(b or "", a or "") >= 0.5
 
 
 def _against_vendor_statements(documents: list[InvoiceDoc], payables: Payables) -> list[Finding]:
@@ -349,11 +380,14 @@ def _against_vendor_statements(documents: list[InvoiceDoc], payables: Payables) 
     show as paid that the vendor still shows as owing (a payment that never arrived).
     """
     findings: list[Finding] = []
-    ours = {norm_number(r.number): r for r in payables.records + payables.set_aside if r.number}
-    opening = {norm_number(item.number): item for item in payables.opening}
+    records = payables.records + payables.set_aside
     for doc in documents:
         if doc.kind != "statement_of_account" or not doc.vendor:
             continue
+        # This vendor's invoices only. Numbers repeat between vendors ("1001"): another vendor's
+        # paid invoice of the same number would read as a payment this vendor never received.
+        ours = {norm_number(r.number): r for r in records if r.number and _same_supplier(r.vendor, doc.vendor)}
+        opening = {norm_number(item.number): item for item in payables.opening if _same_supplier(item.vendor, doc.vendor)}
         charged: dict[str, tuple[str, Decimal]] = {}
         settled: set[str] = set()
         for line in doc.lines:

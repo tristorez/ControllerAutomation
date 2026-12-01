@@ -184,7 +184,10 @@ def _share_in_ledger(statement: BankStatement, ledger: Ledger, account: str) -> 
     ``None`` when the statement plainly belongs elsewhere: it has a fair number of lines, the
     ledger account has a fair number of entries, and almost none of them agree. A real
     statement shares most of its amounts with its own account, even with a page missing or
-    a month of unbooked items; another account's shares next to none.
+    a month of unbooked items; another account's shares next to none. Not, though, when the
+    statement opens at the account's own opening balance, to the cent and not nil: that ties
+    it to the account whatever its lines are (deposits the ledger books gross, say, while the
+    bank pays them in net of fees).
     """
     lines = [line for line in statement.lines if not line.carried_from]
     if not lines:
@@ -199,7 +202,8 @@ def _share_in_ledger(statement: BankStatement, ledger: Ledger, account: str) -> 
             left[line.amount] -= 1
             hits += 1
     share = hits / len(lines)
-    if len(lines) >= 5 and len(entries) >= 5 and share < 0.1:
+    opens_alike = bool(statement.opening) and ledger.opening_balances.get(account) == statement.opening
+    if len(lines) >= 5 and len(entries) >= 5 and share < 0.1 and not opens_alike:
         return None
     return share
 

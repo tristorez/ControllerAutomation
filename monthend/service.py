@@ -427,6 +427,12 @@ def save_switch(name: str, on: bool) -> Path:
     return save_setting(name, "1" if on else "0")
 
 
+def _setting_name(line: str) -> str:
+    """The name a settings line sets: "NAME=value", or "export NAME=value" as a shell writes it."""
+    name = line.split("=", 1)[0].strip()
+    return name[len("export "):].strip() if name.startswith("export ") else name
+
+
 def save_setting(name: str, value: str) -> Path:
     """Write one setting to this computer's settings file for the tool, keeping every other line in it.
 
@@ -441,7 +447,7 @@ def save_setting(name: str, value: str) -> Path:
     # The first time, an earlier version's file (in the tool's folder) is carried across whole.
     start = path if path.exists() or os.environ.get("MONTHEND_SETTINGS_FOLDER", "").strip() else OLD_SETTINGS
     lines = start.read_text(encoding="utf-8").splitlines() if start.exists() else []
-    lines = [line for line in lines if line.split("=", 1)[0].strip() != name]
+    lines = [line for line in lines if _setting_name(line) != name]
     lines.append(f"{name}={value}")
     path.parent.mkdir(parents=True, exist_ok=True)
     write_private(path, "\n".join(lines) + "\n")

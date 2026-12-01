@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 from ..models import Finding, InvoiceDoc, InvoiceLine, Ledger, LedgerLine, SourceRef, SuggestedEntry
 from ..dates import month_key, month_label, parse_date
 from ..money import ZERO, fmt
-from ..names import payee_score, same_vendor, vendor_key
+from ..names import payee_score, same_vendor, vendor_key, words
 from ..profile import Profile, account_label
 from .bank import AccountRec, Cleared
 
@@ -745,6 +745,33 @@ def _entered_again(doc: InvoiceDoc, posting: Posting, record: InvoiceRecord, awa
     return None
 
 
+# Words in a claimant's name that say nothing about who they are, and particles too short to say much alone.
+_TITLE_WORDS = {"DR", "DVM", "MR", "MRS", "MS", "MISS", "PROF", "EMPLOYEE", "STAFF"}
+_NAME_PARTICLES = {"DE", "LA", "LE", "DA", "DI", "DU", "EL", "AL", "ST"}
+
+
+def _name_words(text: str | None) -> set[str]:
+    """The words of a person's name, two letters or more ("Wu"), also with apostrophes and hyphens closed up:
+    "O'Neil" gives ONEIL as well as NEIL, as a bank or a ledger may write it."""
+    closed = re.sub(r"['\u2019`-]", "", text or "")
+    return {word for word in [*words(text), *words(closed)]
+            if len(word) >= 2 and word not in _TITLE_WORDS and word not in _NAME_PARTICLES}
+
+
+def _claimants_payment(doc: InvoiceDoc, posting: Posting) -> bool:
+    """A payment that can be an employee's expense claim.
+
+    Dana pays the employee under whatever name she gives them ("Dr. A. Patel" for "Dr. Amrita
+    Patel, DVM"), so a shared name word is enough; or she books it as a claim or a
+    reimbursement. A payment of the same amount to anyone else is not the claim: a round
+    amount paid to a vendor would otherwise be taken for it, and that vendor's invoice then
+    reported missing from the ledger.
+    """
+    if _name_words(doc.vendor) & _name_words(posting.payee):
+        return True
+    return bool(re.search(r"\b(expense|claim|reimburs)", f"{posting.payee} {posting.memo}", re.IGNORECASE))
+
+
 def _paid_straight_from_bank(docs: list[InvoiceDoc], links: dict[str, Posting], ledger: Ledger, profile: Profile,
                              cleared: dict[str, Cleared]) -> dict[str, tuple[Posting, Allocation]]:
     """Invoices the ledger never put through accounts payable: one entry debits the expense and credits the bank.
@@ -788,9 +815,8 @@ def _paid_straight_from_bank(docs: list[InvoiceDoc], links: dict[str, Posting], 
         if not options and doc.date is not None:
             options = [(posting, legs) for posting, legs in free
                        if -5 <= (posting.date - doc.date).days <= 45
-                       # An employee's claim is paid to the employee under whatever name Dana gives them.
-                       and (doc.kind == "expense_claim" or same_vendor(doc.vendor, posting.payee)
-                            or payee_score(doc.vendor, posting.payee) >= 0.5)]
+                       and ((doc.kind == "expense_claim" and _claimants_payment(doc, posting))
+                            or same_vendor(doc.vendor, posting.payee) or payee_score(doc.vendor, posting.payee) >= 0.5)]
         if len(options) != 1:
             continue
         posting, legs = options[0]

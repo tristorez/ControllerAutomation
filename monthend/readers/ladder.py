@@ -45,6 +45,7 @@ class Readings:
     ai_seconds: float = 0.0
     ai_failures: list[str] = field(default_factory=list)
     single_readings: list[str] = field(default_factory=list)   # image documents with no second reading
+    read_alone: list[str] = field(default_factory=list)        # scans read once on purpose: an AI key would not change it
 
 
 def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache, customer: str = "",
@@ -77,13 +78,13 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
 
     # ---- 2. which documents get an AI reading
     wanted: list[tuple[str, Item]] = []
+    read_here: set[str] = set()       # left to the local reading on purpose, not for want of an AI reading
     for item in invoice_items:
-        reading = local[item.name]
-        image_only = item.read_by != "text"
-        if item.name in more:
-            continue       # an AI reading of the whole file would run its invoices together; each is read on its own
-        if image_only or reading is None or reading.problems:
+        ask = ask_ai_about(local[item.name], image_only=item.read_by != "text", several=item.name in more)
+        if ask == "yes":
             wanted.append(("invoice", item))
+        elif ask == "never":
+            read_here.add(item.name)
     wanted += [("contract", item) for item in contract_items]
 
     ai_invoices: dict[str, InvoiceDoc] = {}
@@ -178,7 +179,16 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
             ))
             continue
         if image_only and item.name not in ai_invoices:
-            out.single_readings.append(item.name)
+            # Read once either way. A file of several invoices, or a scanned expense claim form, is
+            # read here on purpose, so an AI key would not give it a second reading; a claim whose
+            # form is typed was read from its typed form.
+            if item.name in more or (item.name in read_here and not item.read_by.startswith("text")):
+                out.read_alone.append(item.name)
+            elif item.name not in read_here:
+                out.single_readings.append(item.name)
+        if document.kind == "expense_claim":
+            document.reading_note = ("The claim form was read on this computer; the receipts behind it are its "
+                                     "evidence, not more spending.")
         if item.name in more:
             document.reading_note = (document.reading_note + " " if document.reading_note else "") + (
                 f"One of {len(more[item.name]) + 1} invoices in {item.name}, read on its own.")
@@ -222,6 +232,25 @@ BOTH_SWITCHED_OFF = ("A scan or photo. Text recognition on this computer and the
 
 def _same(a, b) -> bool:
     return a == b or (a is None and b is None)
+
+
+def ask_ai_about(reading: InvoiceDoc | None, image_only: bool, several: bool) -> str:
+    """Whether a document goes to the AI reader: "yes"; "no" (its local reading needs nothing more);
+    or "never" (it is read here on purpose, so it is not one that missed a second reading).
+
+    A file holding several invoices is never sent whole: an AI reading would run its invoices
+    together, so each is read on its own. Nor is an expense claim: its form is what is read,
+    the receipts behind it are its evidence, and the AI reader has no expense claims, so its
+    reading would replace the claim and its list of missing receipts. A typed paper whose
+    heading says it is not a bill (a statement of account, a reminder, a quote, a receipt, a
+    letter) is not sent either: the invoice checks that would send it do not apply to it, and
+    the AI reading would take its place.
+    """
+    if several or (reading is not None and reading.kind == "expense_claim"):
+        return "never"
+    if reading is not None and not image_only and reading.kind not in {"invoice", "credit_note"}:
+        return "no"
+    return "yes" if image_only or reading is None or reading.problems else "no"
 
 
 def settle_invoice(local: InvoiceDoc | None, ai: InvoiceDoc | None, image_only: bool,
