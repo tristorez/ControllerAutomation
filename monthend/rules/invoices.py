@@ -234,7 +234,8 @@ def invoice_findings(
         findings.append(Finding(
             rule="single_reading", family="inputs", scope="month", severity="info",
             identity=f"single_reading:{ledger.period_end}",
-            facts={"files": ",".join(sorted(single_readings))},
+            # File names without their folders: the same files in a differently named folder are the same facts.
+            facts={"files": ",".join(sorted(name.replace("\\", "/").rsplit("/", 1)[-1] for name in single_readings))},
             title=f"{len(single_readings)} scan(s) or photo(s) were read once only, with no AI second reading",
             detail="Files: " + ", ".join(sorted(single_readings)) + ". Their arithmetic was still checked.",
             suggestion="Run again with the AI key in place for a second reading and for any handwriting.",

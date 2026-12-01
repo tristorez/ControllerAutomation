@@ -138,9 +138,14 @@ class Snapshot(BaseModel):
     findings: list[FindingMemo] = Field(default_factory=list)
 
     def fingerprint(self) -> str:
-        """A hash of everything the next month depends on. The time it was made is left out, so
-        re-running a month on the same files gives the same fingerprint."""
-        payload = self.model_dump(mode="json", exclude={"made_at"})
+        """A hash of everything the next month depends on.
+
+        The time it was made and the list of input files are left out. So re-running a month
+        gives the same fingerprint however the same files arrive: from a folder, from a zip, or
+        uploaded under another folder name. A later month is stale only when what it carried
+        forward has changed.
+        """
+        payload = self.model_dump(mode="json", exclude={"made_at", "input_hashes"})
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 

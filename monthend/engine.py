@@ -259,7 +259,7 @@ def _read_the_ledger(inventory: Inventory, result: MonthResult) -> Ledger:
     for other_item, _ in ledgers[1:]:
         result.findings.append(Finding(
             rule="extra_ledger_export", family="inputs", scope="month",
-            identity=f"extra_ledger_export:{other_item.name}",
+            identity=f"extra_ledger_export:{other_item.sha[:16] or other_item.name}",
             title=f"A second ledger export was found and not used: {other_item.name}",
             detail=f"The month was run from {item.name}, which has more entries.",
             sources=[SourceRef(kind="file", file=other_item.name)],
@@ -282,7 +282,7 @@ def _read_statements(inventory: Inventory, ledger: Ledger, result: MonthResult) 
         except Exception as error:
             result.findings.append(Finding(
                 rule="statement_unreadable", family="inputs", scope="month",
-                identity=f"statement_unreadable:{item.name}",
+                identity=f"statement_unreadable:{item.sha[:16] or item.name}",
                 title=f"A bank statement could not be read: {item.name}",
                 detail=str(error), sources=[SourceRef(kind="file", file=item.name)],
             ))
@@ -360,7 +360,7 @@ def _read_workbook(inventory: Inventory, ledger: Ledger, result: MonthResult) ->
             workbook = read_workbook(item.path, item.name, month_start=ledger.period_start)
         except Exception as error:
             result.findings.append(Finding(
-                rule="workbook_unreadable", family="inputs", scope="month", identity=f"workbook_unreadable:{item.name}",
+                rule="workbook_unreadable", family="inputs", scope="month", identity=f"workbook_unreadable:{item.sha[:16] or item.name}",
                 title=f"The tracking workbook could not be read: {item.name}", detail=str(error),
                 sources=[SourceRef(kind="file", file=item.name)],
             ))

@@ -110,7 +110,7 @@ the month's files ─► intake ─► readers ─► self-checks ─► linking
 | `monthend/memory.py` | What is remembered between months, behind one storage interface. |
 | `monthend/outputs/` | The workbook, the PDF, the page previews. |
 | `app/ui.py` | The web app's screens. |
-| `tests/` | 116 tests. September is the golden month; `make_october.py` builds a second month with the situations a second month brings. |
+| `tests/` | 117 tests. September is the golden month; `make_october.py` builds a second month with the situations a second month brings. |
 | `docs/` | [`HANDOVER.md`](docs/HANDOVER.md) for Dana, [`ASSUMPTIONS.md`](docs/ASSUMPTIONS.md), [`HOSTING.md`](docs/HOSTING.md). |
 | `September_2026_Lakeshore/` | The month's files, as received. |
 

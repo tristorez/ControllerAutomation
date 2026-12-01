@@ -286,3 +286,51 @@ def test_a_month_with_nothing_behind_it_says_so_and_the_next_one_does_not(rehear
     assert len(first) == 1 and first[0].severity == "info"
     assert "run that month on this computer first" in first[0].detail
     assert not [f for f in rehearsal.october.findings if f.rule == "no_earlier_month"]
+
+
+def test_a_month_uploaded_as_a_zip_or_as_loose_files_gives_the_same_answer(rehearsal, figures, tmp_path):
+    """How the month arrives must not matter: a folder on disk, a zip, or files dropped in the browser."""
+    import io
+    import shutil
+    import zipfile
+
+    from monthend import service
+
+    folder, _ = figures
+    files = sorted(path for path in folder.rglob("*") if path.is_file())
+
+    def fresh_copy(name):
+        copy = tmp_path / name
+        shutil.copytree(rehearsal.settings.workspace, copy)
+        return dataclasses_replace(rehearsal.settings, workspace=copy)
+
+    # 1. One zip, as the browser would hand it over.
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for path in files:
+            archive.write(path, f"October close/{path.relative_to(folder).as_posix()}")
+    settings = fresh_copy("zip")
+    run_id, source = service.stash_uploads(settings, [("October close.zip", buffer.getvalue())])
+    assert source.suffix == ".zip"
+    zipped, written = service.run_now(settings, source, run_id=run_id)
+    assert zipped.snapshot_hash == rehearsal.october.snapshot_hash and "workbook" in written
+
+    # 2. Loose files with Windows-style folder names, two of them sharing a file name.
+    settings = fresh_copy("loose")
+    uploads = [(str(path.relative_to(folder)).replace("/", "\\"), path.read_bytes()) for path in files]
+    uploads.append(("copy\\" + files[0].name, files[0].read_bytes()))      # the same file twice, in another folder
+    uploads.append(("..\\..\\outside.txt", b"a name that tries to leave the folder"))
+    run_id, source = service.stash_uploads(settings, uploads)
+    assert source.is_dir() and (source / "bills").is_dir()
+    assert not (source.parent.parent / "outside.txt").exists() and (source / "outside.txt").exists()
+    loose = service.run_now(settings, source, run_id=run_id)[0]
+    assert all(account.reconciled for account in loose.accounts)
+    assert loose.report.report_spend == rehearsal.october.report.report_spend
+    assert [f.identity for f in loose.report.exceptions] == [f.identity for f in rehearsal.october.report.exceptions]
+    assert len(loose.payables.records) == len(rehearsal.october.payables.records)     # the repeated file is not counted twice
+
+
+def dataclasses_replace(settings, **changes):
+    import dataclasses
+
+    return dataclasses.replace(settings, **changes)
