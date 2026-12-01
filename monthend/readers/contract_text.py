@@ -28,6 +28,26 @@ _APPLIES_FROM = re.compile(
     re.IGNORECASE,
 )
 _SIGNED = re.compile(r"signed\s+(?:by\s+both\s+parties\s+)?on\s+(.{0,40})", re.IGNORECASE)
+# 'replacing $385.00 with $410.00 per month', 'increased from $385.00 to $410.00': the new price is the second.
+_NEW_PRICE = re.compile(
+    r"(?:replac\w*\s+\$\s?[\d,]+(?:\.\d{2})?(?:\s+(?:per|a)\s+month)?\s+with"
+    r"|(?:increas|chang|amend|rais)\w*\s+(?:from\s+\$\s?[\d,]+(?:\.\d{2})?\s+)?to)\s+\$\s?([\d,]+(?:\.\d{2})?)",
+    re.IGNORECASE)
+# A signature block opens 'For the Contractor:'; the line it is signed on carries a mark of
+# signing ('/s/ R. Delgado', an e-signature stamp). A blank line, or a name printed under one,
+# is not a signature.
+_BLOCK_START = re.compile(r"^\s*For\s+the\s+([A-Z][A-Za-z]+)\s*:\s*(.*)$")
+_OPENING = re.compile(r"For\s+the\s+([A-Z][A-Za-z]+)\s*:")
+# A mark of signing followed by a name: '/s/ ____' with only a rule after it is a place to sign.
+_SIGNATURE_MARK = re.compile(
+    r"(?:^|\s)/s/\s*[A-Za-z]"
+    r"|\b(?:docusigned by|signed electronically by|electronically signed by|digitally signed by)\s*:?\s*[A-Za-z]",
+    re.IGNORECASE)
+# One party's place on a line of signatures side by side: a signature, or a blank rule.
+_SLOT = re.compile(r"/s/\s*[A-Za-z][^/_]*|(?:docusigned by|signed electronically by|electronically signed by|"
+                   r"digitally signed by)\s*:?\s*[A-Za-z][^/_]*|/s/\s*_{2,}|_{3,}", re.IGNORECASE)
+_DATE_VALUE = re.compile(r"\bDate\s*:\s*((?:[A-Za-z]+\.? \d{1,2},? \d{4})|(?:\d{4}-\d{1,2}-\d{1,2})|(?:\d{1,2}/\d{1,2}/\d{2,4}))")
+_DATE_LABEL = re.compile(r"\bDate\s*:\s*(.+)$")
 _AMENDMENT_HEADING = re.compile(r"amend(?:ment|ing)", re.IGNORECASE)
 _NUMBER_WORDS = {
     "twelve": 12, "eighteen": 18, "twenty-four": 24, "thirty-six": 36, "forty-eight": 48, "sixty": 60,
@@ -54,14 +74,18 @@ def read_contract_text(pages: list[Page], file: str, sha: str = "", customer_hin
     for number, text in enumerate(texts, 1):
         lines = [line.strip() for line in text.splitlines() if line.strip()]
         heading = next((line for line in lines[:3] if line.isupper() or _AMENDMENT_HEADING.search(line)), lines[0] if lines else "")
+        # A vendor's letterhead may sit above the heading of an amendment sent on its own.
+        titled = next((line for line in lines[:3] if len(line) <= 80 and _AMENDMENT_HEADING.search(line)
+                       and (line.isupper() or re.match(r"^(?:amendment|lease amending|amending)\b", line, re.IGNORECASE))), None)
         # An amendment usually follows its agreement in the same file. One sent as a file of its
         # own opens with its heading as the very first line: it is an amendment all the same.
         # (Only the first line counts there: "may be amended only in writing" further down
         # the first page of an agreement does not make the agreement an amendment.)
-        alone = number == 1 and bool(lines) and len(lines[0]) <= 80 and bool(_AMENDMENT_HEADING.search(lines[0]))
+        alone = number == 1 and bool(lines) and (
+            (len(lines[0]) <= 80 and bool(_AMENDMENT_HEADING.search(lines[0]))) or titled is not None)
         is_amendment = (bool(_AMENDMENT_HEADING.search(heading)) and number > 1) or alone
         if alone:
-            heading = lines[0]
+            heading = lines[0] if _AMENDMENT_HEADING.search(lines[0]) else titled
         if is_amendment or not sections:
             label = _tidy_label(heading) if is_amendment else "Original agreement"
             sections.append((label, number, text))
@@ -71,7 +95,8 @@ def read_contract_text(pages: list[Page], file: str, sha: str = "", customer_hin
 
     for label, page, text in sections:
         body = re.sub(r"\s+", " ", text)
-        amounts = _PER_MONTH.findall(body) or _MONTHLY.findall(body)
+        amounts = ((_NEW_PRICE.findall(body) if label != "Original agreement" else [])
+                   or _PER_MONTH.findall(body) or _MONTHLY.findall(body))
         if not amounts:
             continue
         amount = parse_money(amounts[0])
@@ -87,9 +112,13 @@ def read_contract_text(pages: list[Page], file: str, sha: str = "", customer_hin
             contract.problems.append(f"{label}: the monthly amount or the date it applies from could not be read.")
             continue
         signed = _SIGNED.search(body)
+        signed_on, note = None, ""
+        if signed:
+            signed_on = parse_date(signed.group(1))
+        elif label != "Original agreement":
+            signed_on, note = _signature_blocks(text)      # an amendment counts only once both parties have signed
         contract.terms.append(ContractTerm(
-            amount=amount, effective=effective, label=label, page=page,
-            signed_on=parse_date(signed.group(1)) if signed else None,
+            amount=amount, effective=effective, label=label, page=page, signed_on=signed_on, note=note,
         ))
 
     sentences = re.split(r"(?<=[.;])\s+", flat)
@@ -122,6 +151,82 @@ def read_contract_text(pages: list[Page], file: str, sha: str = "", customer_hin
     if not contract.vendor:
         contract.problems.append("The vendor's name could not be read from this contract.")
     return contract
+
+
+def _signature_blocks(text: str):
+    """(date signed, what is missing) from the 'For the X:' blocks at the foot of an amendment.
+
+    Each block is judged on its own lines only: the line it is signed on (the rest of the
+    'For the X:' line, or the line under it) and at most two more, stopping at the next block
+    or a blank line. A block is signed only when that signature line carries a mark of
+    signing. Its date counts only from a 'Date:' label in its own lines, and only when the
+    block is signed. So a date typed beside a blank line, a covering letter's date further
+    down, or 'dated' in a sentence can never make an unsigned paper look signed.
+
+    Signed by every party and every signature dated: the later date. Otherwise no date, and
+    the reason: the commonest case is the vendor's copy sent for countersigning.
+    """
+    lines = [line.strip() for line in text.splitlines()]
+    blocks: list[tuple[str, bool, object]] = []
+    for index, line in enumerate(lines):
+        opening = _BLOCK_START.match(line)
+        if not opening:
+            continue
+        side_by_side = [m.group(1).lower() for m in _OPENING.finditer(line)]
+        if len(side_by_side) > 1:
+            blocks += _blocks_side_by_side(side_by_side, lines[index + 1:index + 4])
+            continue
+        party, rest = opening.group(1).lower(), opening.group(2).strip()
+        own: list[str] = []
+        for below in lines[index + 1:index + 4]:
+            if not below or _BLOCK_START.match(below):
+                break
+            own.append(below)
+        signature_line = rest or (own.pop(0) if own else "")
+        signed = bool(_SIGNATURE_MARK.search(signature_line))
+        when = None
+        if signed:
+            for candidate in [signature_line] + own:
+                if label := _DATE_LABEL.search(candidate):
+                    when = parse_date(label.group(1))
+                    break
+        blocks.append((party, signed, when))
+    if len(blocks) < 2:
+        return None, ""
+    signed = [party for party, has, _ in blocks if has]
+    unsigned = [party for party, has, _ in blocks if not has]
+    if unsigned:
+        lines_blank = " and ".join(f"the {party}'s" for party in unsigned) + (
+            " signature lines are blank." if len(unsigned) > 1 else " signature line is blank.")
+        if not signed:
+            return None, f"Neither party has signed: {lines_blank}"
+        return None, f"Signed by {' and '.join(f'the {party}' for party in signed)} only; {lines_blank}"
+    dates = [when for _, _, when in blocks if when]
+    if len(dates) < len(blocks):
+        return None, "Every party has signed, but not every signature is dated."
+    return max(dates), ""
+
+
+def _blocks_side_by_side(parties: list[str], below: list[str]) -> list[tuple[str, bool, object]]:
+    """Signature blocks laid out in columns: 'For the Contractor: For the Client:' on one line.
+
+    The text runs the columns together, left to right, so the line under the openings is cut
+    into one place per party, in the same order: a signature, or a blank rule. When the places
+    cannot be told apart, nobody is taken to have signed. Dates are read in the same order from
+    the 'Date:' labels of the next lines.
+    """
+    own: list[str] = []
+    for line in below:
+        if not line or _BLOCK_START.match(line):
+            break
+        own.append(line)
+    slots = _SLOT.findall(own[0]) if own else []
+    if len(slots) != len(parties):
+        return [(party, False, None) for party in parties]
+    dates = [parse_date(m.group(1)) for line in own for m in _DATE_VALUE.finditer(line)]
+    dates = dates if len(dates) == len(parties) else [None] * len(parties)
+    return [(party, bool(_SIGNATURE_MARK.search(" " + slot)), when if _SIGNATURE_MARK.search(" " + slot) else None)
+            for party, slot, when in zip(parties, slots, dates)]
 
 
 def _tidy_label(heading: str) -> str:

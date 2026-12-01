@@ -127,7 +127,8 @@ def test_files_are_classified_whatever_they_are_called(october):
 def test_no_contracts_and_no_workbook_came_with_the_month(october):
     # Both come from the clinic's memory: the five contracts, and the layout Dana's report uses.
     assert len(october.contracts) == 5
-    assert all("Carried from an earlier month" in c.reading_note for c in october.contracts)
+    # MedWaste comes with this month's unsigned amendment added to it; the contract itself is still the remembered one.
+    assert all("carried from an earlier month" in c.reading_note.lower() for c in october.contracts)
     assert [row.vendor for row in october.report.contract_rows][0] == "PawPrint Practice Software Ltd."
     assert [row.code for row in october.report.category_rows][:3] == ["5010", "5020", "5030"]
 
