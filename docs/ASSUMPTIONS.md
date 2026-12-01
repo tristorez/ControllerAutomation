@@ -1,9 +1,8 @@
 # Assumptions
 
 Where the files or the brief did not settle a question, I made the call below and kept going.
-Each one says what would change it. I put some of them to Dana and Marcus by email: those
-marked **Asked Marcus** hold until he answers, and **Dana answered** or **Marcus answered**
-records a reply.
+Each one says what would change it. I put some of them to Dana and Marcus by email, and
+**Dana answered** or **Marcus answered** records their reply.
 
 ## About the numbers on the report
 
@@ -73,15 +72,16 @@ records a reply.
     system, same workbook. The tool reads all of that from the files rather than assuming it,
     but only Lakeshore's files have been seen. The first month for each new clinic is a pilot.
 17. **The tool never posts to the ledger.** It suggests entries; Dana books them.
-18. **The AI reading stays on for these test files until Marcus chooses.** The tool reads every
-    file on the computer first. It also sends these to an AI service (Anthropic) for a second
-    reading: every contract, scanned and photographed invoices, a typed invoice the computer
-    cannot read cleanly, and a scanned bank statement whose own reading does not add up. That
-    is about 25 cents a clinic a month, under Anthropic's commercial terms, which do not allow
-    training on what is sent. **Asked Marcus** whether real documents may go, or whether
-    everything stays on Dana's computer (the "AI reader" switch on the Set up page). The
-    fund's own rules on AI providers would decide it. The brief says these files are made up,
-    so the AI reading stays on for them; nothing real goes through it until he has chosen.
+18. **The AI reading stays on for these test files.** The tool reads every file on the computer
+    first. It also sends these to an AI service (Anthropic) for a second reading: every
+    contract, scanned and photographed invoices, a typed invoice the computer cannot read
+    cleanly, and a scanned bank statement whose own reading does not add up. That is about 25
+    cents a clinic a month, under Anthropic's commercial terms, which do not allow training on
+    what is sent. **Marcus answered** that "these are made up, so send what you need. Tell me
+    on the call what you'd do with real ones." For real documents the choice stays his, made
+    on the call: send them, or keep everything on Dana's computer (the "AI reader" switch on
+    the Set up page). The fund's own rules on AI providers would decide it. Nothing real goes
+    through it until then.
 
 ## About carrying one month into the next
 
