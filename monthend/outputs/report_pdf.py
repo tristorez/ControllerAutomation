@@ -36,7 +36,8 @@ _GREY = colors.HexColor("#667085")
 _WIDTH = 10.1   # inches across the page between the margins; every table spans exactly this
 
 # (body font size, most exceptions shown): tried in order until the report fits on one page.
-_FITS = [(8.0, 99), (7.5, 99), (7.0, 99), (7.0, 12), (6.5, 12), (6.5, 9), (6.0, 9), (6.0, 6), (5.5, 6), (5.5, 4)]
+_FITS = [(8.0, 99), (7.5, 99), (7.25, 99), (7.0, 99), (7.0, 12), (6.75, 12), (6.5, 12), (6.5, 9), (6.0, 9), (6.0, 6),
+         (5.5, 6), (5.5, 4)]
 
 
 def write_report_pdf(result: MonthResult, out_dir: Path) -> Path:
@@ -100,7 +101,7 @@ def _build(result: MonthResult, size: float, most_exceptions: int) -> tuple[byte
             money(row.variance if row.variance is not None else None, flag=True) if row.variance else money(row.variance),
             money(row.paid), Paragraph(_clean(_short_source(row.source_text())), small), Paragraph(_clean(row.note), body),
         ])
-    story.append(_table(rows, [1.85, 0.95, 0.9, 0.95, 1.0, 2.4, 2.05], size))
+    story.append(_table(rows, [1.6, 0.9, 0.85, 0.9, 0.95, 2.55, 2.35], size))
     story.append(Spacer(1, 5))
 
     # ---- other spend by category
@@ -118,7 +119,7 @@ def _build(result: MonthResult, size: float, most_exceptions: int) -> tuple[byte
     rows.append([Paragraph("<b>Other spend</b>", body), money(other, bold=True), "", "", "", ""])
     rows.append([Paragraph("<b>Total vendor spend, with contract vendors</b>", body), money(report.report_spend, bold=True),
                  "", "", Paragraph("Ties to the ledger: see the Bridge tab of the workbook", small), ""])
-    story.append(_table(rows, [1.85, 0.95, 0.9, 1.5, 2.7, 2.2], size, total_rows=2))
+    story.append(_table(rows, [1.6, 0.9, 0.85, 1.7, 2.65, 2.4], size, total_rows=2))
     story.append(Spacer(1, 5))
 
     # ---- exceptions
