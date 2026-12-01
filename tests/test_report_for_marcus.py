@@ -174,3 +174,91 @@ def test_a_document_left_out_prints_its_reason_on_the_page(left_out):
             "A copy of FLS-03561; the vendor confirmed one delivery.") in linen.note
     assert "For information: Fresh Linen Service FLS-03567 (122.04) is left out of this month." in page
     assert "the vendor confirmed one delivery" in page
+
+
+def _tile(value: str, caption: str, color=None) -> tuple[str, str]:
+    return value, caption
+
+
+def test_the_operating_partners_items_are_never_cut_from_the_page():
+    """A heavy month shortens the list to fit the page, but only the controller's items go."""
+    def finding(rule: str, for_marcus: bool) -> Finding:
+        return Finding(rule=rule, family="contracts" if for_marcus else "bank", identity=rule, title=rule, for_marcus=for_marcus)
+
+    marcus = [finding(f"contract_{number}", True) for number in range(7)]
+    dana = [finding(f"bank_{number}", False) for number in range(30)]
+    report = SimpleNamespace(exceptions=marcus + dana)
+    assert report_pdf._shown(report, 4) == marcus                     # the tightest step shows 4; all 7 of his stay
+    assert report_pdf._shown(report, 9) == marcus + dana[:2]
+    # Only as a last resort, when even the smallest type cannot hold them, are his cut too.
+    assert report_pdf._shown(report, 4, keep_marcus=False) == marcus[:4]
+
+
+def test_a_renewal_letters_new_price_is_given_beside_its_notice_date():
+    """PawPrint renews unless told by Nov 1, and its letter says the renewal is at 1,780.00, not the 1,620.00 in force."""
+    notice = Finding(rule="contract_notice_date", family="contracts", severity="info", for_marcus=True,
+                     identity="contract_notice_date:pawprint:2026-11-01", facts={"deadline": "2026-11-01"},
+                     amount=D("1620.00"), title=("PawPrint Practice Software Ltd.: the current term ends Dec 31, 2026 and "
+                                                  "renews for 12 months unless notice is given by Nov 1, 2026"))
+    letter = Finding(rule="price_change_notice", family="contracts", for_marcus=True, amount=D("1780.00"),
+                     identity="price_change_notice:pawprint:1780.00",
+                     facts={"new": "1780.00", "from": "2027-01-01", "deadline": "2026-11-01"},
+                     title="PawPrint Practice Software Ltd.: a letter announces a new price of 1,780.00 a month from Jan 1, 2027")
+    value, caption = report_pdf._notice_tile(SimpleNamespace(notes=[notice], exceptions=[letter]), _tile, dt.date(2026, 10, 31))
+    assert value == "Nov 1, 2026"
+    assert caption == ("Last day to give notice: PawPrint Practice Software Ltd.'s term ends Dec 31, 2026 and renews for 12 "
+                       "months at 1,620.00 a month. Their letter puts it up to 1,780.00 a month from Jan 1, 2027.")
+
+
+def test_a_letters_own_deadline_is_a_notice_date_until_it_has_passed():
+    letter = Finding(rule="price_change_notice", family="contracts", for_marcus=True, amount=D("450.00"),
+                     identity="price_change_notice:medwaste:450.00",
+                     facts={"new": "450.00", "from": "2027-01-01", "deadline": "2026-11-30"},
+                     title="MedWaste Solutions Canada: a letter announces a new price of 450.00 a month from Jan 1, 2027")
+    report = SimpleNamespace(notes=[], exceptions=[letter])
+    value, caption = report_pdf._notice_tile(report, _tile, dt.date(2026, 10, 31))
+    assert value == "Nov 30, 2026"
+    assert "MedWaste Solutions Canada's letter puts the price up to 450.00 a month from Jan 1, 2027 unless notice" in caption
+    # Once the day has passed, the figure no longer offers it as a date to act by. The letter stays on the list.
+    assert report_pdf._notice_tile(report, _tile, dt.date(2026, 12, 31))[0] == "None"
+
+
+def test_a_contract_paper_that_could_not_be_applied_is_named_beside_its_vendor():
+    """An amendment only the vendor has signed changes nothing, but the operating partner sees that it is there."""
+    row = ContractRow(vendor="MedWaste Solutions Canada", contract_amount=D("385.00"), invoiced=D("410.00"),
+                      variance=D("25.00"), flag="price_rise",
+                      note="Price rise without a signed amendment: 25.00 a month above contract (300.00 a year if it continues).")
+    paper = Finding(rule="contract_document_without_terms", family="contracts", severity="info", scope="document",
+                    identity="contract_document_without_terms:medwaste:0123",
+                    title=("MedWaste Solutions Canada: MedWaste_Amendment_No1_signed.pdf is about this contract, but no signed "
+                           "price could be read from it, so the contract on file is unchanged"),
+                    sources=[SourceRef(kind="file", file="MedWaste_Amendment_No1_signed.pdf")])
+    report = SimpleNamespace(notes=[paper])
+    assert report_pdf._contract_note(row, report) == (
+        "Price rise without a signed amendment: 25.00 a month above contract (300.00 a year if it continues). "
+        "MedWaste_Amendment_No1_signed.pdf is in the folder, but no price signed by both parties could be read from it.")
+    assert report_pdf._variance(row).lower().startswith('<font color="#b42318">')        # still red
+    assert report_pdf._contract_note(ContractRow(vendor="CleanSlate Janitorial Services"), report) == ""
+
+
+def test_category_notes_read_as_sentences_when_the_totals_agree_or_there_is_no_invoice_number():
+    from monthend.readers.workbook import Category
+    from monthend.reconcile.payables import ExpenseLeg, Payables, Posting
+    from monthend.reconcile.report import _categories
+
+    # Quebec sales tax booked as recoverable: the ledger's expense is 41.90 short, but its total is the invoice's.
+    booked = Posting(entry="JE-4284", date=dt.date(2026, 10, 9), total=D("361.90"), tax=D("41.90"),
+                     expense=[ExpenseLeg(account="5010", name="Medical supplies", amount=D("320.00"))])
+    invoice = InvoiceRecord(key="laurier:fvl-2210", vendor="Fournitures Laurier", number="FVL-2210",
+                            doc_file="bills/FVL-2210.pdf", posting_entry="JE-4284", gl_accounts=["5010 Medical supplies"],
+                            subtotal=D("320.00"), other_tax=D("41.90"), total=D("361.90"), spend=D("361.90"))
+    # An expense claim has no invoice number; this one is split across two accounts.
+    claim = InvoiceRecord(key="patel:claim", vendor="Dr. A. Patel (employee)", doc_file="bills/claim.pdf",
+                          gl_accounts=["5010 Medical supplies", "6360 Office supplies"], subtotal=D("24.00"),
+                          total=D("24.00"), spend=D("24.00"))
+    rows = {row.code: row for row in _categories([Category(code="5010", name="Medical supplies")],
+                                                Payables(records=[invoice, claim], postings=[booked]), [])}
+    note = rows["5010"].note
+    assert "FVL-2210 is 41.90 too low in the ledger (entry JE-4284); this figure is from the invoice." in note
+    assert "with HST" not in note
+    assert "Dr. A. Patel (employee) is split across accounts in the ledger; shown here in full." in note

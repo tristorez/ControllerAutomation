@@ -204,13 +204,14 @@ def _categories(standard: list[Category], payables: Payables, findings: list[Fin
             if record.other_tax:
                 notes.append(f"Includes {fmt(record.other_tax)} of sales tax that is not recoverable.")
             if len(record.gl_accounts) > 1:
-                notes.append(f"{record.number} is split across accounts in the ledger; shown here in full.")
+                notes.append(f"{record.number or record.vendor} is split across accounts in the ledger; shown here in full.")
             posting = booked.get(record.posting_entry or "")
             if posting is not None and record.amounts_from == "document" and posting.spend != (record.spend or ZERO):
                 over = posting.spend - (record.spend or ZERO)
                 with_tax = posting.total - record.total if record.total is not None else None
-                both = (f" before HST, {fmt(abs(with_tax))} with HST" if with_tax is not None and abs(with_tax) != abs(over)
-                        else "")
+                # When the totals agree, only the split between expense and tax differs: there is no "with HST" gap to give.
+                both = (f" before HST, {fmt(abs(with_tax))} with HST"
+                        if with_tax is not None and with_tax != ZERO and abs(with_tax) != abs(over) else "")
                 notes.append(f"{record.number} is {fmt(abs(over))} {'too high' if over > 0 else 'too low'} in the "
                              f"ledger{both} (entry {posting.entry}); this figure is from the invoice.")
             if record.service_month and record.date and (record.service_month.year, record.service_month.month) != (

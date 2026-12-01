@@ -25,6 +25,7 @@ from reportlab.platypus import BaseDocTemplate, Frame, PageTemplate, Paragraph, 
 from ..dates import tidy
 from ..models import Finding, SourceRef
 from ..money import ZERO, fmt
+from ..names import same_vendor
 from ..reconcile.contracts import ABOVE_FLAGS, ContractRow
 from ..results import MonthResult
 
@@ -52,9 +53,14 @@ def write_report_pdf(result: MonthResult, out_dir: Path) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     clinic = "".join(ch for ch in (result.clinic.split()[0] if result.clinic else "Clinic") if ch.isalnum())
     path = out_dir / f"Vendor_Spend_Report_{clinic}_{result.month}.pdf"
-    data = b""
-    for size, most in _FITS:
-        data, pages = _build(result, size, most)
+    data, pages = b"", 0
+    # The operating partner's own items are never cut to make the page fit; the controller's are.
+    # Only if even the smallest type cannot hold all of his are they cut too, as a last resort.
+    for keep_marcus in (True, False):
+        for size, most in _FITS:
+            data, pages = _build(result, size, most, keep_marcus)
+            if pages == 1:
+                break
         if pages == 1:
             break
     try:
@@ -76,7 +82,15 @@ def _hex(color) -> str:
     return "#" + color.hexval()[2:]
 
 
-def _build(result: MonthResult, size: float, most_exceptions: int) -> tuple[bytes, int]:
+def _shown(report, most: int, keep_marcus: bool = True) -> list[Finding]:
+    """The exceptions that fit on the page: the first ``most``, but never fewer than all of the operating
+    partner's open items, which the list puts first."""
+    if keep_marcus:
+        most = max(most, sum(1 for finding in report.exceptions if finding.for_marcus and finding.status != "Resolved"))
+    return report.exceptions[:most]
+
+
+def _build(result: MonthResult, size: float, most_exceptions: int, keep_marcus: bool = True) -> tuple[bytes, int]:
     report = result.report
     body = ParagraphStyle("body", fontName="Helvetica", fontSize=size, leading=size * 1.25, textColor=_DARK)
     right = ParagraphStyle("right", parent=body, alignment=TA_RIGHT)
@@ -107,7 +121,8 @@ def _build(result: MonthResult, size: float, most_exceptions: int) -> tuple[byte
         rows.append([
             Paragraph(_clean(row.vendor), body), money(row.contract_amount), money(row.invoiced),
             Paragraph(_variance(row), right), money(row.paid),
-            Paragraph(_clean(_refs(row.sources, contract_file=row.contract_file)), small), Paragraph(_clean(row.note), body),
+            Paragraph(_clean(_refs(row.sources, contract_file=row.contract_file)), small),
+            Paragraph(_clean(_contract_note(row, report)), body),
         ])
     if report.contract_rows:
         rows.append([Paragraph("<b>Contract vendors</b>", body), "",
@@ -135,7 +150,7 @@ def _build(result: MonthResult, size: float, most_exceptions: int) -> tuple[byte
     story.append(Spacer(1, 5))
 
     # ---- exceptions, and the operating partner's items the page does not already show
-    shown = report.exceptions[:most_exceptions]
+    shown = _shown(report, most_exceptions, keep_marcus)
     story.append(Paragraph("Exceptions the controller needs to look at"
                            + (f" ({len(report.exceptions)})" if report.exceptions else ""), section))
     if not shown:
@@ -195,6 +210,22 @@ def _variance(row: ContractRow) -> str:
     return text
 
 
+def _contract_note(row: ContractRow, report) -> str:
+    """The row's note, and any paper about this vendor's contract in the folder that could not be applied.
+
+    A price change counts only once it is signed by both parties. When a paper about the contract
+    is in the folder but no such price could be read from it (an amendment only the vendor has
+    signed, say), the operating partner sees that it is there, beside the figure it would change.
+    """
+    note = row.note
+    for finding in report.notes:
+        if finding.rule != "contract_document_without_terms" or not same_vendor(finding.title.split(": ", 1)[0], row.vendor):
+            continue
+        paper = next((ref.file.rsplit("/", 1)[-1] for ref in finding.sources if ref.file), "A document about this contract")
+        note += f" {paper} is in the folder, but no price signed by both parties could be read from it."
+    return note.strip()
+
+
 def _exception_line(finding: Finding, style: ParagraphStyle, lead: str = "") -> Paragraph:
     """One line of the list: what was found, how the controller has it, and where it came from."""
     standing = ""
@@ -247,7 +278,7 @@ def _figures(result: MonthResult, size: float) -> Table:
         above = _above_contract(report)
         tiles.append((3.2, tile(f"{len(above)} of {len(report.contract_rows)}", _contract_caption(report),
                                  _RED if above else _GREEN)))
-    tiles.append((2.3, _notice_tile(report, tile)))
+    tiles.append((2.3, _notice_tile(report, tile, result.period_end)))
     if result.accounts:
         reconciled = sum(1 for account in result.accounts if account.reconciled)
         caveat = _statement_caveat(result, short=True)
@@ -313,32 +344,66 @@ _NOTICE = re.compile(r"^(?P<vendor>.+?): the current term ends (?P<end>.+?) and 
                      r"unless notice is given by (?P<deadline>.+)$")
 
 
-def _notice_tile(report, tile) -> list:
-    """The next date by which notice must be given on a contract, or none in the next 90 days."""
-    notices = sorted((finding for finding in report.notes if finding.rule == "contract_notice_date"),
-                     key=lambda finding: finding.facts.get("deadline", ""))
-    if not notices:
-        return tile("None", "No contract renewal or notice date in the next 90 days.")
-    first = notices[0]
+def _when(text: str | None) -> dt.date | None:
     try:
-        deadline = dt.date.fromisoformat(first.facts["deadline"])
-        value = f"{deadline:%b} {deadline.day}, {deadline.year}"
-    except (KeyError, ValueError):
-        value = "Due"
-    found = _NOTICE.match(first.title)
-    if found and found["what"].startswith("renews"):
-        caption = (f"Last day to give notice: {_clean(found['vendor'])}'s term ends {_clean(found['end'])} and "
-                   f"{found['what']}")
-    elif found:
-        caption = f"Last day to give notice: {_clean(found['vendor'])}'s term ends {_clean(found['end'])}"
-    else:
-        caption = _clean(first.title)
-    caption += f" at {fmt(first.amount)} a month." if first.amount else "."
-    later = [_NOTICE.match(finding.title) for finding in notices[1:]]
-    if later:
-        caption += " Also: " + "; ".join(f"{_clean(m['vendor'])} by {_clean(m['deadline'])}" if m else _clean(f.title)
-                                         for m, f in zip(later, notices[1:])) + "."
-    return tile(value, caption, _AMBER)
+        return dt.date.fromisoformat(text) if text else None
+    except ValueError:
+        return None
+
+
+def _day(date: dt.date) -> str:
+    return f"{date:%b} {date.day}, {date.year}"
+
+
+def _new_price(letter: Finding) -> str:
+    """What a vendor's letter says the price becomes, as "1,780.00 a month from Jan 1, 2027"; blank if it cannot say."""
+    try:
+        amount = Decimal(letter.facts.get("new", ""))
+    except ArithmeticError:
+        return ""
+    starts = _when(letter.facts.get("from"))
+    return f"{fmt(amount)} a month" + (f" from {_day(starts)}" if starts else "")
+
+
+def _notice_tile(report, tile, period_end: dt.date | None = None) -> list:
+    """The next date by which notice must be given on a contract, or none in the next 90 days.
+
+    A vendor's letter announcing a new price is a price rise with no signed amendment behind it.
+    Its new price is given beside the notice date it goes with, and a deadline the letter sets
+    itself counts as a notice date, unless it has already passed (it is on the list either way).
+    """
+    letters = [finding for finding in report.exceptions + report.notes if finding.rule == "price_change_notice"]
+    dated: list[tuple[dt.date | None, str, str]] = []          # (last day for notice, vendor, caption)
+    for notice in (finding for finding in report.notes if finding.rule == "contract_notice_date"):
+        found = _NOTICE.match(notice.title)
+        vendor = found["vendor"] if found else notice.title.split(": ", 1)[0]
+        if found and found["what"].startswith("renews"):
+            caption = f"Last day to give notice: {_clean(vendor)}'s term ends {_clean(found['end'])} and {found['what']}"
+        elif found:
+            caption = f"Last day to give notice: {_clean(vendor)}'s term ends {_clean(found['end'])}"
+        else:
+            caption = _clean(notice.title)
+        caption += f" at {fmt(notice.amount)} a month." if notice.amount else "."
+        letter = next((letter for letter in letters if same_vendor(letter.title.split(": ", 1)[0], vendor)), None)
+        if letter is not None and _new_price(letter):
+            caption += f" Their letter puts it up to {_new_price(letter)}."
+        dated.append((_when(notice.facts.get("deadline")), vendor, caption))
+    for letter in letters:
+        vendor = letter.title.split(": ", 1)[0]
+        deadline = _when(letter.facts.get("deadline"))
+        if (deadline is None or (period_end is not None and deadline < period_end)
+                or any(same_vendor(vendor, other) for _, other, _ in dated)):
+            continue
+        dated.append((deadline, vendor, f"Last day to give notice: {_clean(vendor)}'s letter puts the price up to "
+                                        f"{_new_price(letter) or 'a new amount'} unless notice is given."))
+    if not dated:
+        return tile("None", "No contract renewal or notice date in the next 90 days.")
+    dated.sort(key=lambda item: (item[0] is None, item[0] or dt.date.max))
+    first, _, caption = dated[0]
+    if len(dated) > 1:
+        caption += " Also: " + "; ".join(f"{_clean(vendor)} by {_day(date)}" if date else _clean(vendor)
+                                         for date, vendor, _ in dated[1:]) + "."
+    return tile(_day(first) if first else "Due", caption, _AMBER)
 
 
 def _table(rows: list[list], widths_in_inches: list[float], size: float, total_rows: int = 0,
