@@ -27,18 +27,20 @@ import tempfile
 import zipfile
 from collections import Counter
 from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
 import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # so `monthend` is found however this is started
 
 from monthend import __version__, service  # noqa: E402
-from monthend.dates import month_label  # noqa: E402
+from monthend.dates import month_key, month_label  # noqa: E402
 from monthend.intake import KIND_LABELS, is_system_file  # noqa: E402
 from monthend.models import SourceRef  # noqa: E402
 from monthend.money import fmt  # noqa: E402
+from monthend.names import slug  # noqa: E402
 from monthend.outputs import previews  # noqa: E402
-from monthend.readers.ledger import looks_like_ledger  # noqa: E402
+from monthend.readers.ledger import looks_like_ledger, read_ledger  # noqa: E402
 from monthend.readers.ocr import IMAGE_SUFFIXES  # noqa: E402
 from monthend.results import MonthResult  # noqa: E402
 from monthend.settings import PROJECT_ROOT, get_settings  # noqa: E402
@@ -104,6 +106,9 @@ h1 {font-size: 1.9rem !important;}
 [class*="st-key-step-current"] [data-testid="stIconMaterial"] {color: #ffffff !important; font-weight: 600;}
 [class*="st-key-step-done"] [data-testid="stIconMaterial"] {color: #1b7f3b !important;}
 [class*="st-key-step-todo"] [data-testid="stPageLink"] a p {color: #475467;}
+/* The other ways to give a month's files read as links */
+.st-key-other-ways button p, .st-key-other-ways button [data-testid="stIconMaterial"] {color: #1F4E79;}
+.st-key-other-ways button p {text-decoration: underline; text-underline-offset: 3px;}
 /* The exception on show */
 .st-key-current-exception {border: 1px solid #c7d4e5 !important; border-left: 6px solid #1F4E79 !important;
                            background: #fbfcfe; border-radius: 0.6rem;}
@@ -414,6 +419,26 @@ def stale_warning(result: MonthResult, key: str) -> None:
 # --------------------------------------------------------------------------- Step 1: Add the month's files
 
 
+# The ways to give the tool a month's files: the first is offered, the others are a click away.
+WAYS = {"folder": ("Upload a folder", ":material/drive_folder_upload:"),
+        "files": ("Upload files or a zip", ":material/upload_file:"),
+        "path": ("Type the folder's location", ":material/keyboard:")}
+
+
+class Found(NamedTuple):
+    """Whose month some files are, as their ledger export says: what a run of them is anchored on."""
+
+    file: str        # the ledger export
+    clinic: str      # as the export names it, e.g. "Lakeshore Clinic"
+    key: str         # where the tool keeps its memory of that clinic, e.g. "lakeshore-clinic"
+    month: str       # e.g. "2026-09"; "" when the export cannot be read
+    entries: int
+
+    @property
+    def label(self) -> str:
+        return _month_name(self.month)
+
+
 def run_page() -> None:
     if st.session_state.pop("just_ran", None):
         st.session_state["fresh_run"] = True
@@ -426,72 +451,47 @@ def run_page() -> None:
         return
 
     config = settings()
-    st.markdown("Give the tool this month's files. It reconciles the bank accounts, logs the invoices, checks the "
-                "contract vendors and fills in your workbook and the one-page report. Whatever it cannot settle by "
-                "itself comes to you as an exception, in step 2.")
-    if not service.list_months(config):
-        getting_started(config)
-    else:
-        unfinished(result)
+    remembered = service.list_months(config)
+    with st.container(width=860):
+        st.markdown("Give the tool everything that came in for the month, in one folder: the ledger export, the bank "
+                    "statements, the invoices. It reconciles, logs and checks them, and fills in your workbook and the "
+                    "report. Whatever it cannot settle comes to you in step 2.")
+        if remembered:
+            unfinished(result)
+            next_up(remembered, result)
+        offered = st.container()      # the first time: the month folders already here, drawn once the choice is known
 
-    left, right = st.columns([3, 2], gap="large")
-    with right:
-        with st.container(border=True):
-            st.markdown("**What to put in**")
-            st.markdown(
-                "- **The ledger export** (.xlsx or .csv). The one file the tool cannot do without.\n"
-                "- **The bank statements** for the month. Typed or scanned are both fine.\n"
-                "- **The invoices and bills**: PDFs, scans and phone photos.\n"
-                "- **Contracts and your tracking workbook**, only when they have changed. The tool remembers them "
-                "from last time.\n"
-                "- Anything else that came in, such as a cover email. It is shown for reference and changes no figure.")
-            st.caption("File names and folders do not matter: the tool looks inside each file to see what it is. "
-                       "Subfolders and zips are fine.")
-
-    with left:
-        st.subheader("Choose the month's files")
         source, uploads, problem = choose_files()
         names, sheets, unreadable = chosen_files(source, uploads)
         problem = problem or unreadable
+        if not remembered:
+            with offered:
+                already_here(config, primary=not (names or problem))
+        with st.expander("What goes in the folder?", icon=":material/help:"):
+            st.markdown(
+                "- **The ledger export** (.xlsx or .csv). The one file the tool cannot do without. It also says which "
+                "clinic and month the files are for.\n"
+                "- **The bank statements** for the month. Typed or scanned are both fine.\n"
+                "- **The invoices and bills**: PDFs, scans and phone photos.\n"
+                "- **Contracts and your tracking workbook**, only when they have changed. The tool remembers them from "
+                "last time.\n"
+                "- Anything else that came in, such as a cover email. It is shown for reference and changes no figure.")
+            st.caption("The tool looks inside each file to see what it is, so file names and subfolders do not matter. "
+                       "Zips are fine.")
         if problem:
             st.error(problem, icon=":material/error:")
         elif names:
-            summary = file_mix(names)
-            ledgers = ledger_exports(sheets)
-            if len(names) >= MOST_FILES:
-                st.warning(f"This folder holds more than {MOST_FILES:,} files, far more than a month's. Check that it is "
-                           "the month's folder and not, say, the whole Desktop.", icon=":material/warning:")
-            elif len(ledgers) == 1:
-                st.success(f"{summary}. The ledger export is {md(ledgers[0])}.", icon=":material/check_circle:")
-            elif ledgers:
-                st.success(f"{summary}. {len(ledgers)} ledger exports: {md(', '.join(ledgers))}. The one with the most "
-                           "entries is used, and the run says so.", icon=":material/check_circle:")
-            elif any(name.lower().endswith(".zip") for name in names):
-                st.info(f"{summary}. No ledger export is among the loose files; the run looks inside the zip for one.",
-                        icon=":material/info:")
-            else:
-                st.warning(f"{summary}. None of them is a ledger export: a spreadsheet (.xlsx or .csv) with Date, "
-                           "Account, Debit and Credit columns. The month cannot be run without one.",
-                           icon=":material/warning:")
-            with st.expander(f"See the {plural(len(names), 'file')}"):
-                st.text("\n".join(sorted(names)[:300]) + (f"\n... and {len(names) - 300} more" if len(names) > 300 else ""))
-
-        with st.expander("Options", icon=":material/tune:"):
-            use_ai = st.checkbox("Read scanned invoices, photos and contracts with AI as well as on this computer "
-                                 "(recommended)", value=config.api_key_present, disabled=not config.api_key_present,
-                                 key="use-ai", help=None if config.api_key_present else "Add an AI key on the Set up page first.")
-            refresh = st.checkbox("Read every file again, ignoring saved readings", value=False, key="refresh",
-                                  help="Only needed if a file was replaced by a different one with the same content.")
+            with st.container(border=True, key="chosen"):
+                found, runnable = read_back(names, sheets, remembered)
+                if st.button(f"Process {found.label}" if found else "Process the files", type="primary",
+                             icon=":material/play_arrow:", disabled=not runnable, key="run-month"):
+                    start(config, source, uploads)
+                if runnable:
+                    st.caption("The first time a month's files are processed, every document is read: allow a minute "
+                               "or two. Processing the same files again takes seconds.")
         if not config.api_key_present:
             st.caption(":material/info: No AI key is set, so scanned invoices, photos and contracts get one reading, on "
-                       "this computer, and the results say which ones. The key can be added on the **Set up** page.")
-
-        ready = (source is not None or bool(uploads)) and not problem
-        if st.button("Process the files", type="primary", icon=":material/play_arrow:", disabled=not ready, key="run-month"):
-            start(config, source, uploads, use_ai=use_ai, refresh=refresh)
-        st.caption("The first time a month's files are processed, every document is read: allow a minute or two. "
-                   "Processing the same files again takes seconds." if ready else
-                   "Choose the month's files above, then process them.")
+                       "this computer, and the results say which ones. A key can be added on the **Set up** page.")
 
 
 def unfinished(result: MonthResult | None) -> None:
@@ -503,70 +503,163 @@ def unfinished(result: MonthResult | None) -> None:
                  f"Continue with {result.month_label}", "exceptions", key="continue")
 
 
-def getting_started(config) -> None:
-    """The first time on a computer: what to do once, before the first month."""
-    with st.container(border=True):
-        st.markdown("#### Getting started on this computer")
-        key_line = (":green[:material/check_circle:] **The AI key is saved.** Scans and photos get a second reading."
-                    if config.api_key_present else
-                    "**Add the AI key** on the **Set up** page. It is optional: without it, scans and photos are read "
-                    "once, on this computer, and marked as such.")
-        st.markdown(
-            f"1. {key_line}\n"
-            "2. **Start with the earliest month.** On a new computer the tool remembers nothing, and each month "
-            "carries forward from the one before it: unpaid invoices, bank items not yet booked, your decisions. If "
-            "you are picking up from an earlier close, add that month's files first.\n"
-            "3. **Then add each month's files in order**, as they arrive.")
-        folders = starter_folders()
-        if folders:
-            st.markdown("Month folders beside the tool, earliest first:")
-            for index, folder in enumerate(folders):
-                with st.container(horizontal=True, vertical_alignment="center"):
-                    st.markdown(f":material/folder: **{md(folder.name)}**", width="content")
-                    # The Options below apply here too: their values are kept from the last pass.
-                    if st.button(f"Process {md(folder.name)}", key=f"starter-{folder.name}", icon=":material/play_arrow:",
-                                 type="primary" if index == 0 else "secondary"):
-                        start(config, folder, [], use_ai=st.session_state.get("use-ai", config.api_key_present),
-                              refresh=st.session_state.get("refresh", False))
+def next_up(remembered: list, result: MonthResult | None) -> None:
+    """Before any files are chosen: the month that comes next for the clinic in hand."""
+    key = (result.clinic_key if result is not None else "") or remembered[0].clinic_key
+    months = sorted(known.month for known in remembered if known.clinic_key == key)
+    if not months:
+        return
+    clinic = result.clinic if result is not None and result.clinic_key == key and result.clinic else clinic_name(key)
+    st.markdown(f":material/event_upcoming: **Next up: {md(clinic)}, {_month_name(_following(months[-1]))}.** "
+                f"The last month processed is {_month_name(months[-1])}.")
+
+
+def _following(month: str) -> str:
+    """The month after a month: "2026-12" -> "2027-01"."""
+    year, number = int(month[:4]), int(month[5:7])
+    return f"{year + number // 12:04d}-{number % 12 + 1:02d}"
+
+
+def already_here(config, primary: bool) -> None:
+    """The first time on a computer: month folders already in the tool's folder, earliest first, one press each."""
+    folders = [(folder, folder_month(folder)) for folder in starter_folders()]
+    if not folders:
+        return
+    with st.container(border=True, key="already-here"):
+        if len(folders) == 1:
+            folder, found = folders[0]
+            whose = (f"{md(found.clinic)}'s {found.label} files are" if found and found.clinic else
+                     f"The {found.label} files are" if found else f"The files in {md(folder.name)} are")
+            st.markdown(f"**{whose} already here,** in the tool's folder.")
+        else:
+            st.markdown("**These months' files are already here,** in the tool's folder. Start with the earliest: each "
+                        "month carries forward to the next.")
+        for index, (folder, found) in enumerate(folders):
+            with st.container(horizontal=True, vertical_alignment="center"):
+                if st.button(f"Process {found.label}" if found else f"Process {md(folder.name)}",
+                             key=f"starter-{folder.name}", icon=":material/play_arrow:",
+                             type="primary" if primary and index == 0 else "secondary"):
+                    start(config, folder, [])
+                if len(folders) > 1:
+                    st.caption(f":material/folder: {md(folder.name)}"
+                               + (f" · {md(found.clinic)}" if found and found.clinic else ""), width="content")
 
 
 def choose_files() -> tuple[Path | None, list, str]:
     """Where the month's files are: (a folder or zip on this computer, uploaded files, what is wrong with the choice)."""
-    how = st.segmented_control("Where are the files?", ["Upload a folder", "Upload files or a zip", "A folder on this computer"],
-                               default="Upload a folder", key="how", required=True)
-    if how == "A folder on this computer":
-        typed = st.text_input("Folder or zip file", key="folder-path", placeholder="e.g. C:\\Close\\October_2026_Lakeshore",
+    how = st.session_state.get("how", "folder")
+    source, uploads, problem = None, [], ""
+    if how == "path":
+        typed = st.text_input("Where the month's folder is", key="folder-path",
+                              placeholder="e.g. C:\\Close\\October_2026_Lakeshore",
                               help="The full location of the month's folder, or of a zip of it.")
         st.caption("To copy a folder's location: on a Mac, select it in Finder and press Option-Command-C. On Windows, "
-                   "hold Shift, right-click the folder and choose Copy as path.")
-        nearby = starter_folders()
-        if nearby:
-            with st.container(horizontal=True, vertical_alignment="center"):
-                st.caption("Or use a folder beside the tool:", width="content")
-                for folder in nearby:
-                    st.button(md(folder.name), key=f"pick-{folder.name}", icon=":material/folder:", type="tertiary",
-                              on_click=st.session_state.__setitem__, args=("folder-path", str(folder)))
+                   "hold Shift, right-click the folder and choose Copy as path. The files are read where they are, so "
+                   "leave the folder in place until the month is done.")
         typed = (typed or "").strip().strip('"').strip("'")
-        if not typed:
-            return None, [], ""
-        source = Path(typed).expanduser()
-        if not source.exists():
-            return None, [], f"Nothing was found at {source}. Check the location and try again."
-        if source.is_file() and source.suffix.lower() != ".zip":
-            return None, [], f"{source.name} is a single file. Give the folder that holds the month's files, or a zip of it."
-        return source, [], ""
-    if how == "Upload files or a zip":
-        uploads = st.file_uploader("The month's files, or one zip of them", accept_multiple_files=True, key="upload-files",
-                                   help="Select all the files at once, or drop a zip of the month's folder.")
+        if typed:
+            path = Path(typed).expanduser()
+            if not path.exists():
+                problem = f"Nothing was found at {path}. Check the location and try again."
+            elif path.is_file() and path.suffix.lower() != ".zip":
+                problem = f"{path.name} is a single file. Give the folder that holds the month's files, or a zip of it."
+            else:
+                source = path
     else:
-        uploads = st.file_uploader("The month's folder", accept_multiple_files="directory", key="upload-folder",
-                                   help="Choose the folder that holds the month's files. Your browser may ask you to "
-                                        "confirm the upload.")
-    return None, list(uploads or []), ""
+        if how == "files":
+            chosen = st.file_uploader("The month's files, or a zip of them", accept_multiple_files=True,
+                                      key="upload-files", help="Select all the files at once, or a zip of the month's folder.")
+        else:
+            chosen = st.file_uploader("The month's folder", accept_multiple_files="directory", key="upload-folder",
+                                      help="Choose the folder that holds the month's files. Your browser may ask you to "
+                                           "confirm the upload.")
+        uploads = list(chosen or [])
+        st.caption("The folder can be anywhere on this computer: the tool keeps its own copy of the files.")
+    with st.container(horizontal=True, gap="medium", key="other-ways"):
+        for way, (label, icon) in WAYS.items():
+            if way != how:
+                st.button(f"{label} instead", key=f"how-{way}", type="tertiary", icon=icon,
+                          on_click=st.session_state.__setitem__, args=("how", way))
+    return source, uploads, problem
+
+
+def read_back(names: list[str], sheets: dict[str, bytes], remembered: list) -> tuple[Found | None, bool]:
+    """Say whose month the chosen files are, and where it falls among the months the tool remembers.
+
+    Returns the month a run of them would be anchored on (None when no ledger export can be read) and whether they can
+    be processed at all. Only to tell the controller what she chose: the run reads everything again.
+    """
+    summary = file_mix(names)
+    ledgers = ledger_exports(sheets)
+    if len(names) >= MOST_FILES:
+        st.warning(f"This folder holds more than {MOST_FILES:,} files, far more than a month's. Check that it is the "
+                   "month's folder and not, say, the whole Desktop.", icon=":material/warning:")
+    if not ledgers:
+        if any(name.lower().endswith(".zip") for name in names):
+            st.info(f"{summary}. No ledger export is among the loose files; the run looks inside the zip for one.",
+                    icon=":material/info:")
+            return None, True
+        st.warning(f"{summary}. None of them is a ledger export: a spreadsheet (.xlsx or .csv) with Date, Account, "
+                   "Debit and Credit columns. The month cannot be processed without one.", icon=":material/warning:")
+        return None, False
+    found = ledgers[0]
+    if not found.month:
+        st.warning(f"{summary}. {md(found.file)} looks like the ledger export, but it cannot be read. Processing the "
+                   "files says why.", icon=":material/warning:")
+        return None, True
+    st.markdown(f"#### :green[:material/check_circle:] {md(found.clinic) + ' · ' if found.clinic else ''}{found.label}")
+    others = (f" There are {len(ledgers)} ledger exports: the one with the most entries is used, and the run says so."
+              if len(ledgers) > 1 else "")
+    st.caption(f"{summary}. The ledger export is {md(found.file)}.{others}")
+    colour, text = place_in_order(found, remembered)
+    icon = {"green": "check_circle", "orange": "warning", "gray": "info"}[colour]
+    st.markdown(f":{colour}[:material/{icon}:] {text}")
+    if any(known.clinic_key == found.key and known.month == found.month for known in remembered):
+        if st.button(f"Open {found.label} instead", key="open-instead", icon=":material/arrow_forward:",
+                     icon_position="right"):
+            st.session_state["month_wanted"] = (found.key, found.month)
+            st.switch_page(pages()["exceptions"])
+    with st.expander(f"See the {plural(len(names), 'file')}"):
+        st.text("\n".join(sorted(names)[:300]) + (f"\n... and {len(names) - 300} more" if len(names) > 300 else ""))
+    return found, True
+
+
+def place_in_order(found: Found, remembered: list) -> tuple[str, str]:
+    """Where a month falls among the months the tool remembers for its clinic: (a colour, a sentence)."""
+    months = sorted(known.month for known in remembered if known.clinic_key == found.key)
+    label = found.label
+    if found.month in months:
+        later = [month for month in months if month > found.month]
+        return "orange", (f"{label} is already processed. Processing it again replaces it with these files; your "
+                          "decisions are kept." + (f" If anything changes, {_month_name(later[0])} then asks to be "
+                                                   "updated." if later else ""))
+    if not months:
+        if remembered:
+            return "gray", (f"No month is remembered for {md(found.clinic or 'this clinic')} yet, so this one starts "
+                            "fresh. If the tool knows the clinic by another name, the run finds it by its bank accounts.")
+        return "gray", ("Nothing is remembered yet, so this month starts fresh. If you have the month before it, add "
+                        "that one first: each month carries forward to the next.")
+    latest = months[-1]
+    if found.month < latest:
+        return "orange", (f"{label} comes before {_month_name(latest)}, the last month processed, which was processed "
+                          f"without it. To carry {label} forward, process the later months' files again afterwards, in "
+                          "order.")
+    gap = []
+    month = _following(latest)
+    while month < found.month:
+        gap.append(month)
+        month = _following(month)
+    if not gap:
+        return "green", f"Carries on from {_month_name(latest)}."
+    one = len(gap) == 1
+    missing = _month_name(gap[0]) if one else f"{_month_name(gap[0])} to {_month_name(gap[-1])}"
+    return "orange", (f"The last month processed is {_month_name(latest)}, so {missing} {'is' if one else 'are'} "
+                      f"missing, and nothing carries forward from {'it' if one else 'them'}. Add {_month_name(gap[0])} "
+                      "first if you have it.")
 
 
 def starter_folders() -> list[Path]:
-    """Month folders beside the tool (a ledger export at the top level), earliest month first, other than the tool's own."""
+    """Month folders in the tool's folder (a ledger export at the top level), earliest month first, other than its own."""
     return [Path(folder) for folder in _month_folders(str(PROJECT_ROOT))]
 
 
@@ -642,16 +735,43 @@ def chosen_files(source: Path | None, uploads) -> tuple[list[str], dict[str, byt
 
 
 @st.cache_data(max_entries=64, show_spinner=False)
-def _is_ledger(suffix: str, data: bytes) -> bool:
+def _ledger_summary(suffix: str, data: bytes) -> tuple[str, str, int] | None:
+    """(clinic, month, entries) when a spreadsheet is a ledger export, else None. The month is "" when it cannot be read."""
     with tempfile.TemporaryDirectory() as scratch:
         path = Path(scratch) / f"file{suffix}"
         path.write_bytes(data)
-        return looks_like_ledger(path)
+        if not looks_like_ledger(path):
+            return None
+        try:
+            ledger = read_ledger(path)
+        except Exception:         # a ledger export by its columns that cannot be read: the run says why
+            return "", "", 0
+        return ledger.clinic or ledger.entity, month_key(ledger.period_end), len(ledger.lines)
 
 
-def ledger_exports(sheets: dict[str, bytes]) -> list[str]:
-    """The chosen spreadsheets that are a ledger export: a sheet with Date, Account, Debit and Credit columns."""
-    return [name for name, data in sheets.items() if _is_ledger(Path(name).suffix.lower(), data)]
+def ledger_exports(sheets: dict[str, bytes]) -> list[Found]:
+    """The spreadsheets that are a ledger export (Date, Account, Debit and Credit columns), whose month each is for,
+    the one with the most entries first: that is the one a run uses."""
+    found = []
+    for name, data in sheets.items():
+        summary = _ledger_summary(Path(name).suffix.lower(), data)
+        if summary is not None:
+            clinic, month, entries = summary
+            # The clinic's memory is filed the way the run files it (monthend.engine.clinic_memory).
+            found.append(Found(file=name, clinic=clinic, key=slug(clinic or "clinic") or "clinic", month=month,
+                               entries=entries))
+    return sorted(found, key=lambda item: item.entries, reverse=True)
+
+
+def folder_month(folder: Path) -> Found | None:
+    """Whose month a month folder holds, from the ledger export at its top."""
+    try:
+        sheets = {path.name: path.read_bytes() for path in folder.iterdir()
+                  if path.is_file() and path.suffix.lower() in LEDGER_TYPES}
+    except OSError:
+        return None
+    found = ledger_exports(sheets)
+    return found[0] if found and found[0].month else None
 
 
 def file_mix(names: list[str]) -> str:
@@ -673,9 +793,10 @@ def file_mix(names: list[str]) -> str:
     return f"{plural(len(names), 'file')}: {', '.join(parts)}"
 
 
-def start(config, source: Path | None, uploads, use_ai: bool, refresh: bool) -> None:
-    """Start a run in the background and follow it on this screen."""
-    chosen = dataclasses.replace(config, use_ai=use_ai and config.api_key_present)
+def start(config, source: Path | None, uploads) -> None:
+    """Start a run in the background and follow it on this screen. How files are read is chosen on the Set up page."""
+    refresh = st.session_state.pop("refresh_next", False)          # for the next run only
+    chosen = dataclasses.replace(config, use_ai=st.session_state.get("use_ai", config.use_ai) and config.api_key_present)
     if source is None:
         run_id, source = service.stash_uploads(config, [(item.name, item.getvalue()) for item in uploads])
         service.start_run(chosen, source, run_id=run_id, refresh=refresh)
@@ -1291,6 +1412,11 @@ def contracts_page() -> None:
 # --------------------------------------------------------------------------- Set up
 
 
+def keep_choice(name: str, box: str) -> None:
+    """Keep what a box on the Set up page says, for the runs started from the Add files page."""
+    st.session_state[name] = st.session_state[box]
+
+
 def setup_page() -> None:
     heading(None, "Set up")
     config = settings()
@@ -1341,6 +1467,17 @@ def setup_page() -> None:
                     notify(f"Saved to {path}. It stays on this computer and is never written to a workbook or a report.",
                            long=True)
                     st.rerun()
+
+        st.subheader("How files are read")
+        # Kept apart from the boxes themselves, which are forgotten when this page is left.
+        st.checkbox("Read scanned invoices, photos and contracts with AI as well as on this computer (recommended)",
+                    value=st.session_state.get("use_ai", config.use_ai) and config.api_key_present,
+                    disabled=not config.api_key_present, key="use-ai-box", on_change=keep_choice,
+                    args=("use_ai", "use-ai-box"), help=None if config.api_key_present else "Save an AI key above first.")
+        st.checkbox("Read every file again on the next run, ignoring saved readings",
+                    value=st.session_state.get("refresh_next", False), key="refresh-box", on_change=keep_choice,
+                    args=("refresh_next", "refresh-box"),
+                    help="Only needed if a file was replaced by a different one with the same content.")
 
     st.subheader("Where things are kept")
     st.markdown(

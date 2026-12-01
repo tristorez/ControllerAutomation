@@ -183,17 +183,27 @@ def test_an_unfinished_month_is_offered_before_the_next_is_run(app_workspace):
     at = AppTest.from_file(str(UI), default_timeout=60).run()
     assert at.title[0].value == "Add the month's files"
     assert any("October 2026** still has" in str(element.value) for element in at.markdown)
+    # Before any files are chosen, the page already says which month comes next.
+    assert any("Next up: Lakeshore Clinic, November 2026" in str(element.value) for element in at.markdown)
     at.button(key="continue").click().run()
     assert not at.exception, [str(e.value) for e in at.exception]
     assert at.title[0].value == "Exceptions"
 
 
+def _shown(at) -> str:
+    """Everything the page says in text, unescaped, for looking things up."""
+    parts = [element.value for kind in (at.markdown, at.caption, at.error, at.warning, at.info, at.success)
+             for element in kind]
+    return "\n".join(str(part) for part in parts).replace("\\", "")
+
+
 def test_the_run_screen_checks_a_folder_before_running(app_workspace, tmp_path):
     at = _open("run_page", None)
-    at.segmented_control(key="how").set_value("A folder on this computer").run()
+    assert "run-month" not in [button.key for button in at.button]      # nothing chosen, nothing to process
+    at.button(key="how-path").click().run()
     at.text_input(key="folder-path").input(str(tmp_path / "not-there")).run()
     assert any("Nothing was found at" in error.value for error in at.error)
-    assert at.button(key="run-month").proto.disabled
+    assert "run-month" not in [button.key for button in at.button]
 
     folder = tmp_path / "no-ledger"
     folder.mkdir()
@@ -201,32 +211,71 @@ def test_the_run_screen_checks_a_folder_before_running(app_workspace, tmp_path):
     at.text_input(key="folder-path").input(str(folder)).run()
     assert not at.error
     assert any("ledger export" in warning.value for warning in at.warning)
-    assert not at.button(key="run-month").proto.disabled
+    assert at.button(key="run-month").proto.disabled          # without a ledger export the month cannot be run
 
     at.text_input(key="folder-path").input(str(folder / "invoice.pdf")).run()
     assert any("is a single file" in error.value for error in at.error)
-    assert at.button(key="run-month").proto.disabled
+    assert "run-month" not in [button.key for button in at.button]
 
     empty = tmp_path / "empty"
     empty.mkdir()
     at.text_input(key="folder-path").input(str(empty)).run()
     assert any("has no files in it" in error.value for error in at.error)
-    assert at.button(key="run-month").proto.disabled
 
     broken = tmp_path / "October.zip"
     broken.write_bytes(b"not a zip at all")
     at.text_input(key="folder-path").input(str(broken)).run()
     assert any("zip file cannot be opened" in error.value for error in at.error)
-    assert at.button(key="run-month").proto.disabled
 
     # A spreadsheet that is not a ledger export (the tracking workbook) is not taken for one...
     shutil.copy(SEPTEMBER / "Tracking_Workbook_Lakeshore.xlsx", folder)
     at.text_input(key="folder-path").input(str(folder)).run()
     assert any("None of them is a ledger export" in warning.value for warning in at.warning)
-    # ...and the ledger export is named once it is there.
+    # ...and once the ledger export is there, the page says whose month the files are, before anything is run.
     shutil.copy(SEPTEMBER / "GL_Export_Sep2026.xlsx", folder)
     at.text_input(key="folder-path").input(str(folder)).run()
-    assert any("The ledger export is GL_Export_Sep2026.xlsx" in success.value.replace("\\", "") for success in at.success)
+    assert not at.exception, [str(e.value) for e in at.exception]
+    shown = _shown(at)
+    assert "Lakeshore Clinic · September 2026" in shown
+    assert "The ledger export is GL_Export_Sep2026.xlsx" in shown
+    assert "September 2026 is already processed" in shown and "October 2026 then asks to be updated" in shown
+    assert at.button(key="run-month").label == "Process September 2026"
+    assert not at.button(key="run-month").proto.disabled
+
+
+def test_an_already_processed_month_can_be_opened_instead(app_workspace):
+    at = AppTest.from_file(str(UI), default_timeout=60).run()
+    at.button(key="how-path").click().run()
+    at.text_input(key="folder-path").input(str(SEPTEMBER)).run()
+    at.button(key="open-instead").click().run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    assert at.title[0].value == "Exceptions"
+    assert at.session_state["month_choice"] == ("lakeshore-clinic", "2026-09")
+
+
+def test_the_page_says_where_a_month_falls_among_those_remembered():
+    ui = _ui()
+    known = [service.MonthSummary("lakeshore-clinic", month) for month in ("2026-08", "2026-09")]
+
+    def place(month: str, remembered=known, clinic: str = "Lakeshore Clinic") -> tuple[str, str]:
+        found = ui.Found(file="GL.xlsx", clinic=clinic, key=clinic.lower().replace(" ", "-"), month=month, entries=1)
+        return ui.place_in_order(found, remembered)
+
+    assert place("2026-10") == ("green", "Carries on from September 2026.")
+    colour, text = place("2026-11")
+    assert colour == "orange" and "October 2026 is missing" in text and "Add October 2026 first" in text
+    colour, text = place("2027-01")
+    assert "October 2026 to December 2026 are missing" in text
+    colour, text = place("2026-09")
+    assert colour == "orange" and text.startswith("September 2026 is already processed")
+    assert "asks to be updated" not in text                       # nothing after it
+    colour, text = place("2026-07")
+    assert colour == "orange" and "July 2026 comes before September 2026" in text
+    colour, text = place("2026-10", remembered=[])
+    assert colour == "gray" and text.startswith("Nothing is remembered yet")
+    colour, text = place("2026-10", clinic="Harbourview Clinic")
+    assert colour == "gray" and "No month is remembered for Harbourview Clinic" in text
+    assert ui._following("2026-12") == "2027-01" and ui._following("2026-09") == "2026-10"
 
 
 def test_files_and_readings_are_described_in_words():
@@ -269,18 +318,48 @@ def test_month_folders_beside_the_tool_are_offered_earliest_first(tmp_path):
     assert found == ["September_2026_Lakeshore", "October_2026_Lakeshore", "2026-11 Lakeshore", "Dec-2026", "Spare copy"]
 
 
-def test_the_first_run_offers_the_month_folder_beside_the_tool(tmp_path, monkeypatch):
+def test_the_first_run_offers_the_month_already_in_the_tools_folder(tmp_path, monkeypatch):
     monkeypatch.setenv("MONTHEND_WORKSPACE", str(tmp_path / "empty"))
     monkeypatch.setenv("MONTHEND_USE_AI", "0")
     started = []
     monkeypatch.setattr(service, "start_run", lambda settings, source, run_id=None, refresh=False: started.append(
         (Path(source), settings.use_ai, refresh)) or "a-run")
     at = _open("run_page", None)
-    assert any("Getting started on this computer" in str(element.value) for element in at.markdown)
+    assert "Lakeshore Clinic's September 2026 files are already here" in _shown(at)
+    starter = at.button(key=f"starter-{SEPTEMBER.name}")
+    assert starter.label == "Process September 2026"
+    starter.click().run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    assert started == [(SEPTEMBER, False, False)]          # no AI when it is switched off, saved readings reused
+    assert at.session_state["run"] == "a-run"
+
+
+def _set_up_then_add_files(ui: str) -> None:
+    """Runs inside the test browser: the Set up page, then (once asked) the Add files page, in one session."""
+    import importlib.util
+
+    import streamlit as st
+
+    spec = importlib.util.spec_from_file_location("monthend_ui", ui)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    (module.run_page if st.session_state.get("add_files") else module.setup_page)()
+
+
+def test_a_reading_choice_on_set_up_applies_to_the_next_run_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("MONTHEND_WORKSPACE", str(tmp_path / "empty"))
+    monkeypatch.setenv("MONTHEND_USE_AI", "0")
+    started = []
+    monkeypatch.setattr(service, "start_run", lambda settings, source, run_id=None, refresh=False: started.append(
+        refresh) or "a-run")
+    at = AppTest.from_function(_set_up_then_add_files, kwargs={"ui": str(UI)}, default_timeout=60).run()
+    at.checkbox(key="refresh-box").check().run()
+    at.session_state["add_files"] = True
+    at.run()                                            # the box itself is gone; the choice is kept
     at.button(key=f"starter-{SEPTEMBER.name}").click().run()
     assert not at.exception, [str(e.value) for e in at.exception]
-    assert [(source, refresh) for source, _, refresh in started] == [(SEPTEMBER, False)]
-    assert at.session_state["run"] == "a-run"
+    assert started == [True]
+    assert "refresh_next" not in at.session_state       # used up by that run
 
 
 def test_leaving_a_document_out_keeps_it_on_screen(app_workspace):

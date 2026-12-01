@@ -37,8 +37,8 @@ fills in is a copy.
 4. **Process September once.** The tool on your computer starts with no memory. October
    builds on September's close (the six unpaid invoices, the three bank items not yet
    booked, the lab correction, the plumbing invoice still to come), so September has to be
-   processed here first. The tool opens on **Add files**, which shows a
-   **Process September_2026_Lakeshore** button the first time: press it. It takes under a
+   processed here first. The tool opens on **Add files**, which says Lakeshore Clinic's
+   September 2026 files are already here: press **Process September 2026**. It takes under a
    minute, then opens September's **Exceptions**, with your October 1 email at the bottom of
    the page. Set MedWaste and QF Plumbing to **Open** with your notes from that email. You
    do this once. From then on each month builds on the one before.
@@ -53,10 +53,13 @@ A black window stays open while the tool runs. Leave it open. Closing it stops t
    - The **ledger export** is the one file it cannot do without.
    - **Contracts** and your **tracking workbook** only need to be there when they have
      changed. The tool remembers them from last time.
-2. **Start the tool.** It opens on **Add files**. Upload the folder, or paste where it is on
-   your computer. The page counts the files and names the ledger export, or warns that none
-   is there. Press **Process the files**. The first time a month is processed takes up to a
-   minute or two; processing the same files again takes seconds.
+2. **Start the tool.** It opens on **Add files**, which says which month is next. Upload the
+   folder from wherever it is: the tool keeps its own copy. (Typing where the folder is
+   works too.) Before anything is processed, the page says whose month the files are, from
+   the ledger export, and whether it follows the last month processed, or warns that no
+   ledger export is there. Press the button that names the month, such as **Process October
+   2026**. The first time a month is processed takes up to a minute or two; processing the
+   same files again takes seconds.
 3. **Work through the exceptions.** When the files are processed, the tool opens
    **Exceptions** with a line saying how it went: accounts reconciled, invoices logged, last
    month's exceptions cleared. It shows one exception at a time: what was found, what to do
