@@ -36,6 +36,7 @@ from .engine import NoLedgerError, clinic_memory, memory_of, remember_outputs, r
 from .intake import CannotOpenFiles, is_system_file
 from .memory import Decision, LocalStore, clinics_in
 from .money import fmt, parse_money
+from .names import vendor_key
 from .outputs import write_outputs
 from .results import FileChange, MonthResult
 from .settings import Settings
@@ -257,6 +258,45 @@ def corrected_files(settings: Settings, result: MonthResult) -> dict[str, Decisi
     found.update({row.name: corrections[row.sha] for row in result.inventory
                   if row.sha in corrections and row.name not in found and row.kind == "invoice"})
     return found
+
+
+def record_contract_price(settings: Settings, result: MonthResult, vendor: str, amount: str, effective: str, reason: str,
+                          user: str = "") -> Decision:
+    """Record the monthly price the controller believes a contract carries, from a date, with her reason.
+
+    It is shown beside the price read from the paper on file, on the report and in the workbook,
+    and changes no figure: the price in force changes only with a paper signed by both parties.
+    """
+    if not reason.strip():
+        raise ValueError("A reason is needed: it prints on the report beside the price.")
+    value = parse_money((amount or "").strip())
+    if value is None:
+        raise ValueError("Enter the monthly price, before tax, as an amount such as 1,234.56.")
+    when = parse_date((effective or "").strip())
+    if when is None:
+        raise ValueError("Enter the date the price applies from, such as 2026-09-01.")
+    if not any(contract.vendor == vendor for contract in result.contracts):
+        raise ValueError(f"No contract for {vendor} is on file this month.")
+    decision = Decision(
+        kind="contract_price", identity=vendor_key(vendor), note=printable(reason).strip(),
+        figures={"amount": str(value), "effective": when.isoformat()}, title=f"Contract price recorded for {vendor}",
+        by=user or current_user(), at=dt.datetime.now().replace(microsecond=0), month=result.month,
+    )
+    memory_of(settings, result).record(decision)
+    return decision
+
+
+def take_back_contract_price(settings: Settings, result: MonthResult, vendor: str, user: str = "") -> None:
+    """Take back the price the controller recorded for a contract: only the price read is shown again."""
+    memory_of(settings, result).record(Decision(
+        kind="contract_price_removed", identity=vendor_key(vendor), title=f"Contract price recorded for {vendor}",
+        by=user or current_user(), at=dt.datetime.now().replace(microsecond=0), month=result.month,
+    ))
+
+
+def contract_price_record(settings: Settings, result: MonthResult, vendor: str) -> Decision | None:
+    """The price the controller has recorded for a vendor's contract, if she has recorded one."""
+    return memory_of(settings, result).contract_prices().get(vendor_key(vendor))
 
 
 def _add_months(date: dt.date, months: int) -> dt.date:

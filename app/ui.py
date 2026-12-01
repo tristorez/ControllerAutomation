@@ -29,6 +29,7 @@ import tempfile
 import threading
 import zipfile
 from collections import Counter
+from decimal import Decimal
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -428,8 +429,48 @@ def correction_controls(result: MonthResult, file: str, key: str, focus: tuple[s
 
 
 def contract_controls(result: MonthResult, contract, key: str, focus: tuple[str, str]) -> None:
-    """What can be done about a contract file: leave it out of the month, for a file that is not what the tool took it
-    for (a price list read as a contract, say), or put it back."""
+    """What can be done about a contract: record the price you believe it carries, beside the price read (it changes no
+    figure), and leave the file out of the month, for a file that is not what the tool took it for."""
+    gone = files_gone(result)
+    record = service.contract_price_record(settings(), result, contract.vendor)
+    if record is not None:
+        st.info(f"**You record this contract's price as {fmt(Decimal(record.figures['amount']))} a month from "
+                f"{dt.date.fromisoformat(record.figures['effective']):%b %d, %Y}.** Reason: {md(record.note)} It shows "
+                "beside the price read from the contract, on the report and in the workbook, and changes no figure.",
+                icon=":material/edit_note:")
+        if st.button("Take the record back", key=f"unprice-{key}", icon=":material/undo:", disabled=gone):
+            service.take_back_contract_price(settings(), result, contract.vendor, user=user())
+            hold_focus(*focus)
+            update_month(result, "Your record of the price is taken back.")
+    else:
+        with st.expander("Record the price you believe the contract carries", icon=":material/edit_note:"):
+            st.caption("For a price you believe is right that the tool's reading of the contract does not show: a "
+                       "contract it read wrong, or a price agreed with the vendor. Your price and reason are shown beside "
+                       "the price read, on the report and in the workbook, so Marcus sees both. It changes no figure: the "
+                       "contract row, the count above contract and the exceptions still measure against the paper on "
+                       "file. The price in force changes only with a paper signed by both parties: add the signed copy "
+                       "to the month's files, from the exception about it or with Add or replace a file.")
+            if gone:
+                st.caption(":orange[:material/warning:] Not while the month's files are missing: add them again first.")
+            else:
+                in_force = contract.rate_for(result.period_start) if result.period_start else None
+                with st.form(f"price-{key}"):
+                    left, right = st.columns(2)
+                    amount = left.text_input("Monthly price, before tax",
+                                             value=amount_text(in_force.amount) if in_force else "")
+                    effective = right.text_input("From", placeholder="2026-09-01",
+                                                 value=f"{in_force.effective:%Y-%m-%d}" if in_force else "")
+                    reason = st.text_input("Reason (prints on the report)",
+                                           placeholder="e.g. Page 2 of the signed agreement says 1,280.00, not 1,820.00.")
+                    if st.form_submit_button("Record this price and update the month"):
+                        try:
+                            service.record_contract_price(settings(), result, contract.vendor, amount, effective, reason,
+                                                          user=user())
+                        except ValueError as error:
+                            st.error(str(error))
+                        else:
+                            hold_focus(*focus)
+                            update_month(result, "Your price is recorded beside the price read.")
     if contract.sha:
         exclusion_controls(result, contract.file, key=f"cx-{key}", focus=focus)
 

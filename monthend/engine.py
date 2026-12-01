@@ -241,6 +241,9 @@ def run_month(source: Path | str, settings: Settings, progress: Progress | None 
     else:           # not against the workbook's tab instead: that would read as a check, with the wrong prices
         contract_rows, contract_findings = [], []
         result.contract_history = dict(previous.contract_history) if previous else {}
+    # The price the controller records for a contract goes beside the price read: no figure, flag or count changes.
+    result.findings.extend(_contract_price_records(result.contracts, contract_rows, contract_findings,
+                                                   memory.contract_prices(), result))
     result.findings.extend(contract_findings)
     result.findings.extend(_step(result, NOTICE_DATES_STEP, [], key_date_findings, result.contracts,
                                  ledger.period_end, for_marcus=True,
@@ -594,6 +597,66 @@ def _not_left_out(contracts: list[Contract], exclusions: dict, result: MonthResu
                 sources=[SourceRef(kind="file", file=contract.file)],
             ))
     return kept
+
+
+def _contract_price_records(contracts: list[Contract], rows: list, findings: list[Finding], records: dict,
+                            result: MonthResult) -> list[Finding]:
+    """The price the controller records for a contract, shown beside the price read from the paper on file.
+
+    It changes no figure. The contract row, its difference and flag, the count above contract and
+    the exceptions all keep measuring against the paper, because the tool cannot tell a contract
+    it read wrong from a price agreed by phone. Her record goes in the vendor's row note, where
+    Marcus reads both prices and her reason together, and in the detail of the exception about
+    that row, so one price rise stays one item. The price in force changes only with a paper
+    signed by both parties; once the paper on file carries her price, the record leaves the row
+    and a note says it can be taken back. Returns notes for the controller's list (not Marcus's).
+    """
+    notes: list[Finding] = []
+    for contract in contracts:
+        decision = records.get(vendor_key(contract.vendor)) if contract.vendor else None
+        if decision is None:
+            continue
+        try:
+            amount = Decimal(decision.figures["amount"])
+            effective = dt.date.fromisoformat(decision.figures["effective"])
+        except (ArithmeticError, ValueError, KeyError):
+            continue
+        key = vendor_key(contract.vendor)
+        read = contract.rate_for(max(effective, result.period_start or effective))
+        recorded = f"{fmt(amount)} a month from {effective:%b %d, %Y}"
+        if read is not None and read.amount == amount:
+            notes.append(Finding(
+                rule="contract_price_recorded", family="contracts", scope="standing", severity="info",
+                identity=f"contract_price_recorded:{key}", facts={"amount": str(amount), "effective": str(effective)},
+                title=(f"{contract.vendor}: the contract on file now carries {recorded}, the price you recorded, so your "
+                       "record is no longer needed"),
+                suggestion="Take the record back on Contracts and spend; it no longer shows on the report.",
+                sources=[contract.ref(read)],
+            ))
+            continue
+        said = (f"The controller records the contract price as {recorded}"
+                + (f" (the price read from the contract on file is {fmt(read.amount)})" if read is not None else "")
+                + f". Reason: {decision.note} This changes no figure: the price in force changes only with a paper "
+                  "signed by both parties.")
+        for row in rows:
+            if same_vendor(row.vendor, contract.vendor):
+                row.note = f"{row.note} {said}".strip()
+        for finding in findings:
+            if finding.rule in {"above_contract", "below_contract"} and finding.identity == f"contract_variance:{key}":
+                finding.detail = f"{finding.detail} {said}".strip()
+        notes.append(Finding(
+            rule="contract_price_recorded", family="contracts", scope="standing", severity="info",
+            identity=f"contract_price_recorded:{key}", facts={"amount": str(amount), "effective": str(effective)},
+            title=(f"{contract.vendor}: you record the contract price as {recorded}"
+                   + (f"; the contract on file reads {fmt(read.amount)}" if read is not None else "")
+                   + f". Reason: {decision.note}"),
+            detail=("It is shown beside the price read, on the report and in the workbook. It changes no figure: the "
+                    "contract row and its exceptions still measure against the paper on file."),
+            suggestion=("If a paper signed by both parties carries this price, adding it to the month's files changes the "
+                        "price in force; then this record can be taken back."),
+            sources=[contract.ref(read)],
+        ))
+    return notes
 
 
 # --------------------------------------------------------------------------- steps

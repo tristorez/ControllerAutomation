@@ -150,9 +150,12 @@ class Snapshot(BaseModel):
 class Decision(BaseModel):
     # decision: a status and note on an exception. exclusion: a document left out of the month.
     # correction: an invoice's figures entered by the controller in place of the tool's reading.
+    # contract_price: the price the controller believes a contract carries, from a date. It is shown beside the
+    # price read and changes no figure.
     # Each but "decision" is taken back by the same kind ending in "_removed".
-    kind: Literal["decision", "exclusion", "exclusion_removed", "correction", "correction_removed"] = "decision"
-    identity: str                        # an exception's identity, or a document's hash
+    kind: Literal["decision", "exclusion", "exclusion_removed", "correction", "correction_removed",
+                  "contract_price", "contract_price_removed"] = "decision"
+    identity: str                        # an exception's identity; a document's hash; a contract vendor's key
     status: str = ""
     note: str = ""
     facts_hash: str = ""
@@ -161,7 +164,7 @@ class Decision(BaseModel):
     at: dt.datetime
     month: str = ""                      # the month being worked on when this was recorded
     review_by: dt.date | None = None
-    figures: dict[str, str] = Field(default_factory=dict)   # a correction's figures, as text
+    figures: dict[str, str] = Field(default_factory=dict)   # a correction's or a contract price's figures, as text
 
 
 # --------------------------------------------------------------------------- one clinic's memory
@@ -352,6 +355,10 @@ class ClinicMemory:
     def corrections(self) -> dict[str, Decision]:
         """Invoices whose figures Dana has entered in place of the tool's reading, by document hash."""
         return self._standing("correction")
+
+    def contract_prices(self) -> dict[str, Decision]:
+        """Contract prices Dana has recorded beside the price read, by vendor key. They change no figure."""
+        return self._standing("contract_price")
 
 
 def clinics_in(store: Store) -> list[str]:

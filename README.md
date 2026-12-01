@@ -129,7 +129,9 @@ the month's files ─► intake ─► readers ─► self-checks ─► linking
 - **The controller's knowledge goes in a register, not in the code.** Every exception has a
   status and a note she sets once. A note never changes a number. The two actions that do
   (leaving a document out, and entering an invoice's figures in place of the tool's reading)
-  each need a reason, which prints on the report.
+  each need a reason, which prints on the report. She can also record the price she believes
+  a contract carries: it is shown beside the price read, with her reason, and changes no
+  figure, because only a paper signed by both parties changes a contract's price.
 - **It keeps going.** The only thing that stops a run is having no ledger export. A missing
   statement page, a stray invoice for another clinic, a contract that is not in the folder,
   a damaged or password-protected zip, or a file it cannot read becomes an exception on the

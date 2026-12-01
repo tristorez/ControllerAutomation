@@ -144,6 +144,18 @@ figure it changed, and each can be taken back the same way.
   out is already in the ledger, the tool suggests the entry to reverse it, so do not use this
   for an invoice that is right but was read wrong: correct its figures instead.
 
+**Recording the price you believe a contract carries** changes no figure. If the tool read a
+contract's price wrong, or a price was agreed with the vendor, open the contract on
+**Contracts and spend** (or the exception about it) and use **Record the price you believe
+the contract carries**: the monthly price before tax, the date it applies from, and your
+reason. The contract row, the count above contract and the exceptions still measure against
+the price read from the paper on file; your price and reason are shown beside it, on Marcus's
+report and in the workbook, so he sees both. The tool cannot tell a contract it read wrong
+from a price agreed by phone, so it never chooses between them. The price in force changes
+only with a paper signed by both parties: add it to the month's files (the exception offers
+**Add the signed amendment**). Once the paper on file carries your price, your record no
+longer shows on the report, and the tool says it can be taken back.
+
 ### Adding a file that came late, or a better copy
 
 Most exceptions are cleared by evidence, not by a status. When the missing invoice arrives,
@@ -299,9 +311,10 @@ leaves a note in the old `workspace` folder saying where the memory went.
   asks for a file, it names it: the logs are in the tool's own folder above, under `logs`,
   and the Set up page shows where.
 - **A number looks wrong.** Every figure names its source. Click the row to see the
-  document. If an invoice's reading is wrong, put it right with **Correct the figures**; if a
-  contract's is, tell whoever supports the tool which file it was. Either way, say which file,
-  so the reading can be improved.
+  document. If an invoice's reading is wrong, put it right with **Correct the figures**. If a
+  contract's is, record the price you believe it carries (it shows beside the price read), and
+  add the signed paper if you have a clearer copy. Either way, tell whoever supports the tool
+  which file it was, so the reading can be improved.
 
 ## The same thing from the command line
 

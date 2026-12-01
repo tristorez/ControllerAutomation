@@ -501,7 +501,7 @@ def _without_run_time(text: str) -> str:
     return re.sub(r"Produced \w+ \d+, \d+", "Produced", text)
 
 
-@pytest.mark.parametrize("what", ["invoice"])
+@pytest.mark.parametrize("what", ["invoice", "contract"])
 def test_taking_a_correction_back_restores_the_month_exactly(own, tmp_path, what):
     folder = _month(tmp_path)
     service.run_now(own, folder)
@@ -516,6 +516,10 @@ def test_taking_a_correction_back_restores_the_month_exactly(own, tmp_path, what
         service.correct_document(own, before, document.file, figures, "Probe.")
         changed, _ = service.run_now(own, folder)
         service.undo_correction(own, changed, document.file)
+    else:
+        service.record_contract_price(own, before, "MedWaste Solutions Canada", "410.00", "2026-08-01", "Probe.")
+        changed, _ = service.run_now(own, folder)
+        service.take_back_contract_price(own, changed, "MedWaste Solutions Canada")
     after, written = service.run_now(own, folder)
     assert _without_run_time(_report_text(written)) == report
     assert _workbook_cells(written["workbook"]) == cells
@@ -593,3 +597,85 @@ def test_contracts_that_could_not_be_combined_are_not_checked_against_anything_e
     assert "No contract renewal or notice date" not in text and "Price rise" not in text
     contracts = own.workspace / "clinics" / result.clinic_key / "contracts.json"
     assert not contracts.exists()                                     # nothing saved in place of what was not combined
+
+
+# --------------------------------------------------------------------------- a contract price the controller records
+
+
+PHONED = "The rep said prices went up and I agreed on the phone."
+
+
+def _row_note_in_workbook(written: dict, vendor: str) -> str:
+    """A contract vendor's note on the workbook's Vendor spend report tab: the last cell of its row."""
+    sheet = openpyxl.load_workbook(written["workbook"])["Vendor spend report"]
+    row = next(r for r in sheet.iter_rows(values_only=True) if isinstance(r[0], str) and r[0].startswith(vendor))
+    return [value for value in row if value not in (None, "")][-1]
+
+
+def _medwaste(result):
+    return next(row for row in result.report.contract_rows if row.vendor.startswith("MedWaste"))
+
+
+def test_a_recorded_contract_price_changes_no_figure_and_is_shown_beside_the_price_read(own, tmp_path):
+    """The user's decision: "Keep it, but don't let it clear the flag. The row and the top figure keep measuring against
+    the price the tool read (385.00); her price and reason show beside it." The tool cannot tell a contract it read wrong
+    from a price agreed by phone, so it never chooses."""
+    folder = _month(tmp_path)
+    first, before = service.run_now(own, folder)
+    rise = next(f for f in first.findings if f.rule == "above_contract")
+    service.save_review(own, first, rise.identity, "Open", "Asked MedWaste for the signed amendment.")
+    second, _ = service.run_now(own, folder)
+    service.record_contract_price(own, second, "MedWaste Solutions Canada", "410.00", "2026-08-01", PHONED)
+    recorded, written = service.run_now(own, folder)
+
+    row, was = _medwaste(recorded), _medwaste(second)
+    assert (row.contract_amount, row.invoiced, row.variance, row.flag) == (Decimal("385.00"), Decimal("410.00"),
+                                                                        Decimal("25.00"), "price_rise")
+    assert row.note.startswith(was.note) and "300.00 a year" in row.note       # the cost over a year stays
+    assert "records the contract price as 410.00 a month" in row.note and PHONED in row.note and "385.00" in row.note
+    assert [r.flag for r in recorded.report.contract_rows] == [r.flag for r in second.report.contract_rows]
+    item = next(f for f in recorded.report.exceptions if f.rule == "above_contract")
+    assert item.identity == rise.identity and item.status == "Open" and item.note == "Asked MedWaste for the signed amendment."
+    assert PHONED in item.detail                                               # beside it, not a second problem
+    assert [f.identity for f in recorded.report.exceptions] == [f.identity for f in second.report.exceptions]
+    mine = next(f for f in recorded.findings if f.rule == "contract_price_recorded")
+    assert mine.severity == "info" and not mine.for_marcus
+    assert "1 of 5" in _report_text(written)                                  # the count above contract: unchanged
+    # Marcus reads it in the row's note, which a report prints as the month made it (a narrow PDF column wraps it).
+    assert _row_note_in_workbook(written, "MedWaste") == f"{was.note} The controller records the contract price as " \
+        f"410.00 a month from Aug 1, 2026 (the price read from the contract on file is 385.00). Reason: {PHONED} This " \
+        "changes no figure: the price in force changes only with a paper signed by both parties."
+
+
+def _signed_medwaste_amendment(folder: Path) -> None:
+    from make_october import write_document
+
+    write_document(
+        folder / "contracts" / "MedWaste_Amendment_No1_countersigned.pdf", ["MedWaste Solutions Canada"],
+        "AMENDMENT No. 1 TO WASTE SERVICES AGREEMENT", [], [], None,
+        ["Between MedWaste Solutions Canada (the Contractor) and Harbourline Veterinary Group Inc. (the Client),",
+         "amending their agreement dated June 1, 2024.",
+         "",
+         "1. Section 2 (Price) is amended by replacing $385.00 with $410.00 per month plus HST.",
+         "2. This amendment takes effect on August 1, 2026.",
+         "3. All other terms of the agreement remain in effect."],
+        ["For the Contractor:", "/s/ R. Delgado, Account Manager        Date: October 16, 2026", "",
+         "For the Client:", "/s/ Dana Whitfield, Controller        Date: October 20, 2026"])
+
+
+def test_a_recorded_price_carries_into_the_next_month_until_a_signed_paper_makes_it_moot(own, figures, tmp_path):
+    september, _ = service.run_now(own, SEPTEMBER)
+    service.record_contract_price(own, september, "MedWaste Solutions Canada", "410.00", "2026-08-01", PHONED)
+    folder, _ = figures
+    october, written = service.run_now(own, folder)
+    assert PHONED in _medwaste(october).note and PHONED in _row_note_in_workbook(written, "MedWaste")
+    assert _medwaste(october).contract_amount == Decimal("385.00")
+
+    # The amendment, signed by both parties, arrives with September's files (as a6's "Add the signed amendment" adds it).
+    signed = _month(tmp_path, _signed_medwaste_amendment)
+    settled, written = service.run_now(own, signed)
+    assert _medwaste(settled).contract_amount == Decimal("410.00")              # the paper changed the price in force
+    assert PHONED not in _medwaste(settled).note and PHONED not in _row_note_in_workbook(written, "MedWaste")
+    moot = next(f for f in settled.findings if f.rule == "contract_price_recorded")
+    assert "no longer needed" in moot.title and not moot.for_marcus
+
