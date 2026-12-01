@@ -169,9 +169,9 @@ def _read_header(statement: BankStatement, pages: list[Page], text: str) -> None
     statement.stated_deposits = _labelled_amount(pages, text, r"total deposits|total credits")
     if m := re.search(r"number of items:?\s*(\d+)", text, re.IGNORECASE):
         statement.stated_count = int(m.group(1))
-    of_pages = [int(n) for n in re.findall(r"page\s+\d+\s+of\s+(\d+)", text, re.IGNORECASE)]
-    if of_pages:
-        statement.pages_expected = max(of_pages)
+    expected = printed_page_count(text)
+    if expected:
+        statement.pages_expected = expected
     # On a scan the bank's name (often light text on a dark band) may not be read at all, and
     # the first row is then the account holder. Leave the bank blank rather than name the holder.
     if statement.bank and statement.holder and statement.bank.strip() == statement.holder.strip():
@@ -223,6 +223,57 @@ def _labelled_amount(pages: list[Page], text: str, label_pattern: str) -> Decima
 def _printed_page_number(page: Page) -> int | None:
     m = re.search(r"page\s+(\d+)\s+of\s+\d+", page.text(), re.IGNORECASE)
     return int(m.group(1)) if m else None
+
+
+def printed_page_count(text: str) -> int | None:
+    """How many pages a document says it has: the largest N in its "Page n of N" lines, if it prints any."""
+    counts = [int(n) for n in re.findall(r"page\s+\d+\s+of\s+(\d+)", text, re.IGNORECASE)]
+    return max(counts) if counts else None
+
+
+_OWN_NUMBERING = re.compile(r"\W*page\s+(\d+)\s+of\s+(\d+)\W*", re.IGNORECASE)
+
+
+def own_page_numbering(page: Page) -> tuple[int, int] | None:
+    """The page's own "Page n of N", if it prints one: (n, N).
+
+    Only a "Page n of N" that is a piece of text of its own counts, alone on its line or set
+    apart from the rest of the line by a wide gap, as page numbers are printed. One inside a
+    sentence does not: "you are right that page 3 of 4 was left out" is about another document.
+    """
+    for row in page.rows():
+        piece: list[Word] = []
+        for word in [*row, None]:
+            ends = word is None or (piece and word.x0 - piece[-1].x1 > 3 * max(word.height, piece[-1].height))
+            if ends and piece:
+                if found := _OWN_NUMBERING.fullmatch(" ".join(w.text for w in piece)):
+                    return int(found.group(1)), int(found.group(2))
+                piece = []
+            if word is not None:
+                piece.append(word)
+    return None
+
+
+def own_page_count(pages: list[Page]) -> int | None:
+    """How many pages a document says it has, from its pages' own numbering (see ``own_page_numbering``)."""
+    counts = [found[1] for found in map(own_page_numbering, pages) if found]
+    return max(counts) if counts else None
+
+
+def missing_pages(pages: list[Page]) -> list[int]:
+    """The pages a document says it has but does not hold, judged from its pages' own numbering.
+
+    Each page counts as the number it prints, or as its place in the file if it prints none.
+    Nothing is missing from a document that prints no numbering of its own. The Add files page
+    uses this for any typed PDF. A statement's reading (``read_statement``) takes its numbering
+    from any "Page n of N" in its text; on a statement, which prints its own, the two agree.
+    """
+    numbering = [own_page_numbering(page) for page in pages]
+    counts = [found[1] for found in numbering if found]
+    if not counts:
+        return []
+    seen = {found[0] if found else page.number for page, found in zip(pages, numbering)}
+    return [number for number in range(1, max(counts) + 1) if number not in seen]
 
 
 # --------------------------------------------------------------------------- lines

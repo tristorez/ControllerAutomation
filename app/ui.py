@@ -40,7 +40,9 @@ from monthend.money import fmt  # noqa: E402
 from monthend.names import slug  # noqa: E402
 from monthend.outputs import previews  # noqa: E402
 from monthend.readers.ledger import looks_like_ledger, read_ledger  # noqa: E402
-from monthend.readers.ocr import IMAGE_SUFFIXES  # noqa: E402
+from monthend.readers.ocr import IMAGE_SUFFIXES, pages_with_hidden_text  # noqa: E402
+from monthend.readers.statement import looks_like_statement, missing_pages, own_page_count, read_statement  # noqa: E402
+from monthend.readers.words import pdf_pages  # noqa: E402
 from monthend.results import MonthResult  # noqa: E402
 from monthend.settings import AI_SWITCH, OCR_SWITCH, PROJECT_ROOT, get_settings, settings_file  # noqa: E402
 
@@ -461,7 +463,7 @@ def run_page() -> None:
         offered = st.container()      # the first time: the month folders already here, drawn once the choice is known
 
         source, uploads, problem = choose_files()
-        names, sheets, unreadable = chosen_files(source, uploads)
+        names, sheets, pdfs, unreadable = chosen_files(source, uploads)
         problem = problem or unreadable
         if not remembered:
             with offered:
@@ -482,6 +484,8 @@ def run_page() -> None:
         elif names:
             with st.container(border=True, key="chosen"):
                 found, runnable = read_back(names, sheets, remembered)
+                if len(names) < MOST_FILES:      # past that it is not a month's files, and nothing is read
+                    missing_pages_notice(pdfs)
                 if st.button(f"Process {found.label}" if found else "Process the files", type="primary",
                              icon=":material/play_arrow:", disabled=not runnable, key="run-month"):
                     start(config, source, uploads)
@@ -691,20 +695,31 @@ def _month_order(folder: Path) -> tuple:
     return 1, 0, 0, folder.name.lower()
 
 
-def chosen_files(source: Path | None, uploads) -> tuple[list[str], dict[str, bytes], str]:
-    """The names of the files chosen (looking inside a zip), the spreadsheets among them, and what is wrong, if anything.
+def _zipped(archive, name: str) -> bytes:
+    """One file from inside a zip (a path, or the zip's bytes), opening it again: it is closed once the files are listed."""
+    with zipfile.ZipFile(archive) as bundle:
+        return bundle.read(name)
+
+
+def chosen_files(source: Path | None, uploads) -> tuple[list[str], dict[str, bytes], dict, str]:
+    """The names of the files chosen (looking inside a zip), the spreadsheets among them (as bytes), the PDFs among them
+    (each as a way to read it, so nothing is read until it is looked at), and what is wrong, if anything.
 
     Only to tell the controller what she chose, before anything is run.
     """
     names: list[str] = []
     sheets: dict[str, bytes] = {}
+    pdfs: dict = {}
 
     def keep(name: str, read) -> None:
         if is_system_file(PurePosixPath(name.replace("\\", "/"))):
             return
         names.append(name)
-        if Path(name).suffix.lower() in LEDGER_TYPES:
+        suffix = Path(name).suffix.lower()
+        if suffix in LEDGER_TYPES:
             sheets[name] = read()
+        elif suffix == ".pdf":
+            pdfs[name] = read
 
     try:
         if source is not None and source.is_dir():
@@ -714,24 +729,24 @@ def chosen_files(source: Path | None, uploads) -> tuple[list[str], dict[str, byt
             with zipfile.ZipFile(source) as bundle:
                 for name in bundle.namelist():
                     if not name.endswith("/"):
-                        keep(name, lambda name=name: bundle.read(name))
+                        keep(name, lambda name=name: _zipped(source, name))
         for item in uploads:
             if item.name.lower().endswith(".zip"):
                 with zipfile.ZipFile(io.BytesIO(item.getvalue())) as bundle:
                     for name in bundle.namelist():
                         if not name.endswith("/"):
-                            keep(name, lambda name=name: bundle.read(name))
+                            keep(name, lambda name=name, data=item.getvalue(): _zipped(io.BytesIO(data), name))
             else:
                 keep(item.name, item.getvalue)
     except zipfile.BadZipFile:
-        return [], {}, ("That zip file cannot be opened: it may be damaged, or not finished downloading. Make the zip "
+        return [], {}, {}, ("That zip file cannot be opened: it may be damaged, or not finished downloading. Make the zip "
                         "again, or give the folder itself.")
     except OSError as error:
-        return [], {}, f"The files cannot be read: {error}"
+        return [], {}, {}, f"The files cannot be read: {error}"
     if not names and (source is not None or uploads):
         where = "That folder" if source is not None and source.is_dir() else "That zip" if source is not None else "The upload"
-        return [], {}, f"{where} has no files in it that the tool can use. Check that it is the month's folder."
-    return names, sheets, ""
+        return [], {}, {}, f"{where} has no files in it that the tool can use. Check that it is the month's folder."
+    return names, sheets, pdfs, ""
 
 
 @st.cache_data(max_entries=64, show_spinner=False)
@@ -761,6 +776,76 @@ def ledger_exports(sheets: dict[str, bytes]) -> list[Found]:
             found.append(Found(file=name, clinic=clinic, key=slug(clinic or "clinic") or "clinic", month=month,
                                entries=entries))
     return sorted(found, key=lambda item: item.entries, reverse=True)
+
+
+@st.cache_data(max_entries=256, show_spinner=False)
+def _pdf_pages_summary(data: bytes) -> tuple[list[int], int, str] | None:
+    """(pages missing, pages it says it has, the account if it is a bank statement) for a typed PDF that prints its
+    page count. None when there is nothing to judge as the files are chosen: no "Page n of N" anywhere, or a page
+    that is a scan (the run reads scans, and still raises a missing page of a statement)."""
+    with tempfile.TemporaryDirectory() as scratch:
+        path = Path(scratch) / "file.pdf"
+        path.write_bytes(data)
+        try:
+            pages = pdf_pages(path)
+            if not pages or any(not page.words for page in pages):
+                return None
+            if any(page.picture for page in pages) and pages_with_hidden_text(path):
+                return None               # a scanner's own reading under a scan, not typed text
+        except Exception:
+            return None
+    expected = own_page_count(pages)
+    if not expected:
+        return None
+    text = "\n".join(page.text() for page in pages)
+    account = read_statement(pages, "file.pdf", "text").account if looks_like_statement(text) else ""
+    return missing_pages(pages), expected, account or ""
+
+
+def pages_to_ask_for(found: list[tuple[str, list[int], int, str]]) -> list[tuple[str, list[int], int, str]]:
+    """Of (file, pages missing, pages it says it has, account), the documents to ask for again, in the order given.
+
+    A bank statement is asked for only when no copy of that account's statement among the files
+    is whole, and then only the copy with the fewest pages missing: the run uses the most
+    complete copy, and says the rest were not used.
+    """
+    whole = {account for _, missing, _, account in found if account and not missing}
+    fewest: dict[str, tuple] = {}
+    for item in found:
+        _, missing, _, account = item
+        if missing and account and account not in whole:
+            if account not in fewest or len(missing) < len(fewest[account][1]):
+                fewest[account] = item
+    return [item for item in found if item[1] and (not item[3] or fewest.get(item[3]) is item)]
+
+
+def pages_phrase(numbers: list[int]) -> str:
+    """[3] -> "page 3"; [2, 3, 5] -> "pages 2, 3 and 5"."""
+    if len(numbers) == 1:
+        return f"page {numbers[0]}"
+    return "pages " + ", ".join(str(n) for n in numbers[:-1]) + f" and {numbers[-1]}"
+
+
+def missing_pages_notice(pdfs: dict) -> None:
+    """Documents that say they have more pages than they hold, named as soon as the files are chosen, with what to ask
+    for. Nothing waits on it: the files can be processed as they are."""
+    found = []
+    for name, read in pdfs.items():
+        try:
+            summary = _pdf_pages_summary(read())
+        except OSError:
+            continue
+        if summary:
+            found.append((name, *summary))
+    asks = pages_to_ask_for(found)
+    if not asks:
+        return
+    lines = [f"- **{md(name)}** is missing {pages_phrase(missing)} of {expected}. "
+             + ("Ask the bank for the full statement." if account else "Ask whoever sent it for the full document.")
+             for name, missing, expected, account in asks]
+    one = len(asks) == 1 and len(asks[0][1]) == 1
+    st.warning(f"**{'A page is' if one else 'Pages are'} missing.** The files can still be processed now. When the full "
+               "copy comes, add it and process the month again.\n\n" + "\n".join(lines), icon=":material/find_in_page:")
 
 
 def folder_month(folder: Path) -> Found | None:
