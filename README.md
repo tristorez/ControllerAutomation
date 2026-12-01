@@ -38,9 +38,16 @@ It runs on Windows 10 and later (64-bit), and on Macs with macOS 14 or later, Ap
 Intel. On macOS 13 it starts without the built-in OCR, so scans and photos need Tesseract or are
 left to the AI reader alone; macOS 12 and older cannot run it.
 
-**For the person closing the month: one zip per system.** `uv run python tools/package.py`
-writes `Month-end tool for Mac.zip` and `Month-end tool for Windows.zip` to `scratch/` (and the
-source zip, `ControllerAutomation_handover.zip`, as before). Each holds one file to double-click,
+**What is sent to the client: one folder, by link.** `uv run --no-sync python tools/package.py`
+writes `Harbourline month-end handover/` to `scratch/`, and the same as a zip (over 50 MB, so it
+travels by link): a one-page *Read me first*, the guide and the short list of assumptions as
+PDFs (made from `docs/READ_ME_FIRST.md`, `docs/HANDOVER.md` and `docs/ASSUMPTIONS.md` at that
+commit, and refused, naming the line, if any part of them cannot be rendered), September's
+results copied as committed from `deliverables/` without the cover note, the two zips below,
+and the source zip.
+
+**For the person closing the month: one zip per system.** The same run writes `Month-end tool for Mac.zip` and `Month-end tool for Windows.zip` (and the source zip,
+`ControllerAutomation_handover.zip`, as before). Each holds one file to double-click,
 **Start month-end tool**, a short read-me, and everything else in `Tool files`, including a
 pinned copy of [uv](https://docs.astral.sh/uv/) checked against its published SHA-256. There is
 nothing to install by hand and no question to answer. The first start installs the tool for that
@@ -173,8 +180,9 @@ the month's files ─► intake ─► readers ─► self-checks ─► linking
 | `monthend/memory.py` | What is remembered between months, behind one storage interface. |
 | `monthend/outputs/` | The workbook, Marcus's report sheet, the page previews. |
 | `app/ui.py` | The web app's screens. |
+| `tools/` | `package.py` builds the zips and the handover folder; `mdpdf.py` turns the documents sent into PDFs, or refuses. |
 | `tests/` | More than 160 tests. September is the golden month; `make_october.py` builds a second month with the situations a second month brings; `test_review_fixes.py` holds the cases two outside reviews turned up; `test_no_hard_stops.py` the ways a gap in the tool could stop the month's work. |
-| `docs/` | [`HANDOVER.md`](docs/HANDOVER.md) for Dana, [`ASSUMPTIONS.md`](docs/ASSUMPTIONS.md), [`HOSTING.md`](docs/HOSTING.md). |
+| `docs/` | [`HANDOVER.md`](docs/HANDOVER.md) for Dana; [`ASSUMPTIONS.md`](docs/ASSUMPTIONS.md), the short list sent to the client, and [`RULES.md`](docs/RULES.md), the rules behind it in detail; [`READ_ME_FIRST.md`](docs/READ_ME_FIRST.md), the first page of the handover folder; [`HOSTING.md`](docs/HOSTING.md), a plan for later. |
 | `September_2026_Lakeshore/` | The month's files, as received. |
 
 ## Tests

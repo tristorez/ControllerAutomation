@@ -1,0 +1,265 @@
+"""What is sent to the client: the handover folder, and the PDFs made from the Markdown documents.
+
+The documents are edited by everyone, so the PDF maker is tested the way it will be broken: a
+construct it does not know, a character its fonts cannot show, a table row with a cell too many.
+Each must stop the build and name the line. And nothing may go missing quietly: every heading,
+paragraph, list item, table cell and line of code is looked for in the PDF it made.
+"""
+
+from __future__ import annotations
+
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "tools"))
+import mdpdf  # noqa: E402
+import package  # noqa: E402
+from test_launcher import fake_uv  # noqa: E402
+
+
+@pytest.mark.parametrize("document", [name for name, _ in package.HANDOVER_DOCUMENTS])
+def test_each_document_sent_is_rendered_whole(document, tmp_path):
+    text = (REPO / document).read_text(encoding="utf-8")
+    target = tmp_path / "out.pdf"
+    mdpdf.make_pdf(text, document, target)            # stops if anything is not understood or not found
+    expected = mdpdf.render(text, document, target)
+    blocks = mdpdf.parse(text, document)
+    headings = [b for b in blocks if b.kind == "heading"]
+    assert sum(1 for _, kind, _ in expected if kind == "text") >= len(headings)
+
+
+EVERYTHING = """# Title
+
+A paragraph with **bold**, *italic*, `code`, and a [link](https://example.com).
+It runs over two lines.
+
+## Lists
+
+1. **First.** Its text runs on
+   to a second line.
+
+   A second paragraph in the first item.
+
+   - A bullet inside it.
+   - Another, with `code`.
+2. Second.
+
+- Top bullet
+  - Nested bullet
+
+| Vendor | Amount | Note |
+|---|---:|---|
+| PawPrint Practice Software | 1,620.00 | A long note that wraps over several lines in its narrow column, beside a short one. |
+| MedWaste | 410.00 | Above contract. |
+
+```
+monthend note "MedWaste" --status Open --note "A line of code far longer than the page is wide, which has to be wrapped to fit."
+```
+"""
+
+
+def test_every_kind_of_block_is_rendered_and_found(tmp_path):
+    target = tmp_path / "all.pdf"
+    mdpdf.make_pdf(EVERYTHING, "all.md", target)
+    import pdfplumber
+
+    with pdfplumber.open(str(target)) as pdf:
+        text = " ".join(page.extract_text() for page in pdf.pages)
+    for words in ("A second paragraph in the first item.", "A bullet inside it.", "Nested bullet", "Above contract.",
+                  "PawPrint Practice Software", "1,620.00"):
+        assert words in text, words
+
+
+@pytest.mark.parametrize("markdown,says", [
+    ("> A quotation\n", "line 1: a quotation"),
+    ("Text\n\n<div>html</div>\n", "line 3: HTML"),
+    ("See ![a picture](x.png)\n", "line 1: an image"),
+    ("```\nnever closed\n", "line 1: a code block that is never closed"),
+    ("| A | B |\n|---|---|\n| 1 | 2 | 3 |\n", "line 3: a table row with 3 cells"),
+    ("| A | B |\n| 1 | 2 |\n", "line 1: a table needs a header row"),
+    ("An arrow → here\n", "line 1: '→' cannot be shown"),
+    ("Title\n=====\n", "line 2: an underlined heading"),
+    ("- An item\nnot indented under it\n", "line 2: a line under a list item that is not indented"),
+    ("Some **bold that never closes\n", "line 1: a * or **"),
+    ("Text\n\n---\n\nMore\n", "line 3: a horizontal rule"),
+    ("\tIndented with a tab\n", "line 1: a tab"),
+    ("Text\n\n    indented code\n", "line 3: text indented four spaces"),
+    ("A footnote[^1]\n", "line 1: a footnote"),
+    ("#Heading without a space\n", "line 1: a heading needs"),
+    ("Status | Use it when\n--- | ---\nWaiting | The fix is not in yet.\n", "line 1: a table must start and end"),
+    ("Text\n\nStatus | Use it when\n:--- | ---:\n", "line 3: a table must start and end"),
+    ("~~~\nmonthend status\n~~~\n", "line 1: a code block fenced with ~~~"),
+    ("- [ ] Send the report\n- [x] Back up the folder\n", "line 1: a check-box list item"),
+])
+def test_what_cannot_be_rendered_stops_the_build_and_names_the_line(markdown, says, tmp_path):
+    with pytest.raises(mdpdf.CannotRender, match="doc.md " + says.replace("*", r"\*").replace("(", r"\(")):
+        mdpdf.make_pdf(markdown, "doc.md", tmp_path / "doc.pdf")
+
+
+def test_a_wrapped_line_that_begins_with_a_number_stays_in_its_paragraph():
+    blocks = mdpdf.parse("The tool matched them by rule\n13. That rule is in the list.\n", "doc.md")
+    assert [b.kind for b in blocks] == ["paragraph"]
+    assert "13. That rule" in blocks[0].text
+
+
+@pytest.mark.parametrize("document", [name for name, _ in package.HANDOVER_DOCUMENTS])
+def test_no_heading_is_left_alone_at_the_foot_of_a_page(document, tmp_path):
+    import pdfplumber
+
+    text = (REPO / document).read_text(encoding="utf-8")
+    target = tmp_path / "out.pdf"
+    mdpdf.make_pdf(text, document, target)
+    headings = [mdpdf.plain(mdpdf.inline(b.text, document, b.line)) for b in mdpdf.parse(text, document)
+                if b.kind == "heading"]
+    with pdfplumber.open(str(target)) as pdf:
+        for number, page in enumerate(pdf.pages[:-1], start=1):
+            body = page.crop((0, 0, page.width, page.height - mdpdf.FOOTER_HEIGHT)).extract_text() or ""
+            last = body.strip().splitlines()[-1].strip()
+            assert not any(h == last or h.endswith(" " + last) for h in headings), \
+                f"page {number} ends with the heading {last!r}"
+
+
+def test_text_missing_from_the_pdf_stops_the_build(tmp_path):
+    target = tmp_path / "doc.pdf"
+    expected = mdpdf.render("# Title\n\nA paragraph.\n", "doc.md", target)
+    mdpdf.check(target, expected, "doc.md")
+    with pytest.raises(mdpdf.CannotRender, match="line 9: this text is missing"):
+        mdpdf.check(target, expected + [(9, "text", "A paragraph that was dropped.")], "doc.md")
+    with pytest.raises(mdpdf.CannotRender, match="line 7: a table cell is missing"):
+        mdpdf.check(target, expected + [(7, "cell 7 1", "A cell that was dropped")], "doc.md")
+
+
+def test_nothing_may_run_past_the_margin(tmp_path, monkeypatch):
+    """A line of code too long to wrap, as a later edit could make it, is refused rather than cut off."""
+    monkeypatch.setattr(mdpdf, "CODE_LINE", 400)
+    with pytest.raises(mdpdf.CannotRender, match="runs past the margin on page 1"):
+        mdpdf.make_pdf("```\n" + "x" * 300 + "\n```\n", "doc.md", tmp_path / "doc.pdf")
+
+
+# --------------------------------------------------------------------------- the folder
+
+
+def test_the_handover_folder_holds_what_was_agreed_and_the_results_as_committed(tmp_path, monkeypatch):
+    cache = fake_uv(tmp_path, monkeypatch)
+    out = tmp_path / "out"
+    package.build(out, source=REPO, cache=cache, handover=True)
+    folder = out / package.HANDOVER
+    top = sorted(path.name for path in folder.iterdir())
+    assert top == sorted(["Read me first.pdf", "How to run the month-end tool.pdf", "Assumptions.pdf",
+                          "September 2026 results", "Month-end tool for Windows.zip", "Month-end tool for Mac.zip",
+                          "Source code.zip"])
+    results = folder / "September 2026 results"
+    committed = REPO / "deliverables" / "September_2026_Lakeshore"
+    sent = sorted(path.name for path in results.iterdir())
+    assert sent == sorted(path.name for path in committed.iterdir()
+                          if path.is_file() and not path.name.startswith(package.NOT_SENT) and path.name != ".DS_Store")
+    assert not any(name.startswith("Cover_note") for name in sent), "the cover note is not sent"
+    for name in sent:
+        assert (results / name).read_bytes() == (committed / name).read_bytes(), f"{name} was changed"
+    for spec in package.SYSTEMS.values():
+        with zipfile.ZipFile(folder / spec["zip"]) as archive:
+            assert not any(n.startswith("Tool files/deliverables/") for n in archive.namelist())
+    with zipfile.ZipFile(folder / "Source code.zip") as archive:
+        assert all(n.startswith(package.SOURCE_PREFIX) for n in archive.namelist())
+        assert f"{package.SOURCE_PREFIX}deliverables/September_2026_Lakeshore/Cover_note_to_Marcus.md" in archive.namelist()
+    with zipfile.ZipFile(out / f"{package.HANDOVER}.zip") as archive:
+        in_zip = sorted(archive.namelist())
+    assert in_zip == sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file())
+
+
+def test_a_file_put_in_the_folder_by_someone_stops_the_build_and_is_kept(tmp_path, monkeypatch):
+    cache = fake_uv(tmp_path, monkeypatch)
+    out = tmp_path / "out"
+    package.build(out, source=REPO, cache=cache, handover=True)
+    folder = out / package.HANDOVER
+    mine = folder / "My cover email.txt"
+    mine.write_text("Hi Marcus, here it is.")
+    (folder / "September 2026 results" / "notes.txt").write_text("mine too")
+    before = sorted((p.relative_to(folder).as_posix(), p.read_bytes()) for p in folder.rglob("*") if p.is_file())
+    with pytest.raises(SystemExit, match=r"holds files this build did not make: My cover email.txt, "
+                                         r"September 2026 results/notes.txt\. Move them out"):
+        package.build(out, source=REPO, cache=cache, handover=True)
+    after = sorted((p.relative_to(folder).as_posix(), p.read_bytes()) for p in folder.rglob("*") if p.is_file())
+    assert after == before, "nothing in the folder was changed"
+
+
+@pytest.mark.parametrize("system_file", [".DS_Store", "Thumbs.db", "desktop.ini", "._Read me first.pdf",
+                                         "September 2026 results/.DS_Store", "September 2026 results/._notes.xlsx"])
+def test_a_file_the_computer_made_by_itself_neither_stops_the_build_nor_is_sent(system_file, tmp_path, monkeypatch):
+    """Finder leaves .DS_Store in a folder someone looked at, Windows Thumbs.db and desktop.ini, a share ._ files."""
+    cache = fake_uv(tmp_path, monkeypatch)
+    out = tmp_path / "out"
+    package.build(out, source=REPO, cache=cache, handover=True)
+    folder = out / package.HANDOVER
+    (folder / system_file).write_bytes(b"made by the computer")
+    package.build(out, source=REPO, cache=cache, handover=True)
+    assert not (folder / system_file).exists(), "not carried into the new folder"
+    with zipfile.ZipFile(out / f"{package.HANDOVER}.zip") as archive:
+        assert system_file not in archive.namelist()
+    assert not [p.name for p in out.iterdir() if ".earlier" in p.name or ".partial" in p.name]
+
+
+def test_a_file_only_the_earlier_build_made_goes_with_the_earlier_folder(tmp_path, monkeypatch, capsys):
+    """A result renamed between two builds (the report went from .pdf to .xlsx) was the earlier build's own."""
+    cache = fake_uv(tmp_path, monkeypatch)
+    out = tmp_path / "out"
+    package.build(out, source=REPO, cache=cache, handover=True)
+    real = package.files_from_folder
+
+    def renamed(folder):
+        return [package.Entry(e.name.replace("Vendor_Spend_Report", "Vendor_Report"), e.data, e.executable)
+                for e in real(folder)]
+
+    monkeypatch.setattr(package, "files_from_folder", renamed)
+    package.build(out, source=REPO, cache=cache, handover=True)
+    results = sorted(p.name for p in (out / package.HANDOVER / "September 2026 results").iterdir())
+    assert any(name.startswith("Vendor_Report") for name in results)
+    assert not any(name.startswith("Vendor_Spend_Report") for name in results)
+    assert not [p.name for p in out.iterdir() if ".earlier" in p.name], "nothing kept in a hidden folder"
+    assert "kept" not in capsys.readouterr().out
+
+
+def test_a_build_that_stops_leaves_the_earlier_folder_and_zip_as_they_were(tmp_path, monkeypatch):
+    cache = fake_uv(tmp_path, monkeypatch)
+    out = tmp_path / "out"
+    package.build(out, source=REPO, cache=cache, handover=True)
+    folder, handover_zip = out / package.HANDOVER, out / f"{package.HANDOVER}.zip"
+    before = sorted((p.relative_to(folder).as_posix(), p.read_bytes()) for p in folder.rglob("*") if p.is_file())
+    zip_before = handover_zip.read_bytes()
+    real = mdpdf.make_pdf
+    calls = []
+
+    def second_fails(text, source, target):
+        calls.append(source)
+        if len(calls) == 2:
+            raise mdpdf.CannotRender(f"{source} line 7: a quotation ('>') is not understood.")
+        real(text, source, target)
+
+    monkeypatch.setattr(mdpdf, "make_pdf", second_fails)
+    with pytest.raises(SystemExit, match="Nothing was changed"):
+        package.build(out, source=REPO, cache=cache, handover=True)
+    after = sorted((p.relative_to(folder).as_posix(), p.read_bytes()) for p in folder.rglob("*") if p.is_file())
+    assert after == before and handover_zip.read_bytes() == zip_before
+    assert not [p.name for p in out.iterdir() if ".partial" in p.name or ".earlier" in p.name], "nothing half made"
+
+
+def test_a_document_that_cannot_be_rendered_stops_the_handover(tmp_path, monkeypatch):
+    cache = fake_uv(tmp_path, monkeypatch)
+
+    def refuse(text, source, target):
+        raise mdpdf.CannotRender(f"{source} line 12: a quotation ('>') is not understood.")
+
+    monkeypatch.setattr(mdpdf, "make_pdf", refuse)
+    with pytest.raises(SystemExit, match="The handover was not built. docs/READ_ME_FIRST.md line 12"):
+        package.build(tmp_path / "out", source=REPO, cache=cache, handover=True)
+
+
+def test_one_systems_zip_needs_no_pdf_maker(tmp_path, monkeypatch):
+    cache = fake_uv(tmp_path, monkeypatch)
+    monkeypatch.setitem(sys.modules, "reportlab", None)       # as on a plain Python
+    made = package.build(tmp_path / "out", source=REPO, cache=cache, systems=["mac"], source_zip=False)
+    assert [path.name for path in made] == ["Month-end tool for Mac.zip"]

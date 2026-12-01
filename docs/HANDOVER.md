@@ -39,8 +39,7 @@ fills in is a copy.
      tool's own text recognition (see "If something goes wrong"). Windows needs Windows 10 or
      later, 64-bit. On an older system the tool says so, and what to do.
    - The tool installs for you only, in your own folders, so it needs no administrator. If
-     your computer blocks it all the same, your IT team needs to allow it, or the tool can be
-     hosted for you instead (see `HOSTING.md`).
+     your computer blocks it all the same, your IT team needs to allow it.
 3. Your browser opens on the tool. Go to **Set up** and paste the AI key you were given.
    The key lets the tool take a second reading of scanned and photographed invoices and of
    contracts, and read a scanned bank statement again if the first reading does not add up.

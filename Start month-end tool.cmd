@@ -92,13 +92,12 @@ goto :wait
 :thirtytwo
 echo.
 echo The month-end tool needs 64-bit Windows, and this computer runs 32-bit Windows.
-echo Ask IT, or have the tool hosted for you instead.
+echo Ask IT to set up the tool on a 64-bit Windows computer.
 goto :wait
 
 :oldwindows
 echo.
-echo The month-end tool needs Windows 10 or later. Ask IT to update this computer, or have the
-echo tool hosted for you instead.
+echo The month-end tool needs Windows 10 or later. Ask IT to update this computer.
 goto :wait
 
 :nouv
