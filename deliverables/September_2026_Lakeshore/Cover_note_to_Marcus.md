@@ -37,16 +37,16 @@ November 1.
 
 1. **Card processing fees, bank fee and interest are not in the ledger** (1,894.27, 42.50 and
    18.44). They are on the bank statement. The entries are written out, ready to book.
-2. **A plumbing repair of 1,440.75 was paid with no invoice on file** (QF Plumbing). Dana is
-   getting it.
+2. **A plumbing repair of 1,440.75 was paid with no invoice on file** (QF Plumbing). Dana
+   says she will dig it out.
 3. **A lab invoice was entered 500.00 too high** (Clearwater CDL-06120). The right amount was
    paid, so no money was lost, but lab fees are overstated by 442.48 and accounts payable by
    500.00. The correcting entry is ready to book. This report already uses the right figure.
 4. **Fresh Linen looks to have billed the same delivery twice** (122.04 each, a day apart,
-   both paid). Dana is asking them.
+   both paid). Dana needs to ask them.
 5. **Page 3 of 4 of the operating bank statement is missing.** The 20 ledger entries that fall
    on that page add up exactly to the statement's own totals, so nothing looks wrong, but they
-   could not be checked line by line. Dana is downloading the full statement.
+   could not be checked line by line. Dana needs to download the full statement.
 
 ## How far to trust the numbers
 
@@ -61,8 +61,9 @@ statement was read once, on the computer, and proven line by line by its own run
 and totals. Nothing is calculated or matched by AI. The AI reading for the whole month cost
 about 25 cents.
 
-Five questions are with Dana. None of them holds up this report: for each one I made an
-assumption and wrote it down (`docs/ASSUMPTIONS.md`).
+Five questions for Dana are open: the missing statement page, MedWaste, PawPrint's catch-up
+bill, the lab invoice and Fresh Linen. None of them holds up this report: for each one I made
+an assumption and wrote it down (`docs/ASSUMPTIONS.md`).
 
 ## What happens next month
 
