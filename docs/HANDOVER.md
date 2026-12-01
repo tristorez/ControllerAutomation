@@ -62,8 +62,11 @@ fills in is a copy.
    processed here first. The tool opens on **Add files**, which says Lakeshore Clinic's
    September 2026 files are already here: press **Process September 2026**. It takes under a
    minute, then opens September's **Exceptions**, with your October 1 email at the bottom of
-   the page. Set MedWaste and QF Plumbing to **Open** with your notes from that email. You
-   do this once. From then on each month builds on the one before.
+   the page. Set MedWaste, QF Plumbing and the incomplete operating statement to **Open**,
+   with your notes from that email and from your answers to my questions: under **Your
+   decision**, choose the status, write in **Your note** and save. The workbook and report I
+   sent already carry these notes. You do this once. From then on each month builds on the
+   one before.
 
 The tool runs in the background: no window needs to stay open. When you are done, press
 **Close the tool** at the bottom of the menu on the left. Your work is saved as you go. Starting
@@ -339,11 +342,14 @@ uv run --extra ocr monthend exclude <file> --reason "Sent twice by the vendor."
 uv run --extra ocr monthend show <file>             see how one document reads
 ```
 
-The two notes recorded for September were entered this way, from your October 1 email:
+The notes in September's workbook and report were put in this way, from your October 1 email
+and your answers to my questions. In the app the same is done on the **Exceptions** page,
+under **Your decision** (step 4 of "Setting it up, once"):
 
 ```
-monthend note "MedWaste" --status Open --note "Dana (Oct 1 email): the rep told her in the summer that pickup prices went up and she agreed. No signed amendment yet."
-monthend note "QF Plumbing" --status Open --note "Dana (Oct 1 email): an emergency on the 9th, paid the same day. She will dig out the invoice."
+monthend note "MedWaste" --status Open --note "Dana (Oct 1 email): the rep told her in the summer that pickup prices went up and she agreed. Dana (reply to questions): the new price applies from September, and there is nothing in writing."
+monthend note "QF Plumbing" --status Open --note "Dana (Oct 1 email): an emergency on the 9th, paid the same day. Dana (reply to questions): not found yet; she will send it when she does."
+monthend note "statement is incomplete" --status Open --note "Dana (reply to questions): the bank cannot provide page 3 before the deadline. When the full statement comes, it takes the place of this copy."
 ```
 
 ## What it does not handle yet

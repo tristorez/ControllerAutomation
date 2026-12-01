@@ -75,7 +75,7 @@ that the readings are saved and a run takes about a second.
 **Run September before October.** A new computer has no memory yet: the tool keeps it in a
 `Month-end close` folder in Documents (or where `MONTHEND_WORKSPACE` or `--workspace` says),
 not in the repository. October builds on September's close, so on a new computer
-run `September_2026_Lakeshore` once first. `docs/HANDOVER.md` has the two notes to record
+run `September_2026_Lakeshore` once first. `docs/HANDOVER.md` has the three notes to record
 after it.
 
 **The AI key.** Scanned and photographed invoices, and contracts, get a second reading from an AI model.
