@@ -149,7 +149,9 @@ them by email; each holds until they answer.
 
 ## About the cost plan
 
-34. **There is no cost plan in the files.** The report checks the contract vendors against
-    their contracts and groups the rest of the spend by category, as Dana's layout does.
-    **Asked Marcus** for the plan, or its key categories and targets, so that each clinic's
-    report can show actual spend against plan.
+34. **The report has no plan column for now.** There is no cost plan in the files. The report
+    checks the contract vendors against their contracts and groups the rest of the spend by
+    category, as Dana's layout does. **Marcus answered**: "Contract vendors against their
+    contracts, and the rest grouped by category, is what I need for now." If he later sends the
+    plan, or its key categories and targets, each clinic's report can show actual spend against
+    plan.
