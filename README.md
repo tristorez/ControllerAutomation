@@ -58,15 +58,16 @@ uv run --extra ocr monthend status                         # months run so far, 
 A first run of September takes about 20 seconds and makes 11 AI calls (about 25 cents). After
 that the readings are saved and a run takes about a second.
 
-**Run September before October.** A fresh copy of the tool has no memory (the `workspace`
-folder is not in the repository). October builds on September's close, so on a new computer
+**Run September before October.** A new computer has no memory yet: the tool keeps it in a
+`Month-end close` folder in Documents (or where `MONTHEND_WORKSPACE` or `--workspace` says),
+not in the repository. October builds on September's close, so on a new computer
 run `September_2026_Lakeshore` once first. `docs/HANDOVER.md` has the two notes to record
 after it.
 
 **The AI key.** Scanned and photographed invoices, and contracts, get a second reading from an AI model.
 A scanned bank statement gets one only if its own figures do not prove the first.
-Copy `.env.example` to `.env` and put an Anthropic API key in it, or paste it on the app's
-Set up page. Without a key the tool still runs, and marks those documents as read once.
+Paste an Anthropic API key on the app's Set up page, which saves it in this computer's settings
+folder for the tool, or put it in a `.env` file in the tool's folder, as `.env.example` shows. Without a key the tool still runs, and marks those documents as read once.
 
 ## How it works
 

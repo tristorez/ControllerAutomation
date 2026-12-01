@@ -14,12 +14,14 @@ from __future__ import annotations
 import datetime as dt
 import getpass
 import json
+import re
+import shutil
 import threading
 import time
 import traceback
 import uuid
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from . import files
 from .engine import NoLedgerError, clinic_memory, memory_of, remember_outputs, run_month
@@ -156,6 +158,27 @@ def _run_dir(settings: Settings, run_id: str) -> Path:
     return settings.workspace / "runs" / run_id
 
 
+RUN_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")
+
+
+def where_now(settings: Settings, saved: str | Path) -> Path:
+    """A location saved with a month, as it is on this computer now.
+
+    A month's files that the tool keeps itself (its run's copy, under ``runs``) are found in
+    the memory wherever the memory is now: moved out of the tool's folder, or copied to
+    another computer. Anything else is where it was saved.
+    """
+    path = Path(saved)
+    if path.exists():
+        return path
+    parts = PureWindowsPath(str(saved)).parts          # splits on / and \ alike, whichever computer saved it
+    for index in range(len(parts) - 1, 0, -1):
+        if parts[index - 1] == "runs" and RUN_ID.fullmatch(parts[index]):
+            moved = settings.workspace.joinpath("runs", *parts[index:])
+            return moved if moved.exists() else path
+    return path
+
+
 def new_run_folder(settings: Settings) -> tuple[str, Path]:
     """A fresh folder for a run. Uploaded files go in its ``inputs`` folder."""
     run_id = f"{dt.datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
@@ -255,7 +278,7 @@ def rerun(settings: Settings, result: MonthResult) -> tuple[MonthResult, dict[st
 
     Saved readings are used, so this takes a second or two and calls no AI.
     """
-    source = Path(result.source)
+    source = where_now(settings, result.source)
     if not source.exists():
         raise FileNotFoundError(
             f"The files for {result.month_label} are no longer at {source}. Add them again on the Add files page.")
@@ -283,6 +306,21 @@ def stash_uploads(settings: Settings, files: list[tuple[str, bytes]]) -> tuple[s
     return run_id, inputs
 
 
+def stash_folder(settings: Settings, source: Path) -> tuple[str, Path]:
+    """Copy a month's folder (or a zip of it) into a new run folder and return (run id, what to run).
+
+    The run reads the tool's own copy, now and whenever the month is run again, so the
+    folder it came from can be moved or deleted afterwards.
+    """
+    run_id, folder = new_run_folder(settings)
+    target = folder / "inputs" / source.name
+    if source.is_dir():
+        shutil.copytree(source, target)
+    else:
+        shutil.copy2(source, target)
+    return run_id, target
+
+
 # --------------------------------------------------------------------------- a month's files
 
 
@@ -307,7 +345,7 @@ def source_path(settings: Settings, result: MonthResult, file: str | None) -> Pa
     while current is not None and seen < 12:
         for row in current.inventory:
             if row.path and (row.name == file or Path(row.name).name == Path(file).name):
-                path = Path(row.path)
+                path = where_now(settings, row.path)
                 if path.exists():
                     return path
         seen += 1
@@ -362,19 +400,31 @@ def environment(settings: Settings) -> list[Check]:
     ]
 
 
-def save_api_key(key: str) -> Path:
-    """Write the AI key to the tool's own ``.env`` file (never to the workspace, the outputs or the repository)."""
+def save_setting(name: str, value: str) -> Path:
+    """Write one setting to this computer's settings file for the tool, keeping every other line in it.
+
+    Never to the memory, the outputs or the repository. The file is in the computer's
+    settings folder for applications, which is not synced, and only its owner can read it.
+    """
     import os
 
-    from .settings import PROJECT_ROOT
+    from .settings import OLD_SETTINGS, settings_file, write_private
 
+    path = settings_file()
+    # The first time, an earlier version's file (in the tool's folder) is carried across whole.
+    start = path if path.exists() or os.environ.get("MONTHEND_SETTINGS_FOLDER", "").strip() else OLD_SETTINGS
+    lines = start.read_text(encoding="utf-8").splitlines() if start.exists() else []
+    lines = [line for line in lines if line.split("=", 1)[0].strip() != name]
+    lines.append(f"{name}={value}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_private(path, "\n".join(lines) + "\n")
+    os.environ[name] = value
+    return path
+
+
+def save_api_key(key: str) -> Path:
+    """Save the AI key in this computer's settings file for the tool (see ``save_setting``)."""
     key = key.strip()
     if not key or any(ch.isspace() for ch in key):
         raise ValueError("That does not look like a key.")
-    path = PROJECT_ROOT / ".env"
-    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
-    lines = [line for line in lines if not line.strip().startswith("ANTHROPIC_API_KEY")]
-    lines.append(f"ANTHROPIC_API_KEY={key}")
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    os.environ["ANTHROPIC_API_KEY"] = key
-    return path
+    return save_setting("ANTHROPIC_API_KEY", key)

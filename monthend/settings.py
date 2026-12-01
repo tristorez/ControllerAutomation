@@ -1,28 +1,154 @@
-"""Settings come from the environment (and a local ``.env`` file), never from code.
+"""Settings come from the environment (and ``.env`` files), never from code.
 
 That keeps secrets out of the repository and lets a hosted version supply the same values
 from its own configuration.
+
+Where things are kept does not depend on where the tool's folder is. Its memory is a
+"Month-end close" folder in the user's Documents, the same whichever copy of the tool is
+started, so the tool's folder can be moved, replaced by a newer version or deleted. This
+computer's own settings, such as the AI key, are in the computer's settings folder for
+applications, which is never synced. Earlier versions kept both inside the tool's folder:
+the first start of this one copies them across and leaves the originals where they were.
 """
 
 from __future__ import annotations
 
 import os
+import shutil
+import sys
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+MEMORY_NAME = "Month-end close"            # the memory's folder, in Documents
+SETTINGS_NAME = "MonthEndTool"             # this computer's settings for the tool (the Windows launcher keeps Python there too)
+OLD_MEMORY = PROJECT_ROOT / "workspace"    # where earlier versions kept the memory...
+OLD_SETTINGS = PROJECT_ROOT / ".env"       # ...and the AI key
+MOVED_NOTE = "MOVED.txt"                   # left in the old memory once it has been copied
+
+_carrying = threading.Lock()
+
+
+def documents_folder() -> Path:
+    """The user's Documents folder, where the computer really keeps it (Windows may have moved it into OneDrive)."""
+    if sys.platform == "win32":
+        try:
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as key:
+                value, _ = winreg.QueryValueEx(key, "Personal")
+            found = Path(os.path.expandvars(value))
+            if found.is_absolute():
+                return found
+        except OSError:
+            pass
+    return Path.home() / "Documents"
+
+
+def default_workspace() -> Path:
+    """Where the tool keeps its memory unless told otherwise."""
+    return documents_folder() / MEMORY_NAME
+
+
+def settings_folder() -> Path:
+    """This computer's own settings for the tool, such as the AI key: never in a folder that is synced or shared."""
+    chosen = os.environ.get("MONTHEND_SETTINGS_FOLDER", "").strip()
+    if chosen:
+        return Path(chosen)
+    if sys.platform == "win32":
+        return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / SETTINGS_NAME
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / SETTINGS_NAME
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / SETTINGS_NAME
+
+
+def settings_file() -> Path:
+    return settings_folder() / ".env"
+
+
+def _holds_files(folder: Path) -> bool:
+    try:
+        return folder.is_dir() and any(path.is_file() for path in folder.rglob("*"))
+    except OSError:
+        return False
+
+
+def carry_over_memory(old: Path, new: Path) -> bool:
+    """Copy the memory an earlier version kept inside the tool's folder to where it is kept now. True if copied.
+
+    Never copies over a memory that already holds something. The old folder stays where it
+    was, with a note saying where the memory went, so it is never copied twice (not even if
+    the new folder is later emptied). If the copy cannot be made, nothing is half done.
+    """
+    with _carrying:
+        if not _holds_files(old) or (old / MOVED_NOTE).exists() or _holds_files(new):
+            return False
+        staging = new.with_name(f"{new.name} (being copied {os.getpid()})")
+        try:
+            shutil.rmtree(staging, ignore_errors=True)
+            shutil.copytree(old, staging)
+            if _holds_files(new):             # another start of the tool got there first
+                shutil.rmtree(staging, ignore_errors=True)
+                return False
+            if new.exists():
+                shutil.rmtree(new)            # empty folders only
+            staging.rename(new)
+        except OSError:
+            shutil.rmtree(staging, ignore_errors=True)
+            return False
+        try:
+            (old / MOVED_NOTE).write_text(
+                f"The month-end tool's memory is now kept in:\n\n    {new}\n\n"
+                "This folder is the copy it was taken from. The tool no longer uses it, and it can be deleted once "
+                "the tool shows your months.\n", encoding="utf-8")
+        except OSError:
+            pass                              # the copy is made; the note is a courtesy
+        return True
+
+
+def carry_over_settings(old: Path, new: Path) -> bool:
+    """Copy an earlier version's settings file to where it is kept now, every line of it. True if copied.
+
+    The old file stays where it was (it is still read, after the new one).
+    """
+    with _carrying:
+        if new.exists() or not old.is_file():
+            return False
+        try:
+            new.parent.mkdir(parents=True, exist_ok=True)
+            write_private(new, old.read_text(encoding="utf-8"))
+        except OSError:
+            return False
+        return True
+
+
+def write_private(path: Path, text: str) -> None:
+    """Write a file only its owner can read: it may hold a key."""
+    handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(handle, "w", encoding="utf-8") as file:
+        file.write(text)
 
 
 def load_env() -> None:
-    """Load ``.env`` from the current folder or the project folder, without overriding real environment values."""
+    """Load the settings files, without overriding real environment values; for each value the first file wins.
+
+    This computer's settings for the tool come first, then a ``.env`` in the current folder or
+    the tool's folder (where earlier versions kept it, and where a developer may keep one).
+    """
     try:
         from dotenv import load_dotenv
     except ImportError:
         return
-    for candidate in (Path.cwd() / ".env", PROJECT_ROOT / ".env"):
-        if candidate.exists():
-            load_dotenv(candidate, override=False)
-            break
+    loaded: set[Path] = set()
+    for candidate in (settings_file(), Path.cwd() / ".env", OLD_SETTINGS):
+        try:
+            if candidate.is_file() and candidate.resolve() not in loaded:
+                loaded.add(candidate.resolve())
+                load_dotenv(candidate, override=False)
+        except OSError:
+            continue
 
 
 @dataclass(frozen=True)
@@ -37,10 +163,25 @@ class Settings:
     review_months: int           # accepted exceptions ask to be re-confirmed after this long
 
 
+def chosen_workspace() -> Path:
+    """The memory, unless one is named: the folder in Documents, with an earlier version's memory copied in first.
+
+    If that copy cannot be made, the earlier memory stays in use where it is, so nothing is lost.
+    """
+    new = default_workspace()
+    carry_over_memory(OLD_MEMORY, new)
+    if not _holds_files(new) and _holds_files(OLD_MEMORY) and not (OLD_MEMORY / MOVED_NOTE).exists():
+        return OLD_MEMORY
+    return new
+
+
 def get_settings(workspace: Path | str | None = None, use_ai: bool | None = None) -> Settings:
+    if not os.environ.get("MONTHEND_SETTINGS_FOLDER", "").strip():
+        carry_over_settings(OLD_SETTINGS, settings_file())
     load_env()
     key = bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())
-    chosen = Path(workspace or os.environ.get("MONTHEND_WORKSPACE") or (PROJECT_ROOT / "workspace"))
+    named = workspace or os.environ.get("MONTHEND_WORKSPACE", "").strip()
+    chosen = Path(named) if named else chosen_workspace()
     ai_wanted = os.environ.get("MONTHEND_USE_AI", "1").strip().lower() not in {"0", "false", "no", "off"}
     return Settings(
         workspace=chosen if chosen.is_absolute() else (Path.cwd() / chosen),

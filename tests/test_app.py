@@ -330,8 +330,12 @@ def test_the_first_run_offers_the_month_already_in_the_tools_folder(tmp_path, mo
     assert starter.label == "Process September 2026"
     starter.click().run()
     assert not at.exception, [str(e.value) for e in at.exception]
-    assert started == [(SEPTEMBER, False, False)]          # no AI when it is switched off, saved readings reused
-    assert at.session_state["run"] == "a-run"
+    [(source, use_ai, refresh)] = started
+    assert (use_ai, refresh) == (False, False)             # no AI when it is switched off, saved readings reused
+    # The run reads the tool's own copy, kept in its memory, so the tool's folder can move afterwards.
+    assert source.is_relative_to(tmp_path / "empty" / "runs") and source.name == SEPTEMBER.name
+    assert (source / "GL_Export_Sep2026.xlsx").read_bytes() == (SEPTEMBER / "GL_Export_Sep2026.xlsx").read_bytes()
+    assert at.session_state["run"] == source.parents[1].name      # the run that copy belongs to
 
 
 def _set_up_then_add_files(ui: str) -> None:

@@ -14,7 +14,10 @@ fills in is a copy.
 
 ## Setting it up, once
 
-1. Put the tool's folder somewhere on your computer. Your Documents folder is fine.
+1. Unzip the tool anywhere: your Documents or Downloads folder is fine. (On Windows,
+   right-click the zip and choose **Extract All**.) Where it is does not matter: the tool
+   keeps its memory in a **Month-end close** folder in your Documents and finds it from
+   wherever it is started, so a newer version can go anywhere and the old one be deleted.
 2. Double-click **`Start.cmd`** (Windows) or **`Start.command`** (Mac).
    - The first time, it asks to install a small program called *uv*, which installs
      everything else. Say yes. The download is about 250 MB and takes a few minutes.
@@ -152,13 +155,20 @@ carries open items forward by itself.
 
 ## Where things are kept, and backing up
 
-Everything the tool remembers is in the **`workspace`** folder inside the tool's folder:
-last month's close for each clinic, your statuses and notes, and saved readings of documents.
-Each run also has its own folder under `workspace/runs`, with the files as you gave them and
-what was produced.
+Everything the tool remembers is in a folder called **Month-end close** in your Documents:
+last month's close for each clinic, your statuses and notes, saved readings of documents,
+and a folder for each time a month was processed (under `runs`), holding the tool's own copy
+of the files you gave it and what was produced. It is the same folder whichever copy of the
+tool you start, so the tool's own folder can be moved, replaced by a newer version or deleted
+without losing anything. The AI key is kept apart from it, on this computer only.
 
-**Back up the `workspace` folder.** If you move to a new computer, copy it across and the
-tool carries on where it left off. The Set up page shows exactly where it is.
+**Back up the Month-end close folder.** If you move to a new computer, copy it into Documents
+there and the tool carries on where it left off. The Set up page shows exactly where it is,
+and where the key is.
+
+Earlier versions kept the memory in a `workspace` folder inside the tool's folder, and the key
+in a `.env` file beside it. The first time this version starts it copies both across, and
+leaves a note in the old `workspace` folder saying where the memory went.
 
 ## If something goes wrong
 

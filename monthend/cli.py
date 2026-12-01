@@ -25,7 +25,7 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--workspace", type=Path, default=None,
-                        help="Where the tool keeps its memory. Defaults to the workspace folder beside the tool.")
+                        help="Where the tool keeps its memory. Defaults to the Month-end close folder in Documents.")
 
     preflight = commands.add_parser("preflight", parents=[common], help="List what is in a month's folder, without running anything.")
     preflight.add_argument("folder", type=Path)

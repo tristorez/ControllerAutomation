@@ -43,7 +43,7 @@ from monthend.outputs import previews  # noqa: E402
 from monthend.readers.ledger import looks_like_ledger, read_ledger  # noqa: E402
 from monthend.readers.ocr import IMAGE_SUFFIXES  # noqa: E402
 from monthend.results import MonthResult  # noqa: E402
-from monthend.settings import PROJECT_ROOT, get_settings  # noqa: E402
+from monthend.settings import PROJECT_ROOT, get_settings, settings_file  # noqa: E402
 
 WAITING = {"New", "Changed", "Review due"}          # not yet looked at by the controller
 LEDGER_TYPES = {".xlsx", ".xlsm", ".csv"}           # what a ledger export can be
@@ -300,8 +300,8 @@ def update_month(result: MonthResult, done: str, recorded: bool = True) -> None:
 
 
 def files_gone(result: MonthResult) -> bool:
-    """True when the month's files are no longer where they were read from, so a change could not be shown in it."""
-    return not Path(result.source).exists()
+    """True when the files a month was processed from are no longer on this computer (so it cannot be run again)."""
+    return not service.where_now(settings(), result.source).exists()
 
 
 def hold_focus(list_name: str, identity: str) -> None:
@@ -554,8 +554,8 @@ def choose_files() -> tuple[Path | None, list, str]:
                               placeholder="e.g. C:\\Close\\October_2026_Lakeshore",
                               help="The full location of the month's folder, or of a zip of it.")
         st.caption("To copy a folder's location: on a Mac, select it in Finder and press Option-Command-C. On Windows, "
-                   "hold Shift, right-click the folder and choose Copy as path. The files are read where they are, so "
-                   "leave the folder in place until the month is done.")
+                   "hold Shift, right-click the folder and choose Copy as path. The tool keeps its own copy of the "
+                   "files, so the folder can be moved afterwards.")
         typed = (typed or "").strip().strip('"').strip("'")
         if typed:
             path = Path(typed).expanduser()
@@ -591,9 +591,10 @@ def read_back(names: list[str], sheets: dict[str, bytes], remembered: list) -> t
     """
     summary = file_mix(names)
     ledgers = ledger_exports(sheets)
-    if len(names) >= MOST_FILES:
-        st.warning(f"This folder holds more than {MOST_FILES:,} files, far more than a month's. Check that it is the "
-                   "month's folder and not, say, the whole Desktop.", icon=":material/warning:")
+    if len(names) >= MOST_FILES:          # the tool would copy them all: not a month's files
+        st.warning(f"This folder holds more than {MOST_FILES:,} files, far more than a month's. Choose the month's "
+                   "folder, not, say, the whole Desktop.", icon=":material/warning:")
+        return None, False
     if not ledgers:
         if any(name.lower().endswith(".zip") for name in names):
             st.info(f"{summary}. No ledger export is among the loose files; the run looks inside the zip for one.",
@@ -797,11 +798,12 @@ def start(config, source: Path | None, uploads) -> None:
     """Start a run in the background and follow it on this screen. How files are read is chosen on the Set up page."""
     refresh = st.session_state.pop("refresh_next", False)          # for the next run only
     chosen = dataclasses.replace(config, use_ai=st.session_state.get("use_ai", config.use_ai) and config.api_key_present)
+    # The run reads the tool's own copy of the files, so where they came from can change afterwards.
     if source is None:
         run_id, source = service.stash_uploads(config, [(item.name, item.getvalue()) for item in uploads])
-        service.start_run(chosen, source, run_id=run_id, refresh=refresh)
     else:
-        run_id = service.start_run(chosen, source, refresh=refresh)
+        run_id, source = service.stash_folder(config, source)
+    service.start_run(chosen, source, run_id=run_id, refresh=refresh)
     st.session_state["run"] = run_id
     st.rerun()
 
@@ -1481,10 +1483,12 @@ def setup_page() -> None:
 
     st.subheader("Where things are kept")
     st.markdown(
-        f"- **The tool's memory:** `{config.workspace}`. Last month's close, your decisions and notes, and saved readings "
-        "of documents. Back this folder up; it is what lets next month pick up where this one ended.\n"
-        "- **Each run:** a folder of its own under `runs` in the same place, holding the files as given and what was produced.\n"
-        "- **Your own files are never changed.** The workbook the tool fills in is a copy.")
+        f"- **The tool's memory:** `{config.workspace}`. Every month's close, your decisions and notes, each month's "
+        "files as you gave them and what was produced, and saved readings of documents. It is the same whichever copy "
+        "of the tool is started, so the tool's own folder can be moved, replaced by a newer version or deleted. Back "
+        "this folder up; it is what lets next month pick up where this one ended.\n"
+        f"- **The AI key:** `{settings_file()}`, on this computer only.\n"
+        "- **Your own files are never changed.** The tool works on its own copy, and the workbook it fills in is a copy.")
 
 
 # --------------------------------------------------------------------------- the app

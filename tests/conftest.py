@@ -8,8 +8,10 @@ session, so the files are read once however many tests use them.
 from __future__ import annotations
 
 import dataclasses
+import os
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -27,6 +29,18 @@ from monthend.settings import get_settings  # noqa: E402
 REPO = Path(__file__).resolve().parent.parent
 SEPTEMBER = REPO / "September_2026_Lakeshore"
 SAVED_READINGS = Path(__file__).resolve().parent / "fixtures" / "readings"
+
+
+def pytest_configure(config):
+    """The tests never use, or copy into, the memory and settings of the computer they run on."""
+    hold = Path(tempfile.mkdtemp(prefix="monthend-tests-"))
+    config._monthend_hold = hold
+    os.environ["MONTHEND_WORKSPACE"] = str(hold / "memory")
+    os.environ["MONTHEND_SETTINGS_FOLDER"] = str(hold / "settings")
+
+
+def pytest_unconfigure(config):
+    shutil.rmtree(getattr(config, "_monthend_hold", ""), ignore_errors=True)
 
 
 @pytest.fixture(scope="session")
