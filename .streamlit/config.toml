@@ -1,4 +1,4 @@
-# Settings for the local web app. Start.command and Start.cmd run it from this folder.
+# Settings for the local web app. monthend/launcher.py, started by the Start files, runs it from this folder.
 
 [server]
 address = "127.0.0.1"          # this computer only

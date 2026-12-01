@@ -16,6 +16,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.13.10"     # the uv the handover zips carry (UV_VERSION in tools/package.py)
       - name: Install (prebuilt packages only)
         run: uv sync --frozen --extra ocr
       - name: Check the environment
@@ -31,37 +33,112 @@ jobs:
         env:
           MONTHEND_OCR: rapidocr
           PYTHONUTF8: "1"
-      # The launchers themselves, last because they reinstall without the test tools: double-click
-      # is all Dana does, so each system starts the tool the way she would and waits for it to answer.
-      - name: Start the tool with the Windows launcher
+      # The handover zip itself, last. Double-click is all a controller does, so each system builds
+      # its own zip, unzips it into a folder with a hard name, and starts the tool from it the way she
+      # would: the first start installs it; a second start shows the same tool; the installed copy
+      # starts with no internet; and on Windows, the Start file run from inside the zip says to unzip.
+      - name: Build the Windows zip and start the tool from it
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          MONTHEND_NO_BROWSER: "1"
+          PYTHONUTF8: "1"
         run: |
-          $launcher = Start-Process -FilePath "cmd.exe" -ArgumentList "/c", "Start.cmd" -PassThru -RedirectStandardOutput start.log -RedirectStandardError start.err
-          $up = $false
-          foreach ($try in 1..150) {
-            Start-Sleep -Seconds 2
-            try {
-              if ((Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "http://127.0.0.1:8501/_stcore/health").StatusCode -eq 200) { $up = $true; break }
-            } catch { }
+          uv run --frozen python tools/package.py --system windows --out dist
+          $state = Join-Path $env:LOCALAPPDATA "MonthEndTool"
+          $empty = Join-Path $env:RUNNER_TEMP "empty.txt"
+          Set-Content -Path $empty -Value ""
+          function Start-Tool([string]$folder, [string]$file) {
+            $said = Join-Path $env:RUNNER_TEMP "said.txt"
+            $p = Start-Process -FilePath "cmd.exe" -ArgumentList "/c", "`"$file`"" -WorkingDirectory $folder -PassThru -NoNewWindow -RedirectStandardInput $empty -RedirectStandardOutput $said
+            if (-not $p.WaitForExit(1200000)) { Write-Host "The start did not finish."; exit 1 }
+            Get-Content $said | Write-Host
+            return $p.ExitCode
           }
-          # Stopping the tool is tidying up, not part of the check: one of its processes may have gone
-          # already, and taskkill then reports an error that would otherwise fail a start that worked.
-          taskkill /PID $launcher.Id /T /F 2>&1 | Out-Null
-          Get-Content start.log -Tail 30
-          if (-not $up) { Get-Content start.err -Tail 30; exit 1 }
+          function Running { Get-Content (Join-Path $state "running.json") -Raw | ConvertFrom-Json }
+          function Answers($port) {
+            try { return (Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 "http://127.0.0.1:$port/_stcore/health").StatusCode -eq 200 } catch { return $false }
+          }
+          function Stop-Tool {
+            $info = Running
+            Push-Location $info.root
+            & (Join-Path $state "venv\Scripts\python.exe") -m monthend.launcher stop
+            Pop-Location
+            if (Answers $info.port) { Write-Host "The tool is still answering after stop."; exit 1 }
+          }
+
+          $place = Join-Path $env:RUNNER_TEMP "Dana's month-end (é)"
+          Expand-Archive -Path "dist/Month-end tool for Windows.zip" -DestinationPath $place
+          Write-Host "== First start, from the unzipped folder"
+          $code = Start-Tool $place "Start month-end tool.cmd"
+          if ($code -ne 0) { Get-Content (Join-Path $state "logs\start.log") -Tail 60; Get-Content (Join-Path $state "logs\tool.log") -Tail 30 -ErrorAction SilentlyContinue; exit 1 }
+          $first = Running
+          if (-not (Answers $first.port)) { Write-Host "The tool does not answer."; exit 1 }
+          if (-not $first.root.StartsWith((Join-Path $state "app"))) { Write-Host "Not running from the installed copy: $($first.root)"; exit 1 }
+
+          Write-Host "== Second start: the same tool is shown, no second one is started"
+          $code = Start-Tool $place "Start month-end tool.cmd"
+          if ($code -ne 0 -or (Running).pid -ne $first.pid) { Write-Host "A second start did not reuse the tool."; exit 1 }
+
+          Write-Host "== Shortcuts"
+          foreach ($folder in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))) {
+            if (-not (Test-Path (Join-Path $folder "Month-end tool.lnk"))) { Write-Host "No shortcut in $folder"; exit 1 }
+          }
+
+          Write-Host "== Close it, then start the installed copy with no internet"
+          Stop-Tool
+          $env:UV_OFFLINE = "1"
+          $code = Start-Tool $state "Start month-end tool.cmd"
+          Remove-Item Env:UV_OFFLINE
+          if ($code -ne 0 -or -not (Answers (Running).port)) { Get-Content (Join-Path $state "logs\start.log") -Tail 40; exit 1 }
+          Stop-Tool
+
+          Write-Host "== The Start file opened from inside the zip, without the rest of the tool"
+          $alone = Join-Path $env:RUNNER_TEMP "Temp1_Month-end tool for Windows.zip"
+          New-Item -ItemType Directory -Path $alone | Out-Null
+          Copy-Item (Join-Path $place "Start month-end tool.cmd") $alone
+          $code = Start-Tool $alone "Start month-end tool.cmd"
+          if ($code -ne 1) { Write-Host "Expected the unzip message, got exit $code."; exit 1 }
+          if (-not (Get-Content (Join-Path $env:RUNNER_TEMP "said.txt") -Raw).Contains("unzipped")) { exit 1 }
           exit 0
-      - name: Start the tool with the Mac launcher
+      - name: Build the Mac zip and start the tool from it
         if: runner.os == 'macOS'
+        env:
+          MONTHEND_NO_BROWSER: "1"
         run: |
-          ./Start.command > start.log 2>&1 &
-          launcher=$!
-          up=0
-          for try in $(seq 1 150); do
-            sleep 2
-            if curl -fsS --max-time 2 http://127.0.0.1:8501/_stcore/health > /dev/null 2>&1; then up=1; break; fi
-          done
-          pkill -f "streamlit run app/ui.py" || true
-          kill "$launcher" 2>/dev/null || true
-          tail -30 start.log
-          test "$up" = 1
+          set -u
+          uv run --frozen python tools/package.py --system mac --out dist
+          state="$HOME/Library/Application Support/MonthEndTool"
+          field() { "$state/venv/bin/python" -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$state/running.json" "$1"; }
+          answers() { curl -fsS --max-time 5 "http://127.0.0.1:$1/_stcore/health" > /dev/null 2>&1; }
+          stop_tool() {
+            port="$(field port)"
+            (cd "$(field root)" && "$state/venv/bin/python" -m monthend.launcher stop)
+            if answers "$port"; then echo "The tool is still answering after stop."; exit 1; fi
+          }
+          show_logs() { tail -60 "$state/logs/start.log" || true; tail -30 "$state/logs/tool.log" || true; }
+
+          place="$RUNNER_TEMP/Dana's month-end (é)"
+          mkdir -p "$place"
+          ditto -x -k "dist/Month-end tool for Mac.zip" "$place"
+          # As a browser download would arrive: every file marked as from the internet.
+          find "$place" -type f -exec xattr -w com.apple.quarantine "0081;$(printf %x "$(date +%s)");Safari;" {} +
+
+          echo "== First start, from the unzipped folder"
+          "$place/Start month-end tool.command" < /dev/null || { show_logs; exit 1; }
+          pid="$(field pid)"; port="$(field port)"
+          answers "$port" || { echo "The tool does not answer."; show_logs; exit 1; }
+          case "$(field root)" in "$state/app/"*) ;; *) echo "Not running from the installed copy: $(field root)"; exit 1 ;; esac
+
+          echo "== Second start: the same tool is shown, no second one is started"
+          "$place/Start month-end tool.command" < /dev/null || { show_logs; exit 1; }
+          test "$(field pid)" = "$pid" || { echo "A second start did not reuse the tool."; exit 1; }
+
+          echo "== The Month-end tool app"
+          test -d "$HOME/Applications/Month-end tool.app" || { echo "No app in ~/Applications"; exit 1; }
+
+          echo "== Close it, then start the installed copy with no internet, as the app does"
+          stop_tool
+          UV_OFFLINE=1 "$state/Start month-end tool.command" --quiet < /dev/null || { show_logs; exit 1; }
+          answers "$(field port)" || { show_logs; exit 1; }
+          stop_tool

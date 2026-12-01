@@ -541,7 +541,8 @@ def environment(settings: Settings) -> list[Check]:
     from .readers import ocr
 
     tesseract = ocr.tesseract_path()
-    rapid = ocr.rapidocr_available()
+    problem = ocr.rapidocr_problem()
+    rapid = not problem
     writable = True
     try:
         settings.workspace.mkdir(parents=True, exist_ok=True)
@@ -560,7 +561,7 @@ def environment(settings: Settings) -> list[Check]:
               "not set: scanned invoices, photos and contracts will get a local reading only, and say so", settings.api_key_present,
               needed=settings.ai_enabled),
         Check("AI model", settings.model, True),
-        Check("Portable OCR (RapidOCR)", "ready" if rapid else "not installed", rapid,
+        Check("Portable OCR (RapidOCR)", "ready" if rapid else ocr.rapidocr_missing(problem), rapid,
               needed=settings.ocr_enabled and not tesseract),
         Check("Tesseract OCR", tesseract or "not installed (not needed when RapidOCR is ready)", bool(tesseract),
               needed=settings.ocr_enabled and not rapid),

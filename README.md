@@ -34,13 +34,27 @@ What it found:
 
 ## Running it
 
-You need [uv](https://docs.astral.sh/uv/) (it installs the right Python and everything else).
-It runs on Windows, and on Macs with macOS 14 or later, Apple Silicon or Intel. On macOS 13 the
-Mac launcher starts it without the built-in OCR, so scans and photos need Tesseract or are left
-to the AI reader alone; macOS 12 and older cannot run it.
+It runs on Windows 10 and later (64-bit), and on Macs with macOS 14 or later, Apple Silicon or
+Intel. On macOS 13 it starts without the built-in OCR, so scans and photos need Tesseract or are
+left to the AI reader alone; macOS 12 and older cannot run it.
 
-**The web app.** Double-click `Start.command` (Mac) or `Start.cmd` (Windows). It opens in
-your browser. Or, from this folder:
+**For the person closing the month: one zip per system.** `uv run python tools/package.py`
+writes `Month-end tool for Mac.zip` and `Month-end tool for Windows.zip` to `scratch/` (and the
+source zip, `ControllerAutomation_handover.zip`, as before). Each holds one file to double-click,
+**Start month-end tool**, a short read-me, and everything else in `Tool files`, including a
+pinned copy of [uv](https://docs.astral.sh/uv/) checked against its published SHA-256. There is
+nothing to install by hand and no question to answer. The first start installs the tool for that
+user (`monthend/launcher.py`): the tool's copy and its Python go in the computer's own folder for
+it (`%LOCALAPPDATA%\MonthEndTool`, `~/Library/Application Support/MonthEndTool`), and a
+**Month-end tool** icon (Windows) or app (Mac) starts it after that, in the background, one copy
+at a time, opening the browser. Every missing piece (no internet, a network filter or proxy, an
+old system, too little disk, a folder it may not write to, a damaged install, Microsoft's
+Visual C++ runtime for the OCR) is said in one sentence that says what to do; a damaged install
+is repaired by itself. **Close the tool**, in the app's menu, stops it.
+
+**From a copy of this repository**, with uv installed: double-click `Start month-end tool.command`
+(Mac) or `Start month-end tool.cmd` (Windows), which run the tool from here, or, in the
+foreground for working on it:
 
 ```
 uv run --extra ocr monthend app
@@ -142,11 +156,17 @@ uv run --extra ocr pytest
 
 The tests run on Windows and on macOS on every push (`.github/workflows/tests.yml`). They need
 no key and no network: the AI readings of September's scans are saved with the tests. The
-same run then starts the tool with each system's own launcher (`Start.cmd` on Windows,
-`Start.command` on a Mac) and waits for it to answer in the browser's place.
+same run then builds that system's zip, unzips it into a folder named `Dana's month-end (é)`
+(on a Mac, with every file marked as downloaded), and starts the tool from it the way a
+controller would: the first start installs it and it answers; a second start shows the same
+tool rather than a second one; the shortcuts exist; the installed copy starts with no internet;
+and on Windows, the Start file run from inside the zip says to unzip first.
+`tests/test_launcher.py` covers the rest of starting it: two starts at once, a newer version
+while an older one is open or processing a month, uv's own messages for each failure (taken
+from runs made to fail) and what the person is told, a damaged install, and the zips' contents.
 GitHub's Mac runner is Apple Silicon. Intel Macs get older builds of two packages
 (cryptography and onnxruntime, through `required-environments` in `pyproject.toml`); the
-tests and `Start.command` were run on that build under Rosetta on 30 November 2026.
+tests and the Mac launcher were run on that build under Rosetta on 30 November 2026.
 
 Besides September's known answers, they cover a made-up October run against September's
 memory: last month's bank items booked as one net entry, the lab correction, the plumbing
@@ -167,8 +187,10 @@ in text recognition. `test_switches.py` checks that each reader, switched off, i
 
 ## What it does not do yet
 
-- On Windows it has been run only by the automated runs (the tests, and `Start.cmd` itself),
-  not on Dana's own computer.
+- On Windows it has been run only by the automated runs (the tests, and the Windows zip's
+  Start file itself), not on Dana's own computer. The Windows double-click, its security
+  prompt, Controlled folder access and a PC without the Visual C++ runtime have not been seen
+  on a real desktop.
 - It has seen one clinic, one bank's statement layout and one ledger export format. The
   first month for each new clinic should be treated as a pilot.
 - An invoice that covers several clinics, a part-month contract charge, an invoice in another

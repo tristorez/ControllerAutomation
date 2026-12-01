@@ -14,24 +14,33 @@ fills in is a copy.
 
 ## Setting it up, once
 
-1. Unzip the tool anywhere: your Documents or Downloads folder is fine. (On Windows,
-   right-click the zip and choose **Extract All**.) Where it is does not matter: the tool
-   keeps its memory in a **Month-end close** folder in your Documents and finds it from
-   wherever it is started, so a newer version can go anywhere and the old one be deleted.
-2. Double-click **`Start.cmd`** (Windows) or **`Start.command`** (Mac).
-   - The first time, it asks to install a small program called *uv*, which installs
-     everything else. Say yes. The download is about 250 MB and takes a few minutes.
+1. **Unzip it.** The tool comes as **Month-end tool for Windows.zip** or **Month-end tool for
+   Mac.zip**. On Windows, right-click the zip and choose **Extract All** (opening the zip is
+   not enough: the tool says so if you try). A Mac unzips it when you double-click it. Inside
+   are **Start month-end tool**, **Read me first** and a **Tool files** folder you do not need
+   to open.
+2. Double-click **Start month-end tool**.
    - Windows may show "Windows protected your PC". Choose **More info**, then **Run anyway**.
    - A Mac may say it could not check the file for malicious software, or that it is from an
      unidentified developer. Choose **Done** (or **OK**). Then open **System Settings**, go to
-     **Privacy & Security**, scroll down to the line about `Start.command`, choose
+     **Privacy & Security**, scroll down to the line about `Start month-end tool`, choose
      **Open Anyway** and confirm with your password. You only do this once. (On macOS 14
      and earlier, right-clicking the file and choosing **Open** also works.)
-   - A Mac needs macOS 14 (Sonoma) or later, on Apple Silicon or Intel. On macOS 13 the
-     tool starts, but without its own text recognition: see "If something goes wrong".
-     macOS 12 and older cannot run it.
-   - If your computer does not let you install software, your IT team needs to do this step,
-     or the tool can be hosted for you instead (see `HOSTING.md`).
+   - The first start installs the tool for you on this computer. It downloads what it needs
+     (about 250 MB), which takes a few minutes, and the window shows how it is going. There
+     is nothing to answer. A Mac may ask whether the tool may use your Documents folder,
+     where it keeps its memory: choose **Allow**.
+   - From then on, start the tool from **Month-end tool**: an icon on your desktop and in the
+     Start menu on Windows, an app in Launchpad and your Applications folder on a Mac. The
+     unzipped folder is no longer needed and can be deleted. To install a newer version,
+     unzip it and double-click its Start file the same way: it replaces the old one, and your
+     months and notes stay as they are.
+   - A Mac needs macOS 13 or later, on Apple Silicon or Intel, and macOS 14 or later for the
+     tool's own text recognition (see "If something goes wrong"). Windows needs Windows 10 or
+     later, 64-bit. On an older system the tool says so, and what to do.
+   - The tool installs for you only, in your own folders, so it needs no administrator. If
+     your computer blocks it all the same, your IT team needs to allow it, or the tool can be
+     hosted for you instead (see `HOSTING.md`).
 3. Your browser opens on the tool. Go to **Set up** and paste the AI key you were given.
    The key lets the tool take a second reading of scanned and photographed invoices and of
    contracts, and read a scanned bank statement again if the first reading does not add up.
@@ -53,7 +62,9 @@ fills in is a copy.
    the page. Set MedWaste and QF Plumbing to **Open** with your notes from that email. You
    do this once. From then on each month builds on the one before.
 
-A black window stays open while the tool runs. Leave it open. Closing it stops the tool.
+The tool runs in the background: no window needs to stay open. When you are done, press
+**Close the tool** at the bottom of the menu on the left. Your work is saved as you go. Starting
+the tool while it is already open only shows it in your browser again.
 
 ## Each month
 
@@ -219,31 +230,41 @@ without losing anything. The AI key is kept apart from it, on this computer only
 there and the tool carries on where it left off. The Set up page shows exactly where it is,
 and where the key is.
 
+The tool itself, its Python and its logs are in this computer's own folder for the tool
+(`%LOCALAPPDATA%\MonthEndTool` on Windows, `~/Library/Application Support/MonthEndTool` on a
+Mac), never in Documents. Starting the tool puts them back if they are missing, so they need no
+backing up.
+
 Earlier versions kept the memory in a `workspace` folder inside the tool's folder, and the key
 in a `.env` file beside it. The first time this version starts it copies both across, and
 leaves a note in the old `workspace` folder saying where the memory went.
 
 ## If something goes wrong
 
-- **The browser did not open.** Look in the black window for a line starting `URL:` and
-  open that address.
+- **The browser did not open, or the tab was closed.** Start the tool again from **Month-end
+  tool**. When it is already running, that only opens it in your browser.
 - **"Processing stopped".** The message says why. The usual cause is that the ledger export
   was not among the files.
-- **The window says the text recognition could not be installed.** The tool runs, and typed
+- **The tool says text recognition could not be installed.** The tool runs, and typed
   PDFs and spreadsheets are read as usual. Scans and photos (the payroll bank statement is
   one) are then left to the AI reader alone, with nothing to check its reading of an invoice
   against, and only when they sit in a folder named for what they are: invoices, contracts
   or bank statements. To get the built-in reading back:
   - *On a Mac*, the Mac is on macOS 13. Update it to macOS 14 or later (System Settings,
     General, Software Update), or have Tesseract installed (`brew install tesseract`).
-  - *On Windows*, the download was blocked or did not finish. Start the tool again on an
-    open connection, or have Tesseract for Windows installed (the UB Mannheim installer,
-    in its usual place under Program Files).
+  - *On Windows*, the download was blocked or did not finish: start the tool again on an
+    open connection. Or the tool says it needs the **Visual C++ Redistributable**, a free
+    Microsoft component that IT can install. Or have Tesseract for Windows installed (the
+    UB Mannheim installer, in its usual place under Program Files).
 
   Then start the tool again. The Set up page shows which text recognition is in use.
-- **The tool will not start.** Close the black window and double-click the Start file again.
-  If it still fails, the last lines in the window say why; send them to whoever supports
-  the tool.
+- **The tool will not start.** It says why, and what to do, in the window (or, started from
+  the Month-end tool app on a Mac, in a message): connect to the internet; ask IT to allow
+  pypi.org, files.pythonhosted.org and github.com; free up disk space; allow the tool in
+  Windows Security, or the Documents folder in the Mac's Privacy & Security settings. A tool
+  whose own files were damaged (by antivirus, say) is repaired by itself. If the message
+  asks for a file, it names it: the logs are in the tool's own folder above, under `logs`,
+  and the Set up page shows where.
 - **A number looks wrong.** Every figure names its source. Click the row to see the
   document. If the reading is wrong, that is a fault in the tool: note the file and tell
   whoever supports it. In the meantime the Exceptions page lets you leave the document out

@@ -61,7 +61,10 @@ def main(argv: list[str] | None = None) -> int:
 
     commands.add_parser("status", parents=[common], help="Show the clinics and months that have been run, and what is open.")
 
-    commands.add_parser("app", parents=[common], help="Start the web app in your browser.")
+    commands.add_parser("app", parents=[common], help="Run the web app in this window, for working on it (Ctrl+C stops it).")
+    commands.add_parser("start", help="Start the web app the way the Start files do: in the background, one copy only, "
+                                      "and open it in the browser.")
+    commands.add_parser("stop", help="Close the web app started by start or by a Start file.")
 
     show = commands.add_parser("show", parents=[common], help="Show how one file reads: the text found in it and the fields taken from it.")
     show.add_argument("file", type=Path)
@@ -84,6 +87,10 @@ def main(argv: list[str] | None = None) -> int:
         return _status(args)
     if args.command == "app":
         return _app(args)
+    if args.command in ("start", "stop"):
+        from . import launcher
+
+        return launcher.main([args.command])
     return 2
 
 
@@ -287,7 +294,7 @@ def _show(args) -> int:
 
 
 def _app(args) -> int:
-    """Start the web app. The same thing Start.command and Start.cmd do."""
+    """Run the web app in this window, for working on it. The Start files run it in the background (``monthend start``)."""
     import os
     import subprocess
 

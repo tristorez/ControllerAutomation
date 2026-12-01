@@ -9,7 +9,9 @@ the month's files, work through the exceptions one at a time, review and send. P
 go straight to the exceptions, because they are the work; each step ends by pointing at the
 next. The other screens are for looking closer at a figure.
 
-Run it with ``Start.command`` (Mac) or ``Start.cmd`` (Windows), or:
+Started with ``Start month-end tool.command`` (Mac) or ``Start month-end tool.cmd`` (Windows),
+which install it and run it in the background (``monthend/launcher.py``); Close the tool, in
+the menu, stops it. For working on it, in the foreground:
 
     uv run streamlit run app/ui.py
 """
@@ -20,9 +22,11 @@ import datetime as dt
 import html
 import io
 import itertools
+import os
 import re
 import sys
 import tempfile
+import threading
 import zipfile
 from collections import Counter
 from pathlib import Path, PurePosixPath
@@ -32,7 +36,7 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # so `monthend` is found however this is started
 
-from monthend import __version__, service  # noqa: E402
+from monthend import __version__, launcher, service  # noqa: E402
 from monthend.dates import month_key, month_label  # noqa: E402
 from monthend.fixes import Fix, file_to_replace, fix_for  # noqa: E402
 from monthend.intake import KIND_LABELS, is_system_file  # noqa: E402
@@ -1735,7 +1739,77 @@ def setup_page() -> None:
         "of the tool is started, so the tool's own folder can be moved, replaced by a newer version or deleted. Back "
         "this folder up; it is what lets next month pick up where this one ended.\n"
         f"- **The AI key and the reading switches:** `{settings_file()}`, on this computer only.\n"
+        f"- **What happened when the tool started, and while it ran:** `{launcher.logs_folder()}`. Send these to "
+        "whoever supports the tool if it will not start or stops by itself.\n"
         "- **Your own files are never changed.** The tool works on its own copy, and the workbook it fills in is a copy.")
+
+
+# --------------------------------------------------------------------------- closing the tool
+
+
+def where_to_start_again() -> str:
+    if sys.platform == "win32":
+        return "the Month-end tool icon on your desktop"
+    if sys.platform == "darwin":
+        return "Month-end tool in Launchpad or your Applications folder"
+    return "Start month-end tool"
+
+
+# Built with DOM calls: Streamlit's sanitiser removes a script whose text holds an HTML tag.
+CLOSED_PAGE = """<script>
+(function () {
+  function line(tag, text, style) {
+    var element = document.createElement(tag);
+    element.textContent = text;
+    element.setAttribute("style", style);
+    return element;
+  }
+  var page = document.createElement("div");
+  page.setAttribute("style", "font-family: -apple-system, 'Segoe UI', Roboto, sans-serif; max-width: 34rem; "
+    + "margin: 16vh auto; padding: 0 1.5rem; color: #1f2933; line-height: 1.5; font-size: 1.05rem;");
+  page.appendChild(line("h1", "The month-end tool is closed", "font-size: 1.6rem; color: #1F4E79; margin: 0 0 0.6rem 0;"));
+  page.appendChild(line("p", "Your work is saved. You can close this tab.", "margin: 0 0 0.6rem 0;"));
+  page.appendChild(line("p", "To start the tool again, use WHERE.", "margin: 0;"));
+  page.id = "monthend-closed";
+  // Streamlit adds its "Connection error" box to the page once the tool has stopped: keep it hidden.
+  var hide = document.createElement("style");
+  hide.textContent = "body > :not(#monthend-closed) { display: none !important; } "
+    + "body { background: #ffffff !important; overflow: auto !important; }";
+  document.head.appendChild(hide);
+  document.body.replaceChildren(page);
+  document.title = "Month-end tool (closed)";
+})();
+</script>"""
+
+
+def month_being_processed() -> bool:
+    """A month is being processed in this tool (``service.start_run`` names its thread so)."""
+    return any(thread.name.startswith("month-end-run:") and thread.is_alive() for thread in threading.enumerate())
+
+
+def exit_tool() -> None:
+    """End the tool: its web server and everything in it. In the tests, only say that it would have."""
+    if os.environ.get("MONTHEND_KEEP_RUNNING"):
+        launcher.state_folder().mkdir(parents=True, exist_ok=True)
+        (launcher.state_folder() / "closed").write_text("closed", encoding="utf-8")
+        return
+    os._exit(0)
+
+
+def close_tool_button() -> None:
+    """Close the tool, unless a month is being processed. The page then says it is closed, and how to start it."""
+    where = where_to_start_again()
+    if not st.button("Close the tool", icon=":material/power_settings_new:", width="stretch",
+                     help=f"Your work is saved as you go. To start the tool again, use {where}."):
+        return
+    if month_being_processed():
+        st.warning("A month is being processed. Close the tool when it has finished.", icon=":material/hourglass:")
+        return
+    launcher.forget_running(os.getpid())
+    st.html(CLOSED_PAGE.replace("WHERE", where.replace("\\", "\\\\").replace('"', "\\\"")),
+            unsafe_allow_javascript=True)
+    threading.Timer(1.5, exit_tool).start()
+    st.stop()
 
 
 # --------------------------------------------------------------------------- the app
@@ -1796,6 +1870,8 @@ def main() -> None:
                            "Update it from its Exceptions page.")
         st.text_input("Your name", value=service.current_user(), key="user",
                       help="Recorded with every decision and note you save.")
+        st.space("small")
+        close_tool_button()
     chosen = st.session_state.get("month_choice")
     wanted = {"clinic": chosen[0], "month": chosen[1]} if chosen else {}
     if st.session_state.get("run"):

@@ -59,13 +59,32 @@ def tesseract_path() -> str | None:
     return None
 
 
-def rapidocr_available() -> bool:
+def rapidocr_problem() -> str:
+    """Why RapidOCR cannot load on this computer, or "" when it can.
+
+    Not installed (it could not be downloaded, or the Mac is older than macOS 14), or installed
+    but missing a part of the system it needs: on Windows, Microsoft's Visual C++ runtime.
+    """
     try:
         import onnxruntime  # noqa: F401
         import rapidocr  # noqa: F401
-    except Exception:
-        return False
-    return True
+    except Exception as error:
+        return f"{type(error).__name__}: {error}"
+    return ""
+
+
+def rapidocr_available() -> bool:
+    return not rapidocr_problem()
+
+
+def rapidocr_missing(problem: str) -> str:
+    """What the Set up page says when RapidOCR cannot load: what is missing, in plain words."""
+    if "dll load failed" in problem.lower():
+        return ("cannot load: it needs a free Microsoft component, the Visual C++ Redistributable, which IT can "
+                "install. Until then scans and photos are read by the AI reader")
+    if problem.startswith("ModuleNotFoundError"):
+        return "not installed"
+    return f"cannot load ({problem})"
 
 
 def available_engines() -> list[str]:

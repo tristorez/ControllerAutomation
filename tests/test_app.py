@@ -7,6 +7,8 @@ raises an error fails here, on Windows and on Mac, before anyone opens it.
 from __future__ import annotations
 
 import shutil
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -427,3 +429,46 @@ def test_the_report_is_shown_as_a_spreadsheet_with_septembers_figures(app_worksp
     exceptions = next(grid for grid in grids if "Exception" in grid.columns)
     assert len(exceptions) == 9
     assert any("The report as it prints" in expander.label for expander in at.expander)
+
+
+def _close_button(at: AppTest):
+    return next(button for button in at.sidebar.button if button.label == "Close the tool")
+
+
+def test_close_the_tool_stops_it_and_says_how_to_start_it_again(app_workspace, monkeypatch):
+    """The tool runs in the background, so the page is where it is closed. In the tests it only says it would be."""
+    from monthend import launcher
+
+    monkeypatch.setenv("MONTHEND_KEEP_RUNNING", "1")
+    closed = launcher.state_folder() / "closed"
+    closed.unlink(missing_ok=True)
+    at = AppTest.from_file(str(UI), default_timeout=60).run()
+    _close_button(at).click().run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    page = " ".join(element.value for element in at.html)
+    assert "The month-end tool is closed" in page and "To start the tool again" in page
+    assert "<h1" not in page and "<p>" not in page, "Streamlit drops a script that holds an HTML tag"
+    for _ in range(50):
+        if closed.exists():
+            break
+        time.sleep(0.1)
+    assert closed.exists(), "the tool was not closed"
+
+
+def test_the_tool_is_not_closed_while_a_month_is_being_processed(app_workspace, monkeypatch):
+    from monthend import launcher
+
+    monkeypatch.setenv("MONTHEND_KEEP_RUNNING", "1")
+    closed = launcher.state_folder() / "closed"
+    closed.unlink(missing_ok=True)
+    finish = threading.Event()
+    run = threading.Thread(target=finish.wait, name="month-end-run:20261201-090000-abcdef", daemon=True)
+    run.start()
+    try:
+        at = AppTest.from_file(str(UI), default_timeout=60).run()
+        _close_button(at).click().run()
+        assert any("A month is being processed" in warning.value for warning in at.warning)
+        time.sleep(2)
+        assert not closed.exists()
+    finally:
+        finish.set()
