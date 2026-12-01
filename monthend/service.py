@@ -258,7 +258,7 @@ def rerun(settings: Settings, result: MonthResult) -> tuple[MonthResult, dict[st
     source = Path(result.source)
     if not source.exists():
         raise FileNotFoundError(
-            f"The files for {result.month_label} are no longer at {source}. Choose them again on the Run a month page.")
+            f"The files for {result.month_label} are no longer at {source}. Add them again on the Add files page.")
     return run_now(settings, source)
 
 

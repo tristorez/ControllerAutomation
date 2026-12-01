@@ -45,9 +45,12 @@ jobs:
               if ((Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "http://127.0.0.1:8501/_stcore/health").StatusCode -eq 200) { $up = $true; break }
             } catch { }
           }
-          taskkill /PID $launcher.Id /T /F | Out-Null
+          # Stopping the tool is tidying up, not part of the check: one of its processes may have gone
+          # already, and taskkill then reports an error that would otherwise fail a start that worked.
+          taskkill /PID $launcher.Id /T /F 2>&1 | Out-Null
           Get-Content start.log -Tail 30
           if (-not $up) { Get-Content start.err -Tail 30; exit 1 }
+          exit 0
       - name: Start the tool with the Mac launcher
         if: runner.os == 'macOS'
         run: |

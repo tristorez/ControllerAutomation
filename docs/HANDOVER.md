@@ -34,14 +34,14 @@ fills in is a copy.
    contracts, and read a scanned bank statement again if the first reading does not add up.
    It is saved on your computer only.
 
-4. **Run September once.** The tool on your computer starts with no memory. October builds
-   on September's close (the six unpaid invoices, the three bank items not yet booked, the
-   lab correction, the plumbing invoice still to come), so September has to be run here
-   first. Open **Run a month**, choose **A folder on this computer**, and give it the
-   `September_2026_Lakeshore` folder that came with the tool. It takes under a minute.
-   Then, on the **Exceptions** page, set MedWaste and QF Plumbing to **Open** with your
-   notes from your October 1 email. You do this once. From then on each month builds on
-   the one before.
+4. **Process September once.** The tool on your computer starts with no memory. October
+   builds on September's close (the six unpaid invoices, the three bank items not yet
+   booked, the lab correction, the plumbing invoice still to come), so September has to be
+   processed here first. The tool opens on **Add files**, which shows a
+   **Process September_2026_Lakeshore** button the first time: press it. It takes under a
+   minute, then opens September's **Exceptions**, with your October 1 email at the bottom of
+   the page. Set MedWaste and QF Plumbing to **Open** with your notes from that email. You
+   do this once. From then on each month builds on the one before.
 
 A black window stays open while the tool runs. Leave it open. Closing it stops the tool.
 
@@ -53,16 +53,25 @@ A black window stays open while the tool runs. Leave it open. Closing it stops t
    - The **ledger export** is the one file it cannot do without.
    - **Contracts** and your **tracking workbook** only need to be there when they have
      changed. The tool remembers them from last time.
-2. **Start the tool** and open **Run a month**. Upload the folder, or paste where it is on
-   your computer, and press **Run the month**. The first run of a month takes up to a minute
-   or two. Running the same month again takes seconds.
-3. **Read the Summary.** It says whether both accounts reconciled, how many invoices were
-   logged, and what needs you first. If a cover email came with the files (as a PDF, a text
-   file or a saved .eml) it is shown here, for reference only: nothing in it changes a figure.
-4. **Work through Exceptions.** Click a row to see what was found, what to do about it, any
-   entry to book, and the source document beside it. For each one, set a status and write a
-   note in your own words, then press **Save and update the month**.
-5. **Download** the completed workbook and the one-page report. Send the report to Marcus.
+2. **Start the tool.** It opens on **Add files**. Upload the folder, or paste where it is on
+   your computer. The page counts the files and names the ledger export, or warns that none
+   is there. Press **Process the files**. The first time a month is processed takes up to a
+   minute or two; processing the same files again takes seconds.
+3. **Work through the exceptions.** When the files are processed, the tool opens
+   **Exceptions** with a line saying how it went: accounts reconciled, invoices logged, last
+   month's exceptions cleared. It shows one exception at a time: what was found, what to do
+   about it, any entry to book, and the source document beside it. Set a status, write a
+   note in your own words, and press **Save and next**. **Previous**, **Next** and the list
+   at the top of the exception move between them, and the whole list is underneath. A cover
+   email that came with the files (as a PDF, a text file or a saved .eml) is at the bottom
+   of the page, for reference only: nothing in it changes a figure.
+4. **Review and send.** This page checks that the accounts reconciled and every exception
+   has been looked at. It shows the report as a spreadsheet, with the PDF page under it, and
+   has the completed workbook and the one-page report to download. Send the report to
+   Marcus.
+
+Bank reconciliation, Invoice log and Contracts and spend, further down the menu, are for
+looking closer.
 
 ### What the statuses mean
 
@@ -116,13 +125,14 @@ changes a figure. You can put a document back the same way.
 | No AI key, or no internet | Runs with the local reading only and marks those documents as read once. |
 | The workbook is open in Excel | Saves the new copy under a slightly different name. |
 
-## Running a month again
+## Processing a month again
 
-You can run any month as often as you like. Each run replaces that month's results; your
-statuses and notes are kept.
+You can process any month as often as you like. Each time replaces that month's results;
+your statuses and notes are kept.
 
-If you run an **earlier** month again and its results change, the months after it are marked
-*needs running again*, because they were built on the old version. Run them again in order.
+If you process an **earlier** month again and its results change, the months after it are
+marked *needs updating* in the list of months, because they were built on the old version.
+Open each one, in order, and press **Update this month**.
 
 ## Another clinic
 
@@ -151,8 +161,8 @@ tool carries on where it left off. The Set up page shows exactly where it is.
 
 - **The browser did not open.** Look in the black window for a line starting `URL:` and
   open that address.
-- **"The run stopped".** The message says why. The usual cause is that the ledger export was
-  not among the files.
+- **"Processing stopped".** The message says why. The usual cause is that the ledger export
+  was not among the files.
 - **The window says the text recognition could not be installed.** The tool runs, and typed
   PDFs and spreadsheets are read as usual. Scans and photos (the payroll bank statement is
   one) are then left to the AI reader alone, with nothing to check its reading of an invoice
