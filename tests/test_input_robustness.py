@@ -147,3 +147,77 @@ def test_one_account_failing_does_not_stop_the_month(settings, monkeypatch):
     assert result.accounts[0].reconciled
     failed = [f for f in result.findings if f.rule == "account_not_reconciled"]
     assert len(failed) == 1 and "simulated failure" in failed[0].detail
+
+
+# --------------------------------------------------------------------------- OCR word boundaries
+#
+# The Windows test run read the scanned statement's totals row as 'Total deposits:$77,350.00'
+# (no space), where macOS read 'Total deposits: $77,350.00'. The amount was then missed and the
+# closing balance from the row above was taken as the statement's total deposits.
+
+
+def _row(top, *cells):
+    from monthend.readers.words import Word
+
+    return [Word(text=text, x0=x0, x1=x0 + 8 * len(text), top=top, bottom=top + 20, conf=95, line=int(top))
+            for x0, text in cells]
+
+
+def test_an_amount_glued_to_its_label_is_split_out():
+    from monthend.readers.words import Word, split_glued_amounts
+
+    glued = Word(text="deposits:$77,350.00", x0=100, x1=290, top=0, bottom=20)
+    assert [w.text for w in split_glued_amounts([glued])] == ["deposits:", "$77,350.00"]
+    # Things that must stay whole: a bare amount, a bracketed or signed amount, account and invoice numbers.
+    for text in ("$77,350.00", "(1,234.56)", "1,234.56-", "1,234.56CR", "100-4471-882", "AAH-04963", "$0.1212"):
+        assert [w.text for w in split_glued_amounts([Word(text=text, x0=0, x1=80, top=0, bottom=20)])] == [text]
+    two = Word(text="withdrawals:$74,874.54Total", x0=0, x1=270, top=0, bottom=20)
+    assert [w.text for w in split_glued_amounts([two])] == ["withdrawals:", "$74,874.54", "Total"]
+
+
+def test_statement_totals_survive_ocr_gluing_words_together():
+    from decimal import Decimal
+
+    from monthend.readers.statement import read_statement
+    from monthend.readers.words import Page, split_glued_amounts
+
+    words = []
+    words += _row(0, (40, "Kestrel"), (110, "Commercial"), (200, "Bank"))
+    words += _row(40, (40, "Payroll"), (110, "account"), (180, "100-4471-890"))
+    words += _row(80, (40, "Statement"), (130, "period:"), (200, "September"), (290, "1"), (310, "to"),
+                  (340, "September"), (430, "30,"), (470, "2026"))
+    words += _row(120, (40, "Opening"), (110, "balance"), (900, "$21,950.00"))
+    words += _row(160, (40, "Date"), (120, "Description"), (600, "Withdrawals"), (760, "Deposits"), (920, "Balance"))
+    words += _row(200, (40, "Sep"), (75, "10"), (120, "TRANSFER"), (200, "FROM"), (250, "100-4471-882"),
+                  (752, "38,400.00"), (904, "60,350.00"))
+    words += _row(240, (40, "Sep"), (75, "11"), (120, "PAYROLL"), (190, "DIRECT"), (250, "DEPOSIT"),
+                  (616, "26,557.01"), (904, "33,792.99"))
+    words += _row(280, (40, "Closing"), (110, "balance"), (900, "$33,792.99"))
+    # The row as Windows read it: the second label and its amount run together.
+    words += _row(320, (40, "Total"), (90, "withdrawals:"), (200, "$26,557.01"), (300, "Total"),
+                  (350, "deposits:$38,400.00"), (540, "Number"), (600, "of"), (625, "items:"), (680, "2"))
+    page = Page(number=1, width=1100, height=400, words=split_glued_amounts(words))
+    statement = read_statement([page], "scan.pdf", "ocr:test")
+    assert statement.stated_withdrawals == Decimal("26557.01")
+    assert statement.stated_deposits == Decimal("38400.00")
+    assert statement.closing == Decimal("33792.99")
+    assert (statement.withdrawals, statement.deposits) == (Decimal("26557.01"), Decimal("38400.00"))
+
+
+def test_a_total_that_cannot_be_read_is_left_blank_not_borrowed_from_another_row():
+    from decimal import Decimal
+
+    from monthend.readers.statement import read_statement
+    from monthend.readers.words import Page
+
+    words = []
+    words += _row(0, (40, "Payroll"), (110, "account"), (180, "100-4471-890"))
+    words += _row(40, (40, "Opening"), (110, "balance"), (900, "$100.00"))
+    words += _row(80, (40, "Date"), (120, "Description"), (600, "Withdrawals"), (760, "Deposits"), (920, "Balance"))
+    words += _row(120, (40, "Sep"), (75, "10"), (120, "DEPOSIT"), (760, "50.00"), (920, "150.00"))
+    words += _row(160, (40, "Closing"), (110, "balance"), (900, "$150.00"))
+    # Still glued (not split): the deposits total is unreadable, and must not become the 150.00 above it.
+    words += _row(200, (40, "Total"), (90, "withdrawals:"), (200, "$0.00"), (300, "Total"), (350, "deposits:$50.OO"))
+    statement = read_statement([Page(number=1, width=1100, height=300, words=words)], "scan.pdf", "ocr:test", default_year=2026)
+    assert statement.stated_withdrawals == Decimal("0.00")
+    assert statement.stated_deposits is None

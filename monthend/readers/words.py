@@ -6,9 +6,12 @@ text PDFs, scans and photos alike.
 
 from __future__ import annotations
 
+import re
 import statistics
 from dataclasses import dataclass, field
 from pathlib import Path
+
+_AMOUNT_INSIDE = re.compile(r"\$?\d{1,3}(?:,\d{3})*\.\d{2}(?!\d)")
 
 
 @dataclass
@@ -140,6 +143,43 @@ def _rows_from_text_lines(words: list[Word]) -> list[list[Word]]:
     for row in rows:
         row.sort(key=lambda w: w.x0)
     return rows
+
+
+def split_glued_amounts(words: list[Word]) -> list[Word]:
+    """Split a word that runs text and an amount together, so the amount stands alone.
+
+    OCR decides for itself where one word ends. The same scan gave 'deposits: $77,350.00' on
+    one computer and 'deposits:$77,350.00' on another, and the second form hid the amount.
+    Signs and brackets stay attached to their amount ('(1,234.56)', '1,234.56-', '1,234.56CR').
+    """
+    result: list[Word] = []
+    pending = list(words)
+    while pending:
+        word = pending.pop(0)
+        text = word.text
+        match = _AMOUNT_INSIDE.search(text)
+        if match is None or (match.start() == 0 and match.end() == len(text)):
+            result.append(word)
+            continue
+        before, after = text[: match.start()], text[match.end():]
+        if before and before[-1] in "0123456789.,":
+            result.append(word)                 # part of a longer number, not an amount stuck to a label
+            continue
+        if not re.search(r"[A-Za-z:]", before + after) or (before + after).upper() in {"CR", "DR"}:
+            result.append(word)                 # only a sign, brackets or CR: leave it whole
+            continue
+        width = word.x1 - word.x0
+        pieces = []
+        for start, end in ((0, match.start()), (match.start(), match.end()), (match.end(), len(text))):
+            if end > start:
+                pieces.append(Word(text=text[start:end], x0=word.x0 + width * start / len(text),
+                                   x1=word.x0 + width * end / len(text), top=word.top, bottom=word.bottom,
+                                   conf=word.conf, line=word.line))
+        # The tail may hold another amount ('...$74,874.54Total'): look at it again.
+        result.extend(pieces[:-1] if match.end() < len(text) else pieces)
+        if match.end() < len(text):
+            pending.insert(0, pieces[-1])
+    return result
 
 
 def pdf_pages(path: Path) -> list[Page]:

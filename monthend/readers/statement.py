@@ -201,15 +201,21 @@ def _labelled_amount(pages: list[Page], text: str, label_pattern: str) -> Decima
             label_end = max(w.x1 for w in label_words)
             label_mid = sum(w.mid for w in label_words) / len(label_words)
             height = max(w.height for w in label_words)
-            candidates = [
-                w for w in amounts
-                if w.x0 >= label_end - 1 and abs(w.mid - label_mid) <= 2.2 * height
-            ]
+            on_row = [w for w in row if is_printed_amount(w.text)]
+            if on_row:
+                # The row has figures of its own: the label's amount is the next one to its right, or
+                # it could not be read. Never borrow a figure from the row above or below.
+                candidates = [w for w in on_row if w.x0 >= label_end - 1]
+            else:
+                candidates = [
+                    w for w in amounts
+                    if w.x0 >= label_end - 1 and abs(w.mid - label_mid) <= 2.2 * height
+                ]
             if candidates:
                 best = min(candidates, key=lambda w: (round(abs(w.mid - label_mid) / height), w.x0 - label_end))
                 return parse_money(best.text)
-    # Fall back to the text as read: label, then amount, possibly on the next line.
-    m = re.search(rf"(?:{label_pattern})\s*:?\s*\n?\s*{_AMOUNT}", text, re.IGNORECASE)
+    # Fall back to the text as read: the amount straight after the label on the same line.
+    m = re.search(rf"(?:{label_pattern})[ \t]*:?[ \t]*{_AMOUNT}", text, re.IGNORECASE)
     return parse_money(m.group(1)) if m else None
 
 

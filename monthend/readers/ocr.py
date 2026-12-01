@@ -22,7 +22,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-from .words import Page, Word
+from .words import Page, Word, split_glued_amounts
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".webp", ".heic", ".heif"}
 
@@ -135,7 +135,8 @@ def ocr_file(path: Path, engine: str | None = None) -> tuple[list[Page], str]:
     pages: list[Page] = []
     for number, image in enumerate(page_images(path), 1):
         words = _tesseract_words(image) if engine == "tesseract" else _rapidocr_words(image)
-        pages.append(Page(number=number, width=float(image.width), height=float(image.height), words=words))
+        pages.append(Page(number=number, width=float(image.width), height=float(image.height),
+                          words=split_glued_amounts(words)))
     return pages, engine
 
 

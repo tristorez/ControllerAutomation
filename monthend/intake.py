@@ -33,7 +33,7 @@ KIND_LABELS = {
 
 _SYSTEM_NAMES = {".ds_store", "thumbs.db", "desktop.ini"}
 _SPREADSHEETS = {".xlsx", ".xlsm"}
-_OCR_VERSION = "2"
+_OCR_VERSION = "3"
 
 
 @dataclass
