@@ -128,8 +128,11 @@ _CLIENT_BLANK = "Signed by the contractor only; the client's signature line is b
     "For the Client:\n______________ Date: ______\nPlease return by the date below. Dated October 16, 2026.\n",
     # '/s/' with only a rule after it is a place to sign, not a signature.
     "For the Client:\n/s/ ______________ Date: October 16, 2026\n",
+    # Nor is '/s/' followed by a label and a rule.
+    "For the Client:\n/s/ Name: ____________ Date: October 16, 2026\n",
+    "For the Client:\n/s/ Signature ____________ Date: October 16, 2026\n",
 ], ids=["blank", "date-typed-beside-blank", "name-under-blank", "footer", "covering-letter", "dated-in-text",
-        "s-placeholder"])
+        "s-placeholder", "s-label-colon", "s-label-rule"])
 def test_an_amendment_the_client_has_not_signed_is_never_taken_as_signed(foot):
     from monthend.readers.contract_text import _signature_blocks
 

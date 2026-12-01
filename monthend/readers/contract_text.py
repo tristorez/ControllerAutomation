@@ -38,10 +38,13 @@ _NEW_PRICE = re.compile(
 # is not a signature.
 _BLOCK_START = re.compile(r"^\s*For\s+the\s+([A-Z][A-Za-z]+)\s*:\s*(.*)$")
 _OPENING = re.compile(r"For\s+the\s+([A-Z][A-Za-z]+)\s*:")
-# A mark of signing followed by a name: '/s/ ____' with only a rule after it is a place to sign.
+# A mark of signing followed by a name. '/s/ ____' with only a rule after it is a place to sign, and so
+# is '/s/ Name: ____' or '/s/ Signature ____': a label, then a rule, is not a name.
+_NOT_A_NAME = r"(?![A-Za-z]+\s*:)(?![A-Za-z]+\s*_{2,})"
 _SIGNATURE_MARK = re.compile(
-    r"(?:^|\s)/s/\s*[A-Za-z]"
-    r"|\b(?:docusigned by|signed electronically by|electronically signed by|digitally signed by)\s*:?\s*[A-Za-z]",
+    r"(?:^|\s)/s/\s*" + _NOT_A_NAME + r"[A-Za-z]"
+    r"|\b(?:docusigned by|signed electronically by|electronically signed by|digitally signed by)\s*:?\s*"
+    + _NOT_A_NAME + r"[A-Za-z]",
     re.IGNORECASE)
 # One party's place on a line of signatures side by side: a signature, or a blank rule.
 _SLOT = re.compile(r"/s/\s*[A-Za-z][^/_]*|(?:docusigned by|signed electronically by|electronically signed by|"
