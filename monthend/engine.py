@@ -118,6 +118,7 @@ def run_month(source: Path | str, settings: Settings, progress: Progress | None 
     result.ledger_file = ledger.file
 
     memory = find_clinic_memory(settings, ledger, inventory, result)
+    result.clinic_key = memory.base
     previous = memory.previous_snapshot(result.month)
     result.previous_month = previous.month if previous else ""
 
@@ -203,10 +204,15 @@ def run_month(source: Path | str, settings: Settings, progress: Progress | None 
     return result
 
 
+def memory_of(settings: Settings, result: MonthResult) -> ClinicMemory:
+    """The memory a month's result was built on (which may be filed under a differently worded clinic name)."""
+    return clinic_memory(settings, result.clinic_key or result.clinic or result.entity or "clinic")
+
+
 def remember_outputs(settings: Settings, result: MonthResult, workbook_path: Path | None) -> None:
-    """Keep the completed workbook as the clinic's template, for a later month that arrives without one."""
-    if workbook_path is not None and Path(workbook_path).exists():
-        clinic_memory(settings, result.clinic or result.entity or "clinic").save_template(Path(workbook_path))
+    """Keep the month's completed workbook, as the template for a later month that arrives without one."""
+    if workbook_path is not None and Path(workbook_path).exists() and result.month:
+        memory_of(settings, result).save_template(result.month, Path(workbook_path))
 
 
 # --------------------------------------------------------------------------- steps
@@ -298,7 +304,7 @@ def _reconcile(statements: list[BankStatement], ledger: Ledger, profile: Profile
                         if account == ledger_account] if previous else []
         try:
             rec = reconcile_account(statement, ledger, ledger_account, carry_bank=carry_bank,
-                                    carry_ledger=carry_ledger, aliases=profile.aliases)
+                                    carry_ledger=carry_ledger, aliases=profile.aliases, chart=profile.chart)
         except Exception as error:   # one account failing must not stop the month
             result.findings.append(Finding(
                 rule="account_not_reconciled", family="bank", scope="month",
@@ -410,50 +416,65 @@ def _earlier_open_items(memory: ClinicMemory, result: MonthResult, decisions: di
 
 
 def _learn_vendors(profile: Profile, result: MonthResult) -> None:
-    """Remember each vendor's usual ledger account and tax number, for next month's checks and suggestions."""
+    """Remember each vendor's usual ledger account and tax number, for next month's checks and suggestions.
+
+    What a month teaches is filed under that month, and comparisons use earlier months only,
+    so running a month a second time finds exactly what the first run found.
+    """
     by_file = {doc.file: doc for doc in result.documents}
-    known_before = set(profile.vendors)
+    for info in profile.vendors.values():
+        info.usage.pop(result.month, None)
+    announced: set[str] = set()
     for record in result.payables.records:
         if not record.vendor:
             continue
         key = vendor_key(record.vendor)
         known = profile.vendors.get(key)
-        if result.previous_month and key not in known_before and key not in {vendor_key(f.title.split(":")[0]) for f in result.findings if f.rule == "new_vendor"}:
-            result.findings.append(Finding(
-                rule="new_vendor", family="invoices", scope="standing", severity="info",
-                identity=f"new_vendor:{key}",
-                title=f"{record.vendor}: first invoice from this vendor"
-                      + (f" (entered under {record.gl_accounts[0]})" if record.gl_accounts else ""),
-                sources=record.sources(),
-            ))
-        elif known is not None and known.usual_account and record.posting_entry and record.gl_accounts \
-                and known.accounts.get(record.gl_accounts[0], 0) == 0 and sum(known.accounts.values()) >= 2:
+        first_time = known is None or not known.first_seen or known.first_seen >= result.month
+        before = known.accounts(before=result.month) if known else {}
+        if first_time:
+            if result.previous_month and key not in announced:
+                announced.add(key)
+                result.findings.append(Finding(
+                    rule="new_vendor", family="invoices", scope="standing", severity="info",
+                    identity=f"new_vendor:{key}",
+                    title=f"{record.vendor}: first invoice from this vendor"
+                          + (f" (entered under {record.gl_accounts[0]})" if record.gl_accounts else ""),
+                    sources=record.sources(),
+                ))
+        elif record.posting_entry and record.gl_accounts and sum(before.values()) >= 2 \
+                and before.get(record.gl_accounts[0], 0) == 0:
             result.findings.append(Finding(
                 rule="unusual_account", family="ledger", scope="document",
                 identity=f"unusual_account:{record.key}",
                 facts={"account": record.gl_accounts[0]},
                 title=(f"{record.vendor} {record.number}: entered under {record.gl_accounts[0]}; this vendor's invoices "
-                       f"usually go to {known.usual_account}"),
+                       f"usually go to {known.usual_account(before=result.month)}"),
                 suggestion="Check the account on the ledger entry.",
                 sources=record.sources(),
             ))
         info = profile.vendors.setdefault(key, VendorInfo(name=record.vendor, first_seen=result.month))
+        info.first_seen = min(info.first_seen or result.month, result.month)
         if record.posting_entry:
+            used = info.usage.setdefault(result.month, {})
             for label in record.gl_accounts:
-                info.accounts[label] = info.accounts.get(label, 0) + 1
+                used[label] = used.get(label, 0) + 1
         doc = by_file.get(record.doc_file or "")
         if doc and doc.vendor_tax_number and not info.tax_number:
             info.tax_number = doc.vendor_tax_number
 
 
-
 def _workbook_from_memory(memory: ClinicMemory, profile: Profile, ledger: Ledger, result: MonthResult) -> TrackingWorkbook | None:
     """No workbook came with this month's files: use last month's completed one, or failing that the layout remembered from it."""
     workbook = None
-    path = memory.template_path()
+    path = memory.template_path(before=result.month)
     if path is not None:
         try:
             workbook = read_workbook(path, "last month's completed workbook", month_start=ledger.period_start)
+            # A template gives the layout only. Its log and its unpaid list are an earlier month's,
+            # and for those the clinic's own memory is the authority.
+            workbook.invoice_log = []
+            workbook.open_payables = []
             result.template_path = str(path)
         except Exception:
             workbook = None
@@ -512,6 +533,17 @@ def _opening_payables(previous: Snapshot | None, workbook: TrackingWorkbook | No
                  origin="workbook", notes=p.notes)
         for p in (workbook.open_payables if workbook else [])
     ]
+    as_of = workbook.open_payables_as_of if workbook else None
+    if from_workbook and as_of is not None and as_of >= ledger.period_start:
+        # A list dated inside or after this month cannot be what was unpaid when the month began.
+        result.findings.append(Finding(
+            rule="open_payables_list_dated_later", family="inputs", scope="month",
+            identity=f"open_payables_list_dated_later:{result.month}",
+            title=f"The workbook's list of unpaid invoices is dated {as_of:%b %d, %Y}, which is not before this month, so it was not used",
+            suggestion="Send the list as at the end of last month, or leave it out: the tool keeps its own from month to month.",
+            sources=[SourceRef(kind="file", file=workbook.file)],
+        ))
+        from_workbook = []
     if previous is None:
         return from_workbook
     ours = list(previous.open_payables)

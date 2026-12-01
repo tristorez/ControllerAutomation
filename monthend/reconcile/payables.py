@@ -409,8 +409,8 @@ def _record_from(doc: InvoiceDoc, posting: Posting | None, ledger: Ledger, profi
             )
     else:
         known = profile.vendor(vendor)
-        if known and known.usual_account:
-            record.gl_accounts = [known.usual_account]
+        if known and known.usual_account():
+            record.gl_accounts = [known.usual_account()]
     if doc.computed:
         record.notes.append("Not readable on the document and worked out from it: " + "; ".join(doc.computed) + ".")
     record.notes.extend(doc.annotations)

@@ -240,10 +240,15 @@ def _as_of(sheet, month_start: dt.date | None) -> dt.date | None:
     candidates = [sheet.title]
     for row in sheet.iter_rows(min_row=1, max_row=40, max_col=3, values_only=True):
         candidates.extend(str(v) for v in row if isinstance(v, str))
+    later = None
     for text in candidates:
         date = parse_date(text, default_year=year)
         if date and (month_start is None or date < month_start):
             return date
+        if date and later is None and text == sheet.title:
+            later = date       # the tab is named for a date inside or after this month
+    if later is not None:
+        return later
     return (month_start - dt.timedelta(days=1)) if month_start else None
 
 

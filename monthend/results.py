@@ -31,6 +31,7 @@ class MonthResult(BaseModel):
     source: str                          # the folder or zip the month was read from
     entity: str = ""
     clinic: str = ""
+    clinic_key: str = ""                 # the folder name of the clinic's memory this month was built on
     month: str = ""                      # "2026-09"
     month_label: str = ""                # "September 2026"
     period_start: dt.date | None = None

@@ -20,7 +20,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .engine import NoLedgerError, clinic_memory, remember_outputs, run_month
+from .engine import NoLedgerError, clinic_memory, memory_of, remember_outputs, run_month
 from .memory import Decision, LocalStore, clinics_in
 from .outputs import write_outputs
 from .results import MonthResult
@@ -88,7 +88,7 @@ def save_review(settings: Settings, result: MonthResult, identity: str, status: 
         title=finding.title, by=user or current_user(), at=dt.datetime.now().replace(microsecond=0),
         month=result.month, review_by=review_by,
     )
-    clinic_memory(settings, result.clinic or result.entity or "clinic").record(decision)
+    memory_of(settings, result).record(decision)
     return decision
 
 
@@ -104,7 +104,7 @@ def exclude_document(settings: Settings, result: MonthResult, file: str, reason:
         title=f"{document.vendor} {document.number} ({document.file})".strip(),
         by=user or current_user(), at=dt.datetime.now().replace(microsecond=0), month=result.month,
     )
-    clinic_memory(settings, result.clinic or result.entity or "clinic").record(decision)
+    memory_of(settings, result).record(decision)
     return decision
 
 
@@ -113,7 +113,7 @@ def include_document(settings: Settings, result: MonthResult, file: str, user: s
     document = next((d for d in result.documents if d.file == file or Path(d.file).name == file), None)
     if document is None or not document.sha:
         raise ValueError(f"No document called {file} is in this month's results.")
-    clinic_memory(settings, result.clinic or result.entity or "clinic").record(Decision(
+    memory_of(settings, result).record(Decision(
         kind="exclusion_removed", identity=document.sha, title=document.file, by=user or current_user(),
         at=dt.datetime.now().replace(microsecond=0), month=result.month,
     ))
@@ -121,7 +121,7 @@ def include_document(settings: Settings, result: MonthResult, file: str, user: s
 
 def excluded_files(settings: Settings, result: MonthResult) -> dict[str, str]:
     """File name -> reason, for the documents in this month that the controller has excluded."""
-    exclusions = clinic_memory(settings, result.clinic or result.entity or "clinic").exclusions()
+    exclusions = memory_of(settings, result).exclusions()
     return {d.file: exclusions[d.sha].note for d in result.documents if d.sha in exclusions}
 
 

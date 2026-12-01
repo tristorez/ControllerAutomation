@@ -23,34 +23,36 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="monthend", description="Month-end close for a clinic.")
     parser.add_argument("--version", action="version", version=f"monthend {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--workspace", type=Path, default=None,
+                        help="Where the tool keeps its memory. Defaults to the workspace folder beside the tool.")
 
-    preflight = commands.add_parser("preflight", help="List what is in a month's folder, without running anything.")
+    preflight = commands.add_parser("preflight", parents=[common], help="List what is in a month's folder, without running anything.")
     preflight.add_argument("folder", type=Path)
 
-    run = commands.add_parser("run", help="Run a month: reconcile, log invoices, check contracts, build the report.")
+    run = commands.add_parser("run", parents=[common], help="Run a month: reconcile, log invoices, check contracts, build the report.")
     run.add_argument("folder", type=Path, help="The month's folder or zip.")
     run.add_argument("--no-ai", action="store_true", help="Use local reading only.")
     run.add_argument("--refresh", action="store_true", help="Read every file again instead of using saved readings.")
     run.add_argument("--all", action="store_true", help="Print every reconciliation row, not only the exceptions.")
     run.add_argument("--open", action="store_true", help="Open the workbook and the report when the run finishes.")
-    run.add_argument("--workspace", type=Path, default=None)
 
-    commands.add_parser("doctor", help="Check that this computer is ready to run a month.")
+    commands.add_parser("doctor", parents=[common], help="Check that this computer is ready to run a month.")
 
-    note = commands.add_parser("note", help="Record the controller's status and note for an exception.")
+    note = commands.add_parser("note", parents=[common], help="Record the controller's status and note for an exception.")
     note.add_argument("exception", help="Its number in the latest run's list, or a few words from its title.")
     note.add_argument("--status", choices=["Open", "Accepted", "Disputed", "Resolved"], default="Open")
     note.add_argument("--note", default="", help="The controller's note, in her words.")
     note.add_argument("--by", default="", help="Who is recording it (defaults to the signed-in user).")
 
-    exclude = commands.add_parser("exclude", help="Leave a document out of the month, with a reason that prints on the report.")
+    exclude = commands.add_parser("exclude", parents=[common], help="Leave a document out of the month, with a reason that prints on the report.")
     exclude.add_argument("file", help="The document's file name.")
     exclude.add_argument("--reason", default="", help="Why it is excluded. Required unless --undo.")
     exclude.add_argument("--undo", action="store_true", help="Put an excluded document back.")
 
-    commands.add_parser("status", help="Show the clinics and months that have been run, and what is open.")
+    commands.add_parser("status", parents=[common], help="Show the clinics and months that have been run, and what is open.")
 
-    show = commands.add_parser("show", help="Show how one file reads: the text found in it and the fields taken from it.")
+    show = commands.add_parser("show", parents=[common], help="Show how one file reads: the text found in it and the fields taken from it.")
     show.add_argument("file", type=Path)
     show.add_argument("--refresh", action="store_true", help="Read the file again instead of using a saved reading.")
 
@@ -60,7 +62,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "run":
         return _run(args)
     if args.command == "doctor":
-        return _doctor()
+        return _doctor(args)
     if args.command == "show":
         return _show(args)
     if args.command == "note":
@@ -68,7 +70,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "exclude":
         return _exclude(args)
     if args.command == "status":
-        return _status()
+        return _status(args)
     return 2
 
 
@@ -88,7 +90,7 @@ def _progress(stage: str, done: int, total: int, detail: str) -> None:
 
 
 def _preflight(args) -> int:
-    settings = get_settings()
+    settings = get_settings(workspace=args.workspace)
     cache = ReadingCache(settings.workspace / "readings")
     inventory = take_inventory(args.folder, cache, staging=settings.workspace / "staging", progress=_progress)
     print(f"\nFiles in {args.folder}:\n")
@@ -144,7 +146,7 @@ def _latest(settings):
 def _note(args) -> int:
     from .service import save_review
 
-    settings = get_settings()
+    settings = get_settings(workspace=args.workspace)
     result = _latest(settings)
     if result is None:
         return 1
@@ -172,7 +174,7 @@ def _note(args) -> int:
 def _exclude(args) -> int:
     from .service import exclude_document, include_document
 
-    settings = get_settings()
+    settings = get_settings(workspace=args.workspace)
     result = _latest(settings)
     if result is None:
         return 1
@@ -190,10 +192,10 @@ def _exclude(args) -> int:
     return 0
 
 
-def _status() -> int:
+def _status(args) -> int:
     from .service import list_months, load_result
 
-    settings = get_settings()
+    settings = get_settings(workspace=args.workspace)
     months = list_months(settings)
     if not months:
         print("No month has been run yet.")
@@ -221,7 +223,7 @@ def _show(args) -> int:
     from .readers.invoice_text import read_invoice
     from .readers.statement import read_statement
 
-    settings = get_settings()
+    settings = get_settings(workspace=args.workspace)
     path = args.file
     if not path.exists():
         print(f"No such file: {path}", file=sys.stderr)
@@ -280,10 +282,10 @@ def _open_file(path: Path) -> None:
         pass
 
 
-def _doctor() -> int:
+def _doctor(args) -> int:
     from .readers import ocr
 
-    settings = get_settings()
+    settings = get_settings(workspace=args.workspace)
     checks = [
         ("Python", sys.version.split()[0], True),
         ("Workspace folder", str(settings.workspace), True),

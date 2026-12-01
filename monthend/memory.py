@@ -186,14 +186,18 @@ class ClinicMemory:
         self.store.write_text(self._key("contracts.json"),
                               json.dumps([c.model_dump(mode="json") for c in contracts], indent=1))
 
-    def save_template(self, workbook: Path) -> None:
-        """Keep a copy of the latest completed workbook: next month's template if Dana sends none."""
-        self.store.write_bytes(self._key("template.xlsx"), Path(workbook).read_bytes())
+    def save_template(self, month: str, workbook: Path) -> None:
+        """Keep a copy of a month's completed workbook: the template for a later month if Dana sends none."""
+        self.store.write_bytes(self._key("months", month, "workbook.xlsx"), Path(workbook).read_bytes())
 
-    def template_path(self) -> Path | None:
-        if isinstance(self.store, LocalStore):
-            path = self.store.local_path(self._key("template.xlsx"))
-            return path if path.exists() else None
+    def template_path(self, before: str) -> Path | None:
+        """The latest completed workbook from a month before ``before``. Never the month's own: a re-run must not build on itself."""
+        if not isinstance(self.store, LocalStore):
+            return None
+        for month in sorted((name for name in self.store.list(self._key("months")) if name < before), reverse=True):
+            path = self.store.local_path(self._key("months", month, "workbook.xlsx"))
+            if path.exists():
+                return path
         return None
 
     # ---- snapshots

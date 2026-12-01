@@ -273,13 +273,24 @@ def _tax_line(text: str, amount: Decimal | None) -> TaxLine:
 
 
 def _extra_words(row: list[Word], label_end: int | None) -> str:
-    """Words on a totals row that are neither its label nor an amount: usually a stamp or a note stuck over it."""
-    text = _text(row)
-    rest = text[label_end:] if label_end is not None else re.sub(r"^.*?%\)?", "", text, count=1)
-    if re.search(r"\bcad\b|\breg\b|registration|\bdue\b|exempt", rest, re.IGNORECASE):
-        return ""     # ordinary wording on a totals row, not a note
-    words = [w for w in rest.split() if not is_printed_amount(w) and not re.fullmatch(r"[\$\(\)%:,.\-]*", w)]
-    return " ".join(words).strip()
+    """Words on a totals row that are neither its label nor its amount: usually a stamp, or a note stuck over it.
+
+    Where the row still shows its amount, anything before the amount is the label ("Total
+    credit", "Balance due (CAD)"), so only words after the amount count. Where the amount is
+    missing, something is covering it, and every word after the label counts.
+    """
+    amounts = _amounts(row)
+    if amounts:
+        after = row[row.index(amounts[-1]) + 1:]
+        words = [w.text for w in after]
+    else:
+        text = _text(row)
+        rest = text[label_end:] if label_end is not None else re.sub(r"^.*?%\)?", "", text, count=1)
+        if re.search(r"\bcad\b|\breg\b|registration|exempt", rest, re.IGNORECASE):
+            return ""     # ordinary wording on a totals row, not a note
+        words = rest.split()
+    kept = [w for w in words if not is_printed_amount(w) and not re.fullmatch(r"[\$\(\)%:,.\-]*", w)]
+    return " ".join(kept).strip()
 
 
 def _service_month(description: str, invoice_date: dt.date | None) -> dt.date | None:

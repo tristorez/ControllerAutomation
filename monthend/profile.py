@@ -27,13 +27,24 @@ _GENERIC_CLINIC_WORDS = {"CLINIC", "HOSPITAL", "VETERINARY", "VET", "ANIMAL", "T
 
 class VendorInfo(BaseModel):
     name: str
-    accounts: dict[str, int] = Field(default_factory=dict)   # "5010 Medical supplies" -> times used
+    # month -> "5010 Medical supplies" -> times used. Kept by month so that running a month
+    # again replaces what that month taught, and never counts it twice.
+    usage: dict[str, dict[str, int]] = Field(default_factory=dict)
     tax_number: str = ""
     first_seen: str = ""                                      # month key
 
-    @property
-    def usual_account(self) -> str:
-        return max(self.accounts, key=self.accounts.get) if self.accounts else ""
+    def accounts(self, before: str | None = None) -> dict[str, int]:
+        """Times each ledger account has been used for this vendor, over the months before ``before`` (or all)."""
+        counts: dict[str, int] = {}
+        for month, used in self.usage.items():
+            if before is None or month < before:
+                for label, times in used.items():
+                    counts[label] = counts.get(label, 0) + times
+        return counts
+
+    def usual_account(self, before: str | None = None) -> str:
+        counts = self.accounts(before)
+        return max(counts, key=counts.get) if counts else ""
 
 
 class Profile(BaseModel):
@@ -46,6 +57,7 @@ class Profile(BaseModel):
     aliases: dict[str, str] = Field(default_factory=dict)             # bank wording -> ledger payee
     vendors: dict[str, VendorInfo] = Field(default_factory=dict)      # vendor key -> what we know
     address_markers: list[str] = Field(default_factory=list)          # postal codes and street names seen for this clinic
+    chart: dict[str, str] = Field(default_factory=dict)               # every ledger account seen in any month -> its name
     # The controller's own report layout and contract list, remembered from the last workbook seen,
     # so a month that arrives without a workbook still produces her report in her order.
     layout: ReportLayout = Field(default_factory=ReportLayout)
@@ -66,6 +78,7 @@ def build_profile(ledger: Ledger, remembered: Profile | None = None) -> Profile:
     profile.problems = []
     profile.entity = ledger.entity or profile.entity
     profile.clinic = ledger.clinic or profile.clinic
+    profile.chart.update(ledger.account_names)
 
     # Bank accounts: those the export gives opening balances for. Only if it gives none, fall back
     # to accounts named as a bank account (and never "Bank charges", which is an expense).

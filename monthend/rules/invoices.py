@@ -228,7 +228,7 @@ def invoice_findings(
         ))
 
     findings.extend(_likely_duplicates(payables.records))
-    findings.extend(_against_danas_log(payables.records, workbook))
+    findings.extend(_against_danas_log(payables.records, workbook, ledger))
 
     if single_readings:
         findings.append(Finding(
@@ -320,13 +320,19 @@ def _line_signature(record: InvoiceRecord) -> list[tuple]:
                   for line in record.lines)
 
 
-def _against_danas_log(records: list[InvoiceRecord], workbook: TrackingWorkbook | None) -> list[Finding]:
-    """Dana's own log rows compared with what the documents say."""
+def _against_danas_log(records: list[InvoiceRecord], workbook: TrackingWorkbook | None, ledger: Ledger) -> list[Finding]:
+    """Dana's own log rows for this month compared with what the documents say.
+
+    Rows dated in another month are left alone: a workbook carried over from last month
+    still holds last month's log, and that is not this month's business.
+    """
     findings: list[Finding] = []
     if workbook is None:
         return findings
     by_number = {norm_number(r.number): r for r in records if r.number}
     for row in workbook.invoice_log:
+        if row.invoice_date is None or not (ledger.period_start <= row.invoice_date <= ledger.period_end):
+            continue
         record = by_number.get(norm_number(row.number))
         if record is None:
             findings.append(Finding(

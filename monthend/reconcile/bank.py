@@ -157,6 +157,7 @@ def reconcile_account(
     carry_bank: list[BankLine] | None = None,
     carry_ledger: list[tuple[str, LedgerLine]] | None = None,
     aliases: dict[str, str] | None = None,
+    chart: dict[str, str] | None = None,
 ) -> AccountRec:
     """Reconcile one statement to one ledger bank account.
 
@@ -190,6 +191,7 @@ def reconcile_account(
     books.update({line.id: line for line in ledger.on_account(ledger_account)})
 
     state = _State(bank, books, carried_ledger_month, aliases)
+    state.chart = {**(chart or {}), **ledger.account_names}     # every account the clinic's ledger is known to have
     _pass_one_to_one(state, need_name=True, window=WINDOW, kind="exact")
     _pass_one_to_one(state, need_name=False, window=WINDOW, kind="amount_date")
     _pass_wide_window(state)
@@ -630,13 +632,32 @@ _ENTRY_HINTS = (
 )
 
 
-def _suggest_entry(line: BankLine, rec: AccountRec) -> SuggestedEntry:
+# How the clinic's own ledger might name each suggested account. Where its chart has one, the
+# suggestion uses that account's number and name instead of a general description.
+_CHART_WORDS = {
+    "Interest income": ("interest income", "interest earned", "interest revenue"),
+    "Interest expense": ("interest expense", "interest paid"),
+    "Merchant (card processing) fees": ("merchant fee", "merchant services", "card processing", "card fees"),
+    "Bank charges": ("bank charge", "bank fee", "service charge"),
+    "Card settlements clearing (chargeback)": ("card settlement", "settlements clearing"),
+    "Accounts receivable (returned item)": ("accounts receivable", "trade receivable"),
+}
+
+
+def _named_in_chart(label: str, chart: dict[str, str]) -> str:
+    for account, name in sorted(chart.items()):
+        if any(words in name.lower() for words in _CHART_WORDS.get(label, ())):
+            return f"{account} {name}"
+    return label
+
+
+def _suggest_entry(line: BankLine, rec: AccountRec, chart: dict[str, str] | None = None) -> SuggestedEntry:
     lowered = line.description.lower()
     is_deposit = line.amount > 0
     other = "Unidentified deposit (to be identified)" if is_deposit else "Unidentified payment (to be identified)"
     for words, deposit, account in _ENTRY_HINTS:
         if deposit == is_deposit and all(word in lowered for word in words):
-            other = account
+            other = _named_in_chart(account, chart or {})
             break
     bank_account = f"{rec.ledger_account} {rec.ledger_account_name}".strip()
     amount = abs(line.amount)
@@ -650,7 +671,8 @@ def _leftovers(state: _State, statement: BankStatement, ledger: Ledger, rec: Acc
     near_bank = {b: l for b, l in near_misses}
     near_ledger = {l: b for b, l in near_misses}
     period_end = rec.period_end or ledger.period_end
-    matched_payments = {(state.bank[i].description, state.bank[i].amount) for i in state.bank_match}
+    # This month's matched bank lines, to spot the same payment leaving the account twice.
+    matched_payments = [state.bank[i] for i in state.bank_match if not state.bank[i].carried_from]
 
     for bank_id in state.open_bank():
         line = state.bank[bank_id]
@@ -680,13 +702,18 @@ def _leftovers(state: _State, statement: BankStatement, ledger: Ledger, rec: Acc
                 title=f"{rec.title}: {line.description} {fmt(abs(line.amount))} from {line.date:%b %d} is still not in the ledger",
                 detail=f"First reported in {line.carried_from}. It has not been booked since.",
                 suggestion="Book the entry suggested when it was first reported.",
-                entry=_suggest_entry(line, rec),
+                entry=_suggest_entry(line, rec, state.chart),
                 sources=[SourceRef(kind="memory", locator=line.carried_from)],
             ))
             continue
-        duplicate_hint = ""
-        if (line.description, line.amount) in matched_payments and line.amount < 0:
-            duplicate_hint = " Another bank line with the same description and amount is matched, so this may be a duplicate payment."
+        duplicate_hint, what_to_do = "", "Book the suggested entry once you have confirmed it."
+        twin = next((other for other in matched_payments if other.description == line.description
+                     and other.amount == line.amount and abs((other.date - line.date).days) <= 7), None)
+        if twin is not None and line.amount < 0:
+            duplicate_hint = (f" The same payee and amount also left the account on {twin.date:%b %d} and is matched to the "
+                              "ledger, so this may be a duplicate payment.")
+            what_to_do = ("Check with the payee whether it was paid twice before booking anything. If it was, ask for a "
+                          "refund or a credit.")
         rec.findings.append(Finding(
             rule="bank_only", family="bank", scope="document",
             identity=f"bank_only:{line.account}:{line.date}:{slug(line.description)}:{line.amount}",
@@ -694,8 +721,8 @@ def _leftovers(state: _State, statement: BankStatement, ledger: Ledger, rec: Acc
             amount=abs(line.amount),
             title=f"{rec.title}: {line.description} {fmt(abs(line.amount))} on {line.date:%b %d} is on the bank but not in the ledger",
             detail=("A deposit" if line.amount > 0 else "A withdrawal") + " with no ledger entry." + duplicate_hint,
-            suggestion="Book the suggested entry once you have confirmed it.",
-            entry=_suggest_entry(line, rec),
+            suggestion=what_to_do,
+            entry=_suggest_entry(line, rec, state.chart),
             sources=[source],
         ))
 

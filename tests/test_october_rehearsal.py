@@ -8,9 +8,12 @@ those situations planted in it. This is the rehearsal for the live run.
 
 from __future__ import annotations
 
+import dataclasses
+import shutil
 import sys
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,6 +24,9 @@ from make_october import build_october  # noqa: E402
 from monthend import service  # noqa: E402
 from monthend.engine import remember_outputs, run_month  # noqa: E402
 from monthend.outputs import write_outputs  # noqa: E402
+from monthend.settings import get_settings  # noqa: E402
+
+SEPTEMBER = Path(__file__).resolve().parent.parent / "September_2026_Lakeshore"
 
 D = Decimal
 
@@ -32,18 +38,33 @@ def figures(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
-def october(september, settings, figures):
-    """October, run after September in the same workspace, with Dana's two September notes recorded."""
-    medwaste = next(f for f in september.findings if f.rule == "above_contract")
-    plumbing = next(f for f in september.findings if f.rule == "no_invoice_on_file")
-    service.save_review(settings, september, medwaste.identity, "Open",
+def rehearsal(september, workspace, figures, tmp_path_factory):
+    """September then October in a workspace of their own, so nothing here changes what other tests see.
+
+    The session's saved readings are copied in (``september`` has been built by now, so they
+    include the OCR of the scans), which makes this second September a matter of a second.
+    """
+    own = tmp_path_factory.mktemp("two-months")
+    shutil.copytree(workspace / "readings", own / "readings")
+    settings = dataclasses.replace(get_settings(workspace=own, use_ai=False), model="claude-opus-5-5")
+    first = run_month(SEPTEMBER, settings)
+    # Dana's two notes from her Oct 1 email, recorded against September's exceptions.
+    medwaste = next(f for f in first.findings if f.rule == "above_contract")
+    plumbing = next(f for f in first.findings if f.rule == "no_invoice_on_file")
+    service.save_review(settings, first, medwaste.identity, "Open",
                         "Dana (Oct 1 email): the rep said prices went up and she agreed. No signed amendment yet.", user="test")
-    service.save_review(settings, september, plumbing.identity, "Open", "Dana (Oct 1 email): invoice to follow.", user="test")
-    # September's completed workbook becomes the clinic's template, as it does after any real run.
-    written = write_outputs(september, settings.workspace / "september-outputs")
-    remember_outputs(settings, september, written["workbook"])
+    service.save_review(settings, first, plumbing.identity, "Open", "Dana (Oct 1 email): invoice to follow.", user="test")
+    # September's completed workbook is kept, as it is after any real run.
+    written = write_outputs(first, own / "september-outputs")
+    remember_outputs(settings, first, written["workbook"])
     folder, _ = figures
-    return run_month(folder, settings)
+    second = run_month(folder, settings)
+    return SimpleNamespace(settings=settings, september=first, october=second)
+
+
+@pytest.fixture(scope="module")
+def october(rehearsal):
+    return rehearsal.october
 
 
 def _account(result, word):
@@ -228,14 +249,55 @@ def test_october_outputs(october, tmp_path_factory):
     finally:
         document.close()
     book = openpyxl.load_workbook(str(written["workbook"]))
-    assert "Open payables Oct 31" in book.sheetnames and "Open payables Sep 30" in book.sheetnames
+    # Last month-end's list (with what was paid since) and this month-end's. Older lists stay in older workbooks.
+    payables_tabs = [name for name in book.sheetnames if name.startswith("Open payables")]
+    assert payables_tabs == ["Open payables Sep 30", "Open payables Oct 31"]
     assert book["Vendor spend report"]["A1"].value.endswith("October 2026")
 
 
-def test_rerunning_september_marks_october_stale_only_if_september_changed(september, october, settings):
-    from monthend.engine import clinic_memory
+def test_october_is_not_stale_and_knows_what_it_was_built_on(rehearsal):
+    from monthend.engine import memory_of
 
-    memory = clinic_memory(settings, "Lakeshore Clinic")
+    memory = memory_of(rehearsal.settings, rehearsal.october)
     assert memory.months() == ["2026-09", "2026-10"]
     assert memory.stale_months() == []
     assert memory.snapshot("2026-10").based_on_hash == memory.snapshot("2026-09").fingerprint()
+
+
+def test_running_october_twice_gives_the_same_answer(rehearsal, figures):
+    """A re-run must not build on its own outputs: same exceptions, same figures, nothing new."""
+    settings = rehearsal.settings
+    written = write_outputs(rehearsal.october, settings.workspace / "october-outputs")
+    remember_outputs(settings, rehearsal.october, written["workbook"])
+    folder, _ = figures
+    again = run_month(folder, settings)
+    assert again.snapshot_hash == rehearsal.october.snapshot_hash
+    assert sorted(f.identity for f in again.findings) == sorted(f.identity for f in rehearsal.october.findings)
+    assert not [f for f in again.findings if f.rule.startswith("open_payables_list")]
+
+
+def test_a_clinic_worded_differently_still_finds_its_memory(rehearsal):
+    """The review, exclusion and template calls all follow the memory the month was built on."""
+    from monthend.engine import memory_of
+
+    assert rehearsal.october.clinic_key == rehearsal.september.clinic_key == "lakeshore-clinic"
+    assert memory_of(rehearsal.settings, rehearsal.october).base == "lakeshore-clinic"
+
+
+def test_suggested_entries_use_the_clinics_own_accounts_once_it_has_them(rehearsal):
+    """September's ledger had no account for bank charges; October's does, because Dana booked September's."""
+    def suggested(result, words):
+        finding = next(f for f in result.findings if f.rule == "bank_only" and words in f.title)
+        return [name for name, _, _ in finding.entry.lines]
+
+    assert "Bank charges" in suggested(rehearsal.september, "MONTHLY ACCOUNT FEE")
+    assert "6710 Bank charges" in suggested(rehearsal.october, "MONTHLY ACCOUNT FEE")
+    assert "6720 Merchant fees" in suggested(rehearsal.october, "MERCHANT SERVICES FEES")
+    assert "4900 Interest income" in suggested(rehearsal.october, "INTEREST CREDIT")
+
+
+def test_a_monthly_fee_is_not_called_a_duplicate_of_last_months(october):
+    fee = _finding(october, "bank_only", "MONTHLY ACCOUNT FEE")
+    assert "duplicate" not in fee.detail
+    twice = _finding(october, "bank_only", "PAWS & PRINT")
+    assert "Oct 13" in twice.detail and "paid twice" in twice.suggestion

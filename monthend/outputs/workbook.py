@@ -40,8 +40,12 @@ def write_workbook(result: MonthResult, template: Path | None, out_dir: Path) ->
     out_dir.mkdir(parents=True, exist_ok=True)
     book = load_workbook(str(template)) if template and Path(template).exists() else _blank_book()
     roles: dict[str, Worksheet] = {}
-    for sheet in book.worksheets:
+    for sheet in list(book.worksheets):
         role, _, _ = _role_of(sheet)
+        if role == "open_payables" and role in roles:
+            # A workbook completed by the tool holds two lists. Only the later one opens this
+            # month; the earlier one stays in the earlier month's workbook.
+            book.remove(roles[role])
         if role and (role not in roles or role == "open_payables"):
             roles[role] = sheet
     style = _HeaderStyle(next(iter(roles.values()), None))
