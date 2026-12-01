@@ -21,6 +21,10 @@ venv/
 
 # Scratch
 scratch/
+# What tools/package.py makes: the handover folder and its zip, and everything else in .build/
+/Harbourline month-end handover/
+/Harbourline month-end handover.zip
+/.build/
 
 # The tool's working memory, run folders and cached readings
 workspace/

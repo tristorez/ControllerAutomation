@@ -1253,12 +1253,12 @@ def build_october(folder: Path, with_photo: bool = True) -> dict:
 
 
 if __name__ == "__main__":
-    # By default into scratch/, which git ignores: a month folder in the tool's own folder is
-    # offered on the Add files page as a month to process.
+    # By default into .build/, which git ignores: a month folder in the tool's own folder is
+    # offered on the Add files page as a month to process, and one inside .build/ is not.
     target = Path(sys.argv[1]) if len(sys.argv) > 1 else (
-        Path(__file__).resolve().parent.parent / "scratch" / "October_2026_Lakeshore_rehearsal")
+        Path(__file__).resolve().parent.parent / ".build" / "October_2026_Lakeshore_rehearsal")
     figures = build_october(target)
-    print(f"Wrote the made-up October to {target}")
+    print(f"Wrote the made-up October to {target.resolve()}")
     for name, value in figures.items():
         if name != "entries":
             print(f"  {name}: {value}")

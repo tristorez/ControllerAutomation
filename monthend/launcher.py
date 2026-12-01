@@ -66,7 +66,8 @@ HOSTS_TO_ALLOW = "pypi.org, files.pythonhosted.org and github.com"
 SERVER_WAIT_SECONDS = 180
 BUSY_WITHIN_SECONDS = 15 * 60          # a month's progress note this recent means it is still being processed
 NOT_COPIED = {".venv", "venv", "__pycache__", ".pytest_cache", ".git", "workspace", "scratch",
-              ".mypy_cache", ".ruff_cache", ".DS_Store", ".env", ".installed"}
+              ".mypy_cache", ".ruff_cache", ".DS_Store", ".env", ".installed",
+              ".build", "Harbourline month-end handover", "Harbourline month-end handover.zip"}   # tools/package.py's output
 
 
 class Stop(Exception):

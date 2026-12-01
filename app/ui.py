@@ -82,7 +82,8 @@ RUN_STAGES = ["Looking at files", "Reconciling the bank accounts", "Reading invo
 STAGE_PART_OF = {"Second reading by AI": "Reading invoices and contracts", "Done": "Writing the workbook and the report"}
 
 # The tool's own folders, never offered as a month's files.
-TOOL_FOLDERS = {"app", "monthend", "tests", "docs", "workspace", "deliverables", "scratch", "readings", "runs"}
+TOOL_FOLDERS = {"app", "monthend", "tests", "docs", "workspace", "deliverables", "scratch", "readings", "runs",
+                "harbourline month-end handover"}           # tools/package.py's output: it holds Dana's workbook
 # A month in a folder's name: "September_2026_Lakeshore", "Sep-2026", "2026-09 Lakeshore".
 MONTH_WORDS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 MONTH_IN_NAME = re.compile(r"(?<![a-z])(" + "|".join(MONTH_WORDS) + r")[a-z]*[\s_.-]*((?:19|20)\d{2})(?!\d)", re.IGNORECASE)

@@ -8,6 +8,7 @@ paragraph, list item, table cell and line of code is looked for in the PDF it ma
 
 from __future__ import annotations
 
+import shutil
 import sys
 import zipfile
 from pathlib import Path
@@ -263,3 +264,62 @@ def test_one_systems_zip_needs_no_pdf_maker(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "reportlab", None)       # as on a plain Python
     made = package.build(tmp_path / "out", source=REPO, cache=cache, systems=["mac"], source_zip=False)
     assert [path.name for path in made] == ["Month-end tool for Mac.zip"]
+
+
+# --------------------------------------------------------------------------- where a build puts things
+
+
+def an_earlier_build(root: Path) -> None:
+    """What a build leaves in a project folder: the handover folder, its zip, and .build/ with the rest."""
+    (root / package.HANDOVER / "September 2026 results").mkdir(parents=True)
+    (root / package.HANDOVER / "Read me first.pdf").write_bytes(b"%PDF")
+    shutil.copy(REPO / "September_2026_Lakeshore" / "GL_Export_Sep2026.xlsx", root / package.HANDOVER)
+    (root / f"{package.HANDOVER}.zip").write_bytes(b"zip")
+    (root / ".build" / "October_2026_Lakeshore_rehearsal").mkdir(parents=True)
+    shutil.copy(REPO / "September_2026_Lakeshore" / "GL_Export_Sep2026.xlsx", root / ".build" / "October_2026_Lakeshore_rehearsal")
+    (root / ".build" / "Month-end tool for Mac.zip").write_bytes(b"zip")
+
+
+def test_by_default_the_handover_is_the_one_thing_at_the_top_and_the_rest_is_out_of_sight(tmp_path, monkeypatch):
+    cache = fake_uv(tmp_path, monkeypatch)
+    root = tmp_path / "project"
+    root.mkdir()
+    monkeypatch.setattr(package, "REPO", root)               # a stand-in: never the live repository
+    for _ in range(2):                                        # and the same again on a second build
+        package.build(source=REPO, cache=cache, handover=True)
+        assert sorted(p.name for p in root.iterdir() if not p.name.startswith(".")) == \
+            sorted([package.HANDOVER, f"{package.HANDOVER}.zip"])
+        work = root / package.BUILD_FOLDER
+        assert sorted(p.name for p in work.iterdir() if p.is_file() and not p.name.startswith(".")) == \
+            sorted([spec["zip"] for spec in package.SYSTEMS.values()] + [package.SOURCE_ZIP])
+        assert (work / package.MADE).is_file()
+        assert not [p.name for p in work.iterdir() if ".partial" in p.name or ".earlier" in p.name]
+    assert (root / package.HANDOVER / "Read me first.pdf").is_file()
+
+
+def test_a_build_from_a_folder_never_takes_in_an_earlier_build(tmp_path):
+    an_earlier_build(tmp_path)
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    names = [entry.name for entry in package.files_from_folder(tmp_path)]
+    assert names == ["pyproject.toml"]
+
+
+def test_a_start_from_the_project_folder_never_copies_the_handover(tmp_path):
+    from monthend import launcher
+
+    (tmp_path / "monthend").mkdir()
+    (tmp_path / "monthend" / "engine.py").write_text("VERSION = 1\n")
+    before = launcher.fingerprint(tmp_path)
+    an_earlier_build(tmp_path)
+    assert [p.relative_to(tmp_path).as_posix() for p in launcher.tool_files(tmp_path)] == ["monthend/engine.py"]
+    assert launcher.fingerprint(tmp_path) == before
+
+
+def test_add_files_never_offers_the_handover_or_the_build_folder_as_a_month(tmp_path):
+    from test_app import _ui
+
+    an_earlier_build(tmp_path)
+    (tmp_path / "September_2026_Lakeshore").mkdir()
+    shutil.copy(REPO / "September_2026_Lakeshore" / "GL_Export_Sep2026.xlsx", tmp_path / "September_2026_Lakeshore")
+    found = [Path(folder).name for folder in _ui()._month_folders(str(tmp_path))]
+    assert found == ["September_2026_Lakeshore"]

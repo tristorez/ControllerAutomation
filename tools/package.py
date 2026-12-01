@@ -10,7 +10,10 @@ tool's own packages: run it with the tool's Python. ``uv run --no-sync`` (or ``.
 ``.venv\\Scripts\\python`` on Windows) uses that Python as it is, without re-installing anything.
 ``--system`` builds one zip and needs only a plain Python.
 
-Everything is written to ``scratch/`` (``--out`` to change it):
+Where it goes: the handover folder and its zip at the top of the repository, where they are
+easy to find, and everything else the build makes in a hidden ``.build/`` beside them (the
+system zips, the source zip, the uv downloads). ``--out DIR`` puts all of it in DIR instead, as CI
+does. What is built:
 
 - ``Month-end tool for Mac.zip`` and ``Month-end tool for Windows.zip``. At the top: the one
   Start file for that system and a short read-me. Everything else is in ``Tool files``, with
@@ -79,7 +82,8 @@ HANDOVER_DOCUMENTS = [                      # Markdown at the commit -> PDF in t
 ]
 RESULTS_FOLDER = "deliverables/"
 NOT_SENT = ("Cover_note",)                  # results files left out of what is sent (the user's decision, 2026-12-01)
-MADE = f".{HANDOVER}.made"                 # beside the folder: the files the last build put in it
+MADE = f".{HANDOVER}.made"                 # in the build folder: the files the last build put in the handover
+BUILD_FOLDER = ".build"                     # at the top of the repository: all a build makes but the handover
 # Files a computer makes by itself in a folder someone opens: never the user's work, never sent, never a reason to stop.
 SYSTEM_FILES = {".ds_store", "thumbs.db", "desktop.ini"}
 
@@ -156,7 +160,8 @@ def files_from_git(ref: str) -> list[Entry]:
     return entries
 
 
-SKIPPED = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", "workspace", "scratch", ".DS_Store", ".env"}
+SKIPPED = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", "workspace", "scratch", ".DS_Store", ".env",
+           BUILD_FOLDER, HANDOVER, f"{HANDOVER}.zip"}       # a build from a folder never takes in an earlier build
 
 
 def files_from_folder(folder: Path) -> list[Entry]:
@@ -279,7 +284,19 @@ def _not_ours(folder: Path, ours: set[str]) -> list[str]:
                   if name not in ours and not is_system_file(name))
 
 
-def start_handover(out: Path, files: list[Entry]) -> Path:
+def places(out: Path | None) -> tuple[Path, Path]:
+    """Where the handover folder and its zip go, and where everything else a build makes goes.
+
+    By default the handover sits at the top of the repository, the one thing there to open, and
+    the rest is out of sight in ``.build/`` beside it (the same disk, so the finished folder is
+    moved into place, never copied). Given ``--out``, both are that folder.
+    """
+    if out is not None:
+        return out, out
+    return REPO, REPO / BUILD_FOLDER
+
+
+def start_handover(home: Path, work: Path, files: list[Entry]) -> Path:
     """The handover's PDFs and results, made in a folder of their own beside the real one, before anything else.
 
     Nothing in ``out`` is changed until every part is made and checked: a build that stops
@@ -292,15 +309,16 @@ def start_handover(out: Path, files: list[Entry]) -> Path:
     except ImportError as error:
         raise SystemExit(f"Making the handover's PDFs needs the tool's Python ({error}). Run "
                          "`uv run --no-sync python tools/package.py`, or build one zip with --system.") from error
-    folder = out / HANDOVER
-    strangers = _not_ours(folder, _made_before(out) | handover_names(files))
+    folder = home / HANDOVER
+    strangers = _not_ours(folder, _made_before(work) | handover_names(files))
     if strangers:
         raise SystemExit(f"{folder} holds files this build did not make: " + ", ".join(strangers)
                          + ". Move them out of the folder, then build again. Nothing was changed.")
     by_name = {entry.name: entry for entry in files}
     if not _results(files):
         raise SystemExit(f"There is nothing in {RESULTS_FOLDER} to send as the month's results. Nothing was changed.")
-    staging = out / f".{HANDOVER}.partial-{os.getpid()}"
+    work.mkdir(parents=True, exist_ok=True)
+    staging = work / f".{HANDOVER}.partial-{os.getpid()}"
     if staging.exists():
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
@@ -322,10 +340,11 @@ def start_handover(out: Path, files: list[Entry]) -> Path:
     return staging
 
 
-def finish_handover(out: Path, staging: Path, system_zips: dict[str, Path], source_zip: Path) -> list[Path]:
+def finish_handover(home: Path, work: Path, staging: Path, system_zips: dict[str, Path],
+                    source_zip: Path) -> list[Path]:
     """Add the zips, make the handover zip, then put the folder and the zip in place of the earlier ones."""
-    folder, handover_zip = out / HANDOVER, out / f"{HANDOVER}.zip"
-    partial_zip = out / f".{HANDOVER}.zip.partial-{os.getpid()}"
+    folder, handover_zip = home / HANDOVER, home / f"{HANDOVER}.zip"
+    partial_zip = work / f".{HANDOVER}.zip.partial-{os.getpid()}"
     try:
         for path in system_zips.values():
             shutil.copyfile(path, staging / path.name)
@@ -337,13 +356,13 @@ def finish_handover(out: Path, staging: Path, system_zips: dict[str, Path], sour
         shutil.rmtree(staging, ignore_errors=True)
         partial_zip.unlink(missing_ok=True)
         raise
-    made_before = _made_before(out)            # read before this build's list replaces it
-    earlier = out / f".{HANDOVER}.earlier-{os.getpid()}"
+    made_before = _made_before(work)           # read before this build's list replaces it
+    earlier = work / f".{HANDOVER}.earlier-{os.getpid()}"
     if folder.exists():
         os.replace(folder, earlier)
     os.replace(staging, folder)
     os.replace(partial_zip, handover_zip)
-    (out / MADE).write_text("\n".join(made) + "\n", encoding="utf-8")
+    (work / MADE).write_text("\n".join(made) + "\n", encoding="utf-8")
     if earlier.exists():
         strangers = _not_ours(earlier, made_before | set(made))
         if strangers:                  # put there while this build ran: kept, and said
@@ -353,15 +372,16 @@ def finish_handover(out: Path, staging: Path, system_zips: dict[str, Path], sour
     return [folder, handover_zip]
 
 
-def build(out: Path, ref: str | None = None, source: Path | None = None, cache: Path | None = None,
+def build(out: Path | None = None, ref: str | None = None, source: Path | None = None, cache: Path | None = None,
           systems: list[str] | None = None, source_zip: bool = True, handover: bool | None = None) -> list[Path]:
     """Build the zips. With no system named (and not from a folder), the source zip and the handover folder too."""
     files = files_from_folder(source) if source else files_from_git(ref or "HEAD")
+    home, out = places(out)
     cache = cache or out
     if handover is None:
         handover = systems is None and source_zip and not source
     out.mkdir(parents=True, exist_ok=True)
-    staging = start_handover(out, files) if handover else None     # first: it is what most often stops a build
+    staging = start_handover(home, out, files) if handover else None     # first: what most often stops a build
     made = []
     try:
         for system in (list(SYSTEMS) if handover else (systems or list(SYSTEMS))):
@@ -387,7 +407,7 @@ def build(out: Path, ref: str | None = None, source: Path | None = None, cache: 
         raise
     if staging is not None:
         system_zips = {system: out / SYSTEMS[system]["zip"] for system in SYSTEMS}
-        made.extend(finish_handover(out, staging, system_zips, out / SOURCE_ZIP))
+        made.extend(finish_handover(home, out, staging, system_zips, out / SOURCE_ZIP))
     return made
 
 
@@ -395,7 +415,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--ref", default="HEAD", help="The commit to build from (default: HEAD).")
     parser.add_argument("--source", type=Path, help="Build from this folder instead of a commit (no source zip).")
-    parser.add_argument("--out", type=Path, default=REPO / "scratch", help="Where the zips go (default: scratch/).")
+    parser.add_argument("--out", type=Path, default=None,
+                        help="Put everything in this folder. Default: the handover folder and its zip at the top of "
+                             "the repository, everything else in .build/.")
     parser.add_argument("--system", choices=list(SYSTEMS), action="append",
                         help="Only this system's zip (may be given twice), with a plain Python. Default: everything.")
     parser.add_argument("--handover", action="store_true",

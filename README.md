@@ -39,15 +39,17 @@ Intel. On macOS 13 it starts without the built-in OCR, so scans and photos need 
 left to the AI reader alone; macOS 12 and older cannot run it.
 
 **What is sent to the client: one folder, by link.** `uv run --no-sync python tools/package.py`
-writes `Harbourline month-end handover/` to `scratch/`, and the same as a zip (over 50 MB, so it
-travels by link): a one-page *Read me first*, the guide and the short list of assumptions as
+writes `Harbourline month-end handover/` at the top of the repository, and the same as a zip
+(over 50 MB, so it travels by link): a one-page *Read me first*, the guide and the short list of assumptions as
 PDFs (made from `docs/READ_ME_FIRST.md`, `docs/HANDOVER.md` and `docs/ASSUMPTIONS.md` at that
 commit, and refused, naming the line, if any part of them cannot be rendered), September's
 results copied as committed from `deliverables/` without the cover note, the two zips below,
 and the source zip.
 
-**For the person closing the month: one zip per system.** The same run writes `Month-end tool for Mac.zip` and `Month-end tool for Windows.zip` (and the source zip,
-`ControllerAutomation_handover.zip`, as before). Each holds one file to double-click,
+**For the person closing the month: one zip per system.** The same run writes `Month-end tool
+for Mac.zip` and `Month-end tool for Windows.zip`, and the source zip
+`ControllerAutomation_handover.zip`, into a hidden `.build/` folder beside the handover (`--out DIR`
+puts everything in DIR instead). Each system zip holds one file to double-click,
 **Start month-end tool**, a short read-me, and everything else in `Tool files`, including a
 pinned copy of [uv](https://docs.astral.sh/uv/) checked against its published SHA-256. There is
 nothing to install by hand and no question to answer. The first start installs the tool for that
