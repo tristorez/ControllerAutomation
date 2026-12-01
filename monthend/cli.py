@@ -15,6 +15,7 @@ from .cache import ReadingCache
 from .engine import NoLedgerError, run_month
 from .intake import CannotOpenFiles
 from .intake import KIND_LABELS, take_inventory
+from .models import ACCEPTED, EARLIER_WORDS, TO_LOOK_AT, WAITING, status_label, status_now
 from .money import fmt
 from .results import MonthResult
 from .settings import get_settings
@@ -45,14 +46,15 @@ def main(argv: list[str] | None = None) -> int:
 
     commands.add_parser("doctor", parents=[common], help="Check that this computer is ready to run a month.")
 
-    note = commands.add_parser("note", parents=[common], help="Record the controller's status and note for an exception.")
+    note = commands.add_parser("note", parents=[common],
+                               help="Record that an exception is Waiting or Accepted, with the controller's explanation.")
     note.add_argument("exception", help="Its number in the latest run's list, or a few words from its title.")
-    note.add_argument("--status", choices=["Open", "Accepted", "Disputed", "Resolved"], default="Open",
-                      help="Open: still to fix, back every month. Disputed: with the vendor, back every month. "
-                           "Accepted: left as it is, lower down the list, asked again after the review period. "
-                           "Resolved: dealt with, not carried forward. A status changes no figure and does not "
-                           "carry out the suggested step.")
-    note.add_argument("--note", default="", help="The controller's note, in her words.")
+    note.add_argument("--status", choices=[WAITING, ACCEPTED, *(w for w, now in EARLIER_WORDS.items() if now != TO_LOOK_AT)],
+                      default=WAITING, metavar="{Waiting,Accepted}",
+                      help="Waiting: the fix is not in yet; it comes back every month with the explanation. Accepted: it "
+                           "stands as it is; it moves down the list. Neither changes a figure. (Open and Disputed, from "
+                           "earlier versions, are taken as Waiting; Resolved as Accepted.)")
+    note.add_argument("--note", required=True, help="The controller's explanation, in her words. It prints with the exception.")
     note.add_argument("--by", default="", help="Who is recording it (defaults to the signed-in user).")
 
     exclude = commands.add_parser("exclude", parents=[common], help="Leave a document out of the month, with a reason that prints on the report.")
@@ -191,10 +193,15 @@ def _note(args) -> int:
             print(f"  {listed.index(finding) + 1}. {finding.title}", file=sys.stderr)
         return 1
     finding = matches[0]
-    decision = save_review(settings, result, finding.identity, args.status, args.note, user=args.by)
-    print(f"Recorded for {result.clinic}, {result.month_label}:\n  {finding.title}\n  Status: {decision.status}"
-          + (f"\n  Note: {decision.note}" if decision.note else "")
-          + (f"\n  To be confirmed again after {decision.review_by}" if decision.review_by else ""))
+    if status_now(args.status) != args.status:
+        print(f"{args.status} is now called {status_now(args.status)}; recorded as {status_now(args.status)}.", file=sys.stderr)
+    try:
+        decision = save_review(settings, result, finding.identity, args.status, args.note, user=args.by)
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 1
+    print(f"Recorded for {result.clinic}, {result.month_label}:\n  {finding.title}\n  Status: {status_label(decision.status)}"
+          f"\n  Explanation: {decision.note}")
     print("Run the month again to see it on the report.")
     return 0
 
@@ -233,11 +240,11 @@ def _status(args) -> int:
         result = load_result(settings, item.clinic_key, item.month)
         if result is None:
             continue
-        waiting = [f for f in result.report.exceptions if f.status in {"New", "Changed", "Review due"}]
+        waiting = [f for f in result.report.exceptions if f.status == TO_LOOK_AT]
         print(f"{result.clinic}, {result.month_label}"
               + ("   ** needs running again: an earlier month has changed **" if item.stale else ""))
         print(f"  run {result.run_at:%Y-%m-%d %H:%M}; built on {result.previous_month or 'no earlier month'}")
-        print(f"  exceptions: {len(result.report.exceptions)} ({len(waiting)} not yet looked at); "
+        print(f"  exceptions: {len(result.report.exceptions)} ({len(waiting)} to look at); "
               f"unpaid invoices at month-end: {fmt(result.payables.documents_closing)}")
         print(f"  bank accounts reconciled: {result.reconciled_count} of {result.bank_accounts_count}")
     return 0
@@ -396,8 +403,8 @@ def print_result(result: MonthResult, show_all: bool = False) -> None:
     # Same order and numbering as the workbook's Exceptions tab, so `monthend note 3` means the same row.
     actions = result.report.exceptions or result.action_findings
     notes = result.report.notes or [f for f in result.findings if f.severity == "info"]
-    waiting = sum(1 for f in actions if f.status in {"New", "Changed", "Review due"})
-    print(f"\n{'=' * 78}\nEXCEPTIONS FOR THE CONTROLLER: {len(actions)}, of which {waiting} not yet looked at"
+    waiting = sum(1 for f in actions if f.status == TO_LOOK_AT)
+    print(f"\n{'=' * 78}\nEXCEPTIONS FOR THE CONTROLLER: {len(actions)}, of which {waiting} to look at"
           f"   (plus {len(notes)} for information)")
     if result.previous_month:
         print(f"Built on {result.previous_month}. " + (f"{len(result.resolved)} of last month's exceptions have gone away."
@@ -406,11 +413,13 @@ def print_result(result: MonthResult, show_all: bool = False) -> None:
         print("Needs running again because this month changed: " + ", ".join(result.stale_months))
     print()
     for number, finding in enumerate(actions, 1):
-        standing = "" if finding.status == "New" else f"  [{finding.status}" + (
+        standing = "" if finding.status == TO_LOOK_AT else f"  [{status_label(finding.status)}" + (
             f" since {finding.first_seen}" if finding.first_seen and finding.first_seen != result.month else "") + "]"
         print(f"{number:>3}. {finding.title}{standing}")
+        if finding.back_because:
+            print(f"     {finding.back_because}")
         if finding.note:
-            print(f"     Controller's note: {finding.note}")
+            print(f"     Controller's explanation: {finding.note}")
         if finding.detail:
             print(f"     {finding.detail}")
         if finding.suggestion:

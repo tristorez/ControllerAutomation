@@ -8,8 +8,9 @@ Most exceptions are cleared by evidence, not by a status. Three kinds of file do
 - ``ledger``: the ledger export again, once the entry is booked in the accounting system. It
   replaces the month's ledger export.
 
-An exception with no entry here is settled by a decision: a status and a note. A status never
-changes a figure, so for the ones here it only records what is still to come.
+An exception with no entry here is settled by a decision with an explanation: Waiting (the fix is
+not in yet) or Accepted (it stands as it is). A decision never changes a figure, so for the ones
+here Waiting only records what is still to come.
 """
 
 from __future__ import annotations

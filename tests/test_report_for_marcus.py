@@ -90,7 +90,7 @@ def test_a_price_rise_without_a_signed_amendment_is_flagged_with_its_cost_over_a
     assert "300.00 a year" in cells[6].value
     # And first among the exceptions, named the same way whether or not the controller has written a note.
     first = september.report.exceptions[0]
-    assert first.rule == "above_contract" and first.status == "New" and not first.note
+    assert first.rule == "above_contract" and first.status == "To look at" and not first.note
     assert first.title == ("MedWaste Solutions Canada: a price rise with no signed amendment, invoiced 410.00 against a "
                            "contract price of 385.00 (25.00 above)")
     assert any(str(line[0]).startswith("1. MedWaste Solutions Canada: a price rise with no signed amendment, invoiced 410.00")
@@ -98,14 +98,14 @@ def test_a_price_rise_without_a_signed_amendment_is_flagged_with_its_cost_over_a
 
 
 def test_a_price_rise_stays_flagged_whatever_the_controller_marks_it(september, tmp_path):
-    """Resolved moves it down the list, but the table still shows it in red, and the notes say it is resolved."""
+    """Accepting it moves it down her list, but the table still shows it in red, and the notes say it is accepted."""
     month = september.model_copy(deep=True)
     rise = next(f for f in month.report.exceptions if f.rule == "above_contract")
-    rise.status, rise.note = "Resolved", "Marcus accepted the new price; amendment to follow."
+    rise.status, rise.note = "Accepted", "Marcus accepted the new price; amendment to follow."
     page = openpyxl.load_workbook(str(report_sheet.write_report_xlsx(month, tmp_path))).active
     assert _contract(page, "MedWaste Solutions Canada")[3].font.color.rgb == RED
     line = next(row for row in page.iter_rows() if str(row[0].value).endswith(rise.title))
-    assert line[6].value == "Resolved. Marcus accepted the new price; amendment to follow."
+    assert line[6].value == "Accepted as is. Marcus accepted the new price; amendment to follow."
 
 
 def test_a_bill_below_contract_is_not_counted_as_above(september, sheet):
@@ -135,17 +135,19 @@ def test_a_catch_up_is_not_a_price_above_contract():
     assert "contract_caught_up" in report_sheet._SHOWN_ELSEWHERE
 
 
-def test_a_price_above_contract_leads_whatever_status_the_controller_gives_it():
-    """Whether a price rise stands is the operating partner's question, so her status does not move it down his list."""
+def test_a_price_above_contract_leads_whatever_the_controller_records():
+    """Whether a price rise stands is the operating partner's question, so nothing she records moves it down his list:
+    only a paper signed by both parties clears it."""
     def finding(rule: str, status: str, family: str = "contracts", for_marcus: bool = True) -> Finding:
         return Finding(rule=rule, family=family, identity=f"{rule}:{status}", title=rule, status=status, for_marcus=for_marcus)
 
-    listed = [finding("bank_only", "New", family="bank", for_marcus=False), finding("below_contract", "New"),
+    listed = [finding("bank_only", "To look at", family="bank", for_marcus=False), finding("below_contract", "To look at"),
               finding("above_contract", "Accepted")]
     assert [f.rule for f in sorted(listed, key=_exception_order)] == ["above_contract", "below_contract", "bank_only"]
-    # Only marking it resolved moves it down.
+    # An earlier version's "Resolved" reads as Accepted, so it leads too: no word takes a price rise off his page.
     resolved = finding("above_contract", "Resolved")
-    assert sorted(listed + [resolved], key=_exception_order)[-1] is resolved
+    assert resolved.status == "Accepted"
+    assert sorted(listed + [resolved], key=_exception_order)[-1].rule == "bank_only"
 
 
 def test_a_renewal_due_within_60_days_is_on_top(sheet):
@@ -265,13 +267,13 @@ def test_sources_are_short_but_still_name_the_file_and_the_page():
 def test_the_notes_column_holds_the_controllers_notes_and_no_suggested_step(september, tmp_path):
     month = september.model_copy(deep=True)
     plumbing = next(f for f in month.report.exceptions if f.rule == "no_invoice_on_file")
-    plumbing.status, plumbing.note = "Open", "Dana (Oct 1 email): an emergency on the 9th. She will dig out the invoice."
+    plumbing.status, plumbing.note = "Waiting", "Dana (Oct 1 email): an emergency on the 9th. She will dig out the invoice."
     page = openpyxl.load_workbook(str(report_sheet.write_report_xlsx(month, tmp_path))).active
     header = _row(page, "Exceptions the controller needs to look at")
     assert header[5].value == "Source" and header[6].value == "Notes"
     notes = {str(row[0].value): row[6].value for row in page.iter_rows(min_row=header[0].row + 1)}
     line = next(text for text in notes if text.endswith(f". {plumbing.title}"))
-    assert notes[line] == plumbing.note                                            # "Open" adds nothing to say
+    assert notes[line] == plumbing.note                                            # "Waiting" adds nothing to say
     assert not any(str(note).startswith("Suggested step") for note in notes.values() if note)
 
 
@@ -289,7 +291,7 @@ def test_text_that_starts_with_an_equals_sign_is_text_not_a_formula(september, t
     month = september.model_copy(deep=True)
     note = "=the rep agreed this by phone"
     name = '=HYPERLINK("http://example.invalid/x","PawPrint Practice Software Ltd.")'
-    month.report.exceptions[0].status, month.report.exceptions[0].note = "Open", note
+    month.report.exceptions[0].status, month.report.exceptions[0].note = "Waiting", note
     month.report.contract_rows[0].vendor, month.report.contract_rows[0].note = name, "+1 month free; -170.00 to come"
     written = write_outputs(month, tmp_path)
     for output in ("report", "workbook"):

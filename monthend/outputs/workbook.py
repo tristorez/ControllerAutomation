@@ -20,6 +20,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
 from ..dates import tidy
+from ..models import TO_LOOK_AT, status_label
 from ..money import ZERO, fmt
 from ..names import same_vendor
 from ..readers.workbook import _role_of
@@ -360,12 +361,19 @@ def _report_tab(sheet: Worksheet, result: MonthResult) -> None:
     fill_report_sheet(sheet, result)
 
 
+def _explanation(finding) -> str:
+    """The controller's explanation, and, for an item to look at again, why it is back."""
+    if finding.back_because:
+        return finding.back_because + (f" Earlier explanation: {finding.note}" if finding.note else "")
+    return finding.note
+
+
 # --------------------------------------------------------------------------- added tabs
 
 
 def _exceptions_tab(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -> None:
     style.apply(sheet, 1, ["#", "Kind", "On Marcus's report?", "What was found", "Detail", "Suggested step", "Amount", "Source",
-                           "Status", "Controller's note", "First raised"])
+                           "Status", "Controller's explanation", "First raised"])
     row_number = 2
     for number, finding in enumerate(result.report.exceptions + result.report.notes, 1):
         _put(sheet, row_number, 1, number)
@@ -377,9 +385,9 @@ def _exceptions_tab(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) 
         if finding.amount is not None:
             _put(sheet, row_number, 7, finding.amount, MONEY)
         _put(sheet, row_number, 8, finding.source_text(), wrap=True)
-        _put(sheet, row_number, 9, finding.status,
-             font=_FLAG_FONT if finding.status in {"New", "Changed", "Review due"} and finding.severity == "action" else None)
-        _put(sheet, row_number, 10, finding.note, wrap=True)
+        if finding.severity == "action":        # a note for information has nothing to do, so no status
+            _put(sheet, row_number, 9, status_label(finding.status), font=_FLAG_FONT if finding.status == TO_LOOK_AT else None)
+        _put(sheet, row_number, 10, _explanation(finding), wrap=True)
         _put(sheet, row_number, 11, finding.first_seen)
         row_number += 1
     if result.resolved:
@@ -388,11 +396,14 @@ def _exceptions_tab(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) 
         for memo in result.resolved:
             row_number += 1
             _put(sheet, row_number, 4, memo.title, wrap=True)
-            _put(sheet, row_number, 9, "Resolved")
+            _put(sheet, row_number, 9, "Cleared")
             _put(sheet, row_number, 11, memo.first_seen)
     row_number += 2
-    _put(sheet, row_number, 1, "Status and notes are set in the month-end tool (the Exceptions page, or `monthend note`). "
-                               "A note explains an item; it never changes a figure.", font=_NOTE_FONT)
+    _put(sheet, row_number, 1, "To look at: nothing done yet. Waiting on someone: the fix is not in yet; it comes back next "
+                               "month. Accepted as is: it stands as it is. These and the explanations are recorded in the "
+                               "month-end tool "
+                               "(the Exceptions page, or `monthend note`). An explanation never changes a figure; a file "
+                               "does.", font=_NOTE_FONT)
     _widths(sheet, [5, 14, 12, 60, 70, 50, 12, 50, 14, 50, 12])
     sheet.freeze_panes = "A2"
 
@@ -455,9 +466,10 @@ def _run_notes_tab(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -
         rows.append(("AI note", note))
     for change in result.changes:      # files added, or put in place of others, after the month was first processed
         added = ", ".join(change.added)
+        why = f" Explanation: {change.note}" if change.note else ""
         rows.append(("File replaced", f"{change.replaced} was replaced by {added} on {change.at}, by {change.by}. "
-                                      "The earlier run keeps the old file.") if change.replaced else
-                    ("File added", f"{added}, added on {change.at} by {change.by}, after the month was first processed."))
+                                      f"The earlier run keeps the old file.{why}") if change.replaced else
+                    ("File added", f"{added}, added on {change.at} by {change.by}, after the month was first processed.{why}"))
     row_number = 1
     for label, value in rows:
         _put(sheet, row_number, 1, label, font=Font(bold=True))

@@ -14,7 +14,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from ..models import Finding, Ledger
+from ..models import ACCEPTED, TO_LOOK_AT, WAITING, Finding, Ledger
 from ..money import ZERO, fmt
 from ..profile import Profile
 from ..readers.workbook import Category, ReportLayout
@@ -32,13 +32,13 @@ _EXPENSE_WORDS = re.compile(
 _NOT_EXPENSE = re.compile(r"payable|receivable|clearing|undeposited|bank account|due from|due to|recoverable|deductions", re.IGNORECASE)
 _FAMILY_ORDER = ["inputs", "bank", "contracts", "ledger", "invoices", "payments", "payroll", "review"]
 # Contract differences lead, because they are what the report's reader asks about first. Within
-# that, new and changed items come before ones the controller has already looked at, and
-# anything she has marked resolved comes last.
-_STATUS_ORDER = {"New": 0, "Changed": 0, "Review due": 0, "Open": 1, "Disputed": 1, "Accepted": 2, "Resolved": 3}
-# A price above the contract leads them all, whatever status the controller has given it, until
-# it is resolved: whether a price rise stands is the operating partner's question, so her status
-# does not move it down his page. A signed amendment on file is what clears it.
-_ABOVE_CONTRACT = {"above_contract", "amendment_not_signed"}
+# that, items to look at come before ones the controller is waiting on, and ones she has accepted
+# as they are come last.
+_STATUS_ORDER = {TO_LOOK_AT: 0, WAITING: 1, ACCEPTED: 2}
+# A price above the contract leads them all, even accepted: whether a price rise stands is the
+# operating partner's question, so what she records does not move it down his page. A signed
+# amendment on file is what clears it.
+ABOVE_CONTRACT = {"above_contract", "amendment_not_signed"}
 # The other contract items, among themselves: a bill below the contract usually means a catch-up to come.
 _CONTRACT_ORDER = {"contract_billed_twice": 1, "contract_no_invoice": 2, "below_contract": 3}
 
@@ -138,7 +138,7 @@ def build_report(
 
 def _exception_order(finding: Finding) -> tuple:
     """Where an exception sits on the list: the operating partner's items first, a price above contract leading them."""
-    return (finding.status == "Resolved", not finding.for_marcus, finding.rule not in _ABOVE_CONTRACT,
+    return (not finding.for_marcus, finding.rule not in ABOVE_CONTRACT,
             _STATUS_ORDER.get(finding.status, 0), _CONTRACT_ORDER.get(finding.rule, 9),
             _FAMILY_ORDER.index(finding.family) if finding.family in _FAMILY_ORDER else 99, -(finding.amount or ZERO))
 

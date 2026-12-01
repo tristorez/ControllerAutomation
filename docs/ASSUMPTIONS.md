@@ -98,9 +98,9 @@ Each one says what would change it. I put some of them to Dana and Marcus by ema
     stands is his question as much as Dana's, and the cost plan is his. So a price above
     contract with no signed amendment is named as such on every line that shows it, in red in
     the contract table, with what it adds up to over a year. It stays at the top of the
-    exception list whatever status Dana gives it, with her note beside it, until a signed
-    amendment is in the contracts folder. Only marking it Resolved moves it down the list; it
-    stays red in the table regardless.
+    exception list whatever Dana records about it, Waiting on someone or Accepted as is, with
+    her explanation beside it, until a signed amendment is in the contracts folder. Nothing she
+    records moves it down the list or out of red in the table.
 22. **Contract differences lead the exception list**, above bank and ledger items, because
     the report's reader asked about anything above contract. A bill below contract is listed
     too, after any above it, in amber: it usually means a catch-up bill is coming.

@@ -23,7 +23,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
 from ..dates import tidy
-from ..models import Finding, SourceRef
+from ..models import ACCEPTED, Finding, SourceRef, status_label
 from ..money import fmt
 from ..names import same_vendor
 from ..reconcile.contracts import ABOVE_FLAGS, RENEWAL_DAYS, ContractRow, Renewal, renewals_due
@@ -54,8 +54,6 @@ RENEWALS_NOT_CHECKED = "Not checked: contract notice dates could not be checked 
 CONTRACTS_NOT_CHECKED = ("Not checked: the contract vendors could not be checked against their contracts this month. "
                          "See the exceptions.")
 
-# Statuses that change what a line means, so the notes column says them before the controller's note.
-_STATUS_SAID = {"Accepted", "Disputed", "Resolved", "Changed", "Review due"}
 
 
 def write_report_xlsx(result: MonthResult, out_dir: Path) -> Path:
@@ -273,9 +271,13 @@ def contract_note(row: ContractRow, report) -> str:
 
 
 def exception_notes(finding: Finding) -> str:
-    """The notes column: the controller's note, after her status when the status changes what the line means."""
-    status = f"{finding.status}." if finding.status in _STATUS_SAID else ""
-    return " ".join(part for part in (status, finding.note) if part)
+    """The notes column: the controller's explanation, after what she decided when that changes what the line means.
+
+    "Accepted as is" is said, because the line stands as it is. So is why an item is back to look at, when its
+    figures changed after her decision. Waiting on someone is not: her explanation says who, and what for.
+    """
+    said = finding.back_because or (f"{status_label(ACCEPTED)}." if finding.status == ACCEPTED else "")
+    return " ".join(part for part in (said, finding.note) if part)
 
 
 def _variance_font(row: ContractRow) -> Font | None:

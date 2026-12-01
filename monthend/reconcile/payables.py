@@ -733,7 +733,7 @@ def _entered_again(doc: InvoiceDoc, posting: Posting, record: InvoiceRecord, awa
                 detail=("The invoice that has now arrived is for exactly that amount, so this looks like one cost entered "
                         f"twice. It is in this month's spend because the ledger books it here, and it was in {_named(month)}'s."),
                 suggestion=(f"If it is the same job, reverse ledger entry {posting.entry} and leave this document out of the "
-                            "month, giving that as the reason. If it is a second job, mark this Resolved."),
+                            "month, giving that as the reason. If it is a second job, accept this as it is."),
                 sources=sources,
             )
         if same_every_month:
@@ -747,8 +747,8 @@ def _entered_again(doc: InvoiceDoc, posting: Posting, record: InvoiceRecord, awa
             detail=("Only the amount connects the two, so nothing has been changed: this invoice is counted this month, "
                     f"and the {_named(month)} entry is still waiting for its invoice."),
             suggestion=(f"If it is the same job, reverse ledger entry {posting.entry}, leave this document out of the month "
-                        f"giving that as the reason, and mark the {_named(month)} item Resolved. If it is a separate job, "
-                        "mark this Resolved."),
+                        f"giving that as the reason, and accept the {_named(month)} item as it is. If it is a separate "
+                        "job, accept this as it is."),
             sources=sources,
         )
     return None

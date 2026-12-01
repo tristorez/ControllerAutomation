@@ -29,13 +29,19 @@ from typing import Literal, Protocol
 from pydantic import BaseModel, Field
 
 from . import files
-from .models import BankLine, Contract, Finding, LedgerLine
+from .models import (
+    ACCEPTED,
+    STATUSES,
+    TO_LOOK_AT,
+    BankLine,
+    Contract,
+    Finding,
+    LedgerLine,
+    status_now,
+)
 from .names import slug
 from .profile import Profile
 from .reconcile.payables import OpenCorrection, OpenItem
-
-STATUSES = ["New", "Open", "Accepted", "Disputed", "Resolved"]
-
 
 # --------------------------------------------------------------------------- storage
 
@@ -148,7 +154,9 @@ class Snapshot(BaseModel):
 
 
 class Decision(BaseModel):
-    # decision: a status and note on an exception. exclusion: a document left out of the month.
+    # decision: Waiting or Accepted, with the controller's explanation, on an exception. (Earlier versions
+    # saved Open, Disputed and Resolved: they read as today's words, see models.status_now.)
+    # exclusion: a document left out of the month.
     # correction: an invoice's figures entered by the controller in place of the tool's reading.
     # contract_price: the price the controller believes a contract carries, from a date. It is shown beside the
     # price read and changes no figure.
@@ -163,7 +171,7 @@ class Decision(BaseModel):
     by: str = ""
     at: dt.datetime
     month: str = ""                      # the month being worked on when this was recorded
-    review_by: dt.date | None = None
+    review_by: dt.date | None = None     # saved by earlier versions, no longer read
     figures: dict[str, str] = Field(default_factory=dict)   # a correction's or a contract price's figures, as text
 
 
@@ -375,26 +383,40 @@ def clinics_in(store: Store) -> list[str]:
 
 
 def apply_decisions(findings: list[Finding], decisions: dict[str, Decision], previous: Snapshot | None,
-                    month: str, period_end: dt.date) -> list[FindingMemo]:
-    """Set each finding's status, note and first-seen month. Returns the items that have gone away since last month."""
+                    month: str) -> list[FindingMemo]:
+    """Set each finding's status, explanation and first-seen month. Returns the items that have gone away since last month.
+
+    An item nobody has dealt with is To look at, however many months it has been on the list: being
+    seen before is not being dealt with. A decision holds while the figures it was made on hold; when
+    they change, the item is to look at again, with her explanation kept and the reason it is back.
+    """
     before = {memo.identity: memo for memo in (previous.findings if previous else [])}
     for finding in findings:
         memo = before.get(finding.identity)
         finding.first_seen = memo.first_seen if memo else month
         decision = decisions.get(finding.identity)
-        if decision is None:
-            finding.status = "Open" if memo else "New"
+        status = status_now(decision.status) if decision is not None else ""
+        if status not in STATUSES or status == TO_LOOK_AT:
+            finding.status = TO_LOOK_AT
             continue
         finding.note = decision.note
         if decision.facts_hash and decision.facts_hash != finding.facts_hash:
-            finding.status = "Changed"
-            finding.note = f"Was {decision.status.lower()}; the figures have changed since. Earlier note: {decision.note}".strip()
-        elif decision.review_by and period_end > decision.review_by and decision.status == "Accepted":
-            finding.status = "Review due"
+            finding.status = TO_LOOK_AT
+            when = _month_words(decision.month)
+            finding.back_because = (f"{'Accepted as is' if status == ACCEPTED else 'Marked waiting on someone'}{when}; "
+                                    "its figures have changed since.")
         else:
-            finding.status = decision.status or "Open"
+            finding.status = status
     now = {finding.identity for finding in findings}
     return [memo for identity, memo in before.items() if identity not in now and memo.severity == "action"]
+
+
+def _month_words(month: str) -> str:
+    """" in September 2026" for "2026-09"; nothing when the month is not known."""
+    try:
+        return f" in {dt.date.fromisoformat(month + '-01'):%B %Y}"
+    except (TypeError, ValueError):
+        return ""
 
 
 def memos_for(findings: list[Finding], month: str) -> list[FindingMemo]:

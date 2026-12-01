@@ -647,7 +647,7 @@ def test_a_recorded_contract_price_changes_no_figure_and_is_shown_beside_the_pri
     assert "records the contract price as 410.00 a month" in row.note and PHONED in row.note and "385.00" in row.note
     assert [r.flag for r in recorded.report.contract_rows] == [r.flag for r in second.report.contract_rows]
     item = next(f for f in recorded.report.exceptions if f.rule == "above_contract")
-    assert item.identity == rise.identity and item.status == "Open" and item.note == "Asked MedWaste for the signed amendment."
+    assert item.identity == rise.identity and item.status == "Waiting" and item.note == "Asked MedWaste for the signed amendment."
     assert PHONED in item.detail                                               # beside it, not a second problem
     assert [f.identity for f in recorded.report.exceptions] == [f.identity for f in second.report.exceptions]
     mine = next(f for f in recorded.findings if f.rule == "contract_price_recorded")

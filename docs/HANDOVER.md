@@ -62,11 +62,11 @@ fills in is a copy.
    processed here first. The tool opens on **Add files**, which says Lakeshore Clinic's
    September 2026 files are already here: press **Process September 2026**. It takes under a
    minute, then opens September's **Exceptions**, with your October 1 email at the bottom of
-   the page. Set MedWaste, QF Plumbing and the incomplete operating statement to **Open**,
-   with your notes from that email and from your answers to my questions: under **Your
-   decision**, choose the status, write in **Your note** and save. The workbook and report I
-   sent already carry these notes. You do this once. From then on each month builds on the
-   one before.
+   the page. Mark MedWaste, QF Plumbing and the incomplete operating statement **Waiting on
+   someone**, with your notes from that email and from your answers to my questions as the
+   explanations: under **What happens next?**, choose **Waiting on someone**, write the
+   explanation and save. The workbook and report I sent already carry these notes. You do
+   this once. From then on each month builds on the one before.
 
 The tool runs in the background: no window needs to stay open. When you are done, press
 **Close the tool** at the bottom of the menu on the left. Your work is saved as you go. Starting
@@ -90,54 +90,64 @@ the tool while it is already open only shows it in your browser again.
 3. **Work through the exceptions.** When the files are processed, the tool opens
    **Exceptions** with a line saying how it went: accounts reconciled, invoices logged, last
    month's exceptions cleared. It shows one exception at a time: what was found, a suggested
-   step, any entry to book, and the source document beside it. Set a status, write a
-   note in your own words, and press **Save and next**. **Previous**, **Next** and the list
-   at the top of the exception move between them, and the whole list is underneath. A cover
-   email that came with the files (as a PDF, a text file or a saved .eml) is at the bottom
-   of the page, for reference only: nothing in it changes a figure.
-4. **Review and send.** This page checks that the accounts reconciled and every exception
-   has been looked at. It shows the report as Marcus will see it, and has the report and the
+   step, any entry to book, and the source document beside it. Under **What happens next?**
+   choose **Fix it**, **Waiting on someone** or **Accept as is**, write your explanation,
+   and save; the next one to look at opens. **Previous** and **Next** move between them,
+   and the list of them all is underneath: click a row to open it. Notes for information
+   and a cover email that came with the files (as a PDF, a text file or a saved .eml) are
+   at the bottom of the page, for reference only: nothing in them changes a figure.
+4. **Review and send.** This page checks that the accounts reconciled and that no exception
+   is left to look at. It shows the report as Marcus will see it, and has the report and the
    completed workbook to download, both Excel files. Send the report to Marcus. It is one
    sheet in his layout: the contracts with a renewal to decide in the next 60 days on top,
    then the contract vendors against their contracts, the rest of the spend by category, and
-   your exceptions with your notes beside them. A month processed before the report became
-   an Excel sheet has a **Make the report** button that processes it again.
+   your exceptions with your explanations beside them. A month processed before the report
+   became an Excel sheet has a **Make the report** button that processes it again.
 
 Bank reconciliation, Invoice log and Contracts and spend, further down the menu, are for
 looking closer.
 
-### What the statuses mean
+### What happens to an exception
 
-| Status | Use it when | What happens after that |
+Every exception is in one of three places, shown with the same word on the page, in the
+workbook and on the report:
+
+| Where it is | What it means | What happens after that |
 |---|---|---|
-| **Open** | You have seen it and it still needs fixing. | It comes back every month, with your note, until the month's files clear it or you close it. |
-| **Disputed** | You have taken it up with the vendor. | The same as Open. |
-| **Accepted** | You are leaving it as it is, on purpose, such as a price difference you have decided to live with. | If the files still show it, it stays on the list, lower down, with your note, and asks to be confirmed again after six months. A price above contract is the exception: it stays at the top of the exceptions on Marcus's report with your note, because whether a price rise stands is his call too. A one-off item is not raised again. |
-| **Resolved** | It was dealt with outside the tool, such as a credit received. | It is not carried forward. If the files still show it, it stays at the bottom of the list, marked Resolved. |
+| **To look at** | Nothing has been done about it yet. | It stays here, month after month, until you choose one of the three below. |
+| **Waiting on someone** | You have looked, and the fix is not in yet: an invoice to follow, the vendor checking. | It comes back every month, with your explanation, until the files clear it. |
+| **Accepted as is** | It is right as it is, and no file will ever clear it, such as two deliveries the vendor confirmed were both real. | It moves down the list, and your explanation prints with it. A price above contract stays at the top of the exceptions on Marcus's report all the same: whether a price rise stands is his call too, and only an amendment signed by both parties clears it. |
+
+The three things you can do, each with an explanation in your own words:
+
+- **Fix it.** Give the tool the file that settles it: the missing invoice, the full
+  statement, the ledger exported again once the entries are booked (see *Adding a file that
+  came late* below). Or put a document right: leave it out, or correct the figures read from
+  it (see the next section). The month is processed again, and the exception goes when the
+  files no longer show it.
+- **Waiting on someone.** Say who or what, and when you expect it.
+- **Accept as is.** Say why it is right as it is.
 
 Things to know:
 
-- **A status is a record of your decision, not an action.** It decides where the item sits
-  and whether it comes back next month. It changes no figure, books nothing, and does not
-  carry out the suggested step: Accepted means "known, and left as it is", not "done what
-  the tool suggested". The suggested step is only a suggestion; you decide what to do.
-- **A note never changes a number.** If you agreed a price with a vendor by phone, write
-  that in the note. The item still shows as above contract, in red on Marcus's report as a
-  price rise without a signed amendment, until a signed amendment is in the contracts
-  folder. That is on purpose: the report shows what the paperwork supports.
-- **Nothing drops off the list by itself.** An item goes away when the month's files clear
-  it (the missing invoice arrives, the correcting entry is booked) or when you mark it
-  Resolved. Otherwise it comes back next month, marked with the month it was first raised.
-- **Where a file would clear an item, the item offers it.** "Add the invoice", "Replace with
-  the full statement" or "Add the updated ledger export" sits under its suggested step. See
-  *Adding a file that came late* below.
-- **If the figures behind an item change**, it comes back as *Changed*, with your earlier
-  note, so an old decision is never applied to a new amount.
+- **Nothing you write changes a figure.** Waiting on someone and Accepted as is record your
+  decision; they book nothing and do not carry out the suggested step, which is only a
+  suggestion. If you agreed a price with a vendor by phone, say so in the explanation: the
+  item still shows as above contract, in red on Marcus's report, until a signed amendment is
+  in the contracts folder. That is on purpose: the report shows what the paperwork supports.
+- **Nothing drops off the list by itself.** An item goes when the month's files clear it, or
+  when you accept it. Otherwise it comes back next month, marked with the month it was first
+  raised, and an item nobody has dealt with is still *To look at*.
+- **If the figures behind an item change,** it goes back to *To look at*, saying what you had
+  decided and when, with your explanation kept, so an old decision is never applied to a new
+  amount.
+- **Decisions saved by an earlier version are kept.** Open and Disputed read as Waiting on
+  someone, and Resolved as Accepted as is. Nothing in the saved record is rewritten.
 
 ### Putting right what the tool read, or leaving a document out
 
-A status or a note never changes a figure. Adding a file does (see the next section), and so
-do the two things below. Each needs a reason, which prints on Marcus's report beside the
+Waiting on someone, Accepted as is and your explanations never change a figure. Adding a file does (see the
+next section), and so do the two things below, both under **Fix it** on an exception. Each needs a reason, which prints on Marcus's report beside the
 figure it changed, and each can be taken back the same way.
 
 - **Correct the figures.** If the tool read an invoice wrong, or could not read it at all (a
@@ -151,7 +161,9 @@ figure it changed, and each can be taken back the same way.
   something sent by mistake, or a file that is not what the tool took it for, such as a price
   list read as a contract), use **Leave this document out of the month**. If an invoice left
   out is already in the ledger, the tool suggests the entry to reverse it, so do not use this
-  for an invoice that is right but was read wrong: correct its figures instead.
+  for an invoice that is right but was read wrong: correct its figures instead. On an
+  exception about two documents, such as a likely duplicate, each has its own **Leave ...
+  out of the month**, named, so you choose which copy goes.
 
 **Recording the price you believe a contract carries** changes no figure. If the tool read a
 contract's price wrong, or a price was agreed with the vendor, open the contract on
@@ -167,21 +179,21 @@ longer shows on the report, and the tool says it can be taken back.
 
 ### Adding a file that came late, or a better copy
 
-Most exceptions are cleared by evidence, not by a status. When the missing invoice arrives,
+Most exceptions are cleared by evidence, not by a decision. When the missing invoice arrives,
 the bank sends the full statement, or you have booked the entries the tool suggested, give
 the tool that one file. You do not need to add the month's files again.
 
-- **On the exception:** an item a file would clear has a button for it under its suggested
-  step: **Add the invoice**, **Replace with the full statement**, **Add the updated ledger
-  export**, and so on. For the ledger, book the entries in the accounting system first, then
+- **On the exception:** an item a file would clear opens on **Fix it**, with the file it
+  needs: **Add the invoice**, **Replace with the full statement**, **Add the updated ledger
+  export**, and so on, and a box for your explanation, which is kept with the file. For the ledger, book the entries in the accounting system first, then
   export the ledger again; the new export takes the place of the old one.
 - **On Add files:** **Add or replace a file in** the month in hand takes any file, and asks
   whether it takes the place of one already there.
 
-The month is processed again in seconds. Your statuses, notes and documents left out are
-kept, and the Exceptions page says which exceptions the file cleared. The tool keeps the
+The month is processed again in seconds. Your decisions, explanations and documents left out
+are kept, and the Exceptions page says which exceptions the file cleared. The tool keeps the
 month's files as they were: nothing is overwritten. A file put in place of another is
-recorded, with who did it and when, on the workbook's Run notes tab, and **Undo the last of
+recorded, with who did it, when and your explanation, on the workbook's Run notes tab, and **Undo the last of
 these** on Add files goes back to the files before it. A file that is already in the month is
 refused, and the same invoice saved again under another name is counted once.
 
@@ -237,7 +249,7 @@ refused, and the same invoice saved again under another name is counted once.
 ## Processing a month again
 
 You can process any month as often as you like. Each time replaces that month's results;
-your statuses and notes are kept.
+your decisions and explanations are kept.
 
 If you process an **earlier** month again and its results change, the months after it are
 marked *needs updating* in the list of months, because they were built on the old version.
@@ -259,7 +271,7 @@ carries open items forward by itself.
 ## Where things are kept, and backing up
 
 Everything the tool remembers is in a folder called **Month-end close** in your Documents:
-last month's close for each clinic, your statuses and notes, saved readings of documents,
+last month's close for each clinic, your decisions and explanations, saved readings of documents,
 and a folder for each time a month was processed (under `runs`), holding the tool's own copy
 of the files you gave it and what was produced. It is the same folder whichever copy of the
 tool you start, so the tool's own folder can be moved, replaced by a newer version or deleted
@@ -301,7 +313,7 @@ leaves a note in the old `workspace` folder saying where the memory went.
 - **A month cannot be opened, or an exception says part of the tool's memory could not be
   read.** One of the tool's own files is damaged. The tool keeps a copy of it, ending
   `.damaged`, beside it in the **Month-end close** folder, and carries on without it. Add that
-  month's files again to process it afresh; your decisions and notes are kept separately.
+  month's files again to process it afresh; your decisions and explanations are kept separately.
 - **The tool says text recognition could not be installed.** The tool runs, and typed
   PDFs and spreadsheets are read as usual. Scans and photos (the payroll bank statement is
   one) are then left to the AI reader alone, with nothing to check its reading of an invoice
@@ -336,20 +348,20 @@ For anyone who prefers typing. Open a terminal in the tool's folder:
 uv run --extra ocr monthend doctor                  check this computer is ready
 uv run --extra ocr monthend preflight <folder>      list what is in a folder, without running
 uv run --extra ocr monthend run <folder or zip>     run a month (add --no-ai or --no-ocr to switch a reader off for that run)
-uv run --extra ocr monthend status                  the months run so far and what is open
-uv run --extra ocr monthend note 3 --status Accepted --note "Agreed with the vendor."
+uv run --extra ocr monthend status                  the months run so far and what is to look at
+uv run --extra ocr monthend note 3 --status Accepted --note "The vendor confirmed both deliveries."
 uv run --extra ocr monthend exclude <file> --reason "Sent twice by the vendor."
 uv run --extra ocr monthend show <file>             see how one document reads
 ```
 
 The notes in September's workbook and report were put in this way, from your October 1 email
 and your answers to my questions. In the app the same is done on the **Exceptions** page,
-under **Your decision** (step 4 of "Setting it up, once"):
+under **What happens next?** (step 4 of "Setting it up, once"):
 
 ```
-monthend note "MedWaste" --status Open --note "Dana (Oct 1 email): the rep told her in the summer that pickup prices went up and she agreed. Dana (reply to questions): the new price applies from September, and there is nothing in writing."
-monthend note "QF Plumbing" --status Open --note "Dana (Oct 1 email): an emergency on the 9th, paid the same day. Dana (reply to questions): not found yet; she will send it when she does."
-monthend note "statement is incomplete" --status Open --note "Dana (reply to questions): the bank cannot provide page 3 before the deadline. When the full statement comes, it takes the place of this copy."
+monthend note "MedWaste" --status Waiting --note "Dana (Oct 1 email): the rep told her in the summer that pickup prices went up and she agreed. Dana (reply to questions): the new price applies from September, and there is nothing in writing."
+monthend note "QF Plumbing" --status Waiting --note "Dana (Oct 1 email): an emergency on the 9th, paid the same day. Dana (reply to questions): not found yet; she will send it when she does."
+monthend note "statement is incomplete" --status Waiting --note "Dana (reply to questions): the bank cannot provide page 3 before the deadline. When the full statement comes, it takes the place of this copy."
 ```
 
 ## What it does not handle yet

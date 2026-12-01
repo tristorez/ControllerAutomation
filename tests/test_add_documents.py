@@ -101,7 +101,7 @@ def test_the_missing_invoice_added_clears_its_exception_and_keeps_every_decision
     for kept in _kept(before, after):
         assert kept[1:5] == kept[5:9], kept[0]          # status, note, first seen and figures as they were
     medwaste = next(f for f in after.findings if f.rule == "above_contract")
-    assert (medwaste.status, medwaste.note) == ("Open", "Rep said prices went up. No amendment yet.")
+    assert (medwaste.status, medwaste.note) == ("Waiting", "Rep said prices went up. No amendment yet.")
     assert [(c.added, c.replaced, c.by) for c in after.changes] == [(["Added later/QF-2291.pdf"], "", "test")]
     assert _tree(processed.source) == processed.files      # the files it was first processed from: untouched
 
@@ -257,7 +257,6 @@ def _exceptions(ui: str, focus: str) -> None:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     st.session_state.setdefault("month_choice", ("lakeshore-clinic", "2026-09"))
-    st.session_state.setdefault("exceptions-view", "All exceptions")
     st.session_state.setdefault("exceptions-focus", focus)
     module.exceptions_page()
 
@@ -285,9 +284,15 @@ def test_an_exception_a_file_can_clear_offers_that_file(month, monkeypatch, rule
     finding = next(f for f in month.result.findings if f.rule == rule)
     at = AppTest.from_function(_exceptions, kwargs={"ui": str(UI), "focus": finding.identity}, default_timeout=60).run()
     assert not at.exception, [str(e.value) for e in at.exception]
-    assert label in [expander.label for expander in at.expander]
+    # A file is what clears it, so the page opens on Fix it, with the file to add and an explanation to give; unless
+    # the controller has already said she is waiting for it, when it opens on that, with Fix it a click away.
+    choice = next(group for group in at.button_group if group.label == "What happens next?")
+    assert choice.value == ("Waiting on someone" if finding.status == "Waiting" else "Fix it")
+    if choice.value != "Fix it":
+        choice.set_value("Fix it").run()
+    assert label in [button.label for button in at.button]
+    assert "Explanation *" in [box.label for box in at.text_area]
     captions = " ".join(str(caption.value) for caption in at.caption)
-    assert "Marking this Resolved records your decision only" in captions
     if rule == "bank_only":
         assert "It takes the place of GL\\_Export\\_Sep2026.xlsx" in captions or "GL_Export_Sep2026.xlsx" in captions
 
@@ -331,6 +336,11 @@ def test_the_invoice_added_on_its_exception_runs_the_month_and_says_what_it_clea
     monkeypatch.setattr(streamlit, "switch_page", lambda page: switched.append(page))
     plumbing = next(f for f in month.result.findings if f.rule == "no_invoice_on_file")
     at = AppTest.from_function(_exceptions, kwargs={"ui": str(UI), "focus": plumbing.identity}, default_timeout=60).run()
+    next(group for group in at.button_group if group.label == "What happens next?").set_value("Fix it").run()
+    at.button(key=f"fix-{slug(plumbing.identity)}-go").click().run()
+    assert any("Write an explanation first" in str(error.value) for error in at.error)     # it needs one
+    assert not started
+    next(box for box in at.text_area if box.label == "Explanation *").input("The invoice came by email on Oct 3.")
     at.button(key=f"fix-{slug(plumbing.identity)}-go").click().run()
     assert not at.exception, [str(e.value) for e in at.exception]
     [(source, run_id)] = started

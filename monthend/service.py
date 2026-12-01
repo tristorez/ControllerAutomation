@@ -35,6 +35,7 @@ from .dates import parse_date
 from .engine import NoLedgerError, clinic_memory, memory_of, remember_outputs, run_month
 from .intake import CannotOpenFiles, is_system_file
 from .memory import Decision, LocalStore, clinics_in
+from .models import ACCEPTED, WAITING, status_now
 from .money import fmt, parse_money
 from .names import vendor_key
 from .outputs import write_outputs
@@ -42,10 +43,10 @@ from .results import FileChange, MonthResult
 from .settings import Settings
 from .text import printable
 
-# Open: still to fix, back every month. Accepted: left as it is on purpose, lower down the list. Disputed:
-# taken up with the vendor, back every month. Resolved: dealt with outside the tool (a credit received,
-# say), so stop reminding. None of them changes a figure.
-ALLOWED_STATUSES = ["Open", "Accepted", "Disputed", "Resolved"]
+# What the controller can record about an exception, with her explanation. Waiting: she has looked, and
+# the fix is not in yet; it comes back every month. Accepted: it stands as it is; it moves down her list.
+# Neither changes a figure: a file does that (add, replace, leave out, or her own figures for an invoice).
+ALLOWED_STATUSES = [WAITING, ACCEPTED]
 
 
 def current_user() -> str:
@@ -109,20 +110,21 @@ def latest_result(settings: Settings) -> MonthResult | None:
 
 
 def save_review(settings: Settings, result: MonthResult, identity: str, status: str, note: str, user: str = "") -> Decision:
-    """Record the controller's status and note for one exception. Nothing is ever overwritten: this adds to the log."""
+    """Record that an exception is Waiting or Accepted, with the controller's explanation, which is required: it prints
+    with the exception. The words earlier versions used are taken as today's (Open and Disputed are Waiting, Resolved
+    is Accepted). Nothing is ever overwritten: this adds to the log."""
+    status = status_now(status)
     if status not in ALLOWED_STATUSES:
-        raise ValueError(f"Status must be one of: {', '.join(ALLOWED_STATUSES)}.")
+        raise ValueError(f"Choose {WAITING} or {ACCEPTED}.")
+    note = printable(note).strip()
+    if not note:
+        raise ValueError("Write an explanation first. It prints with the exception, in the workbook and on the report.")
     finding = next((f for f in result.findings if f.identity == identity), None)
     if finding is None:
         raise ValueError("That exception is not in this month's results.")
-    review_by = None
-    if status == "Accepted":
-        # An accepted item is not forgotten: it asks to be confirmed again after the review period.
-        review_by = _add_months(result.period_end or dt.date.today(), settings.review_months)
     decision = Decision(
-        kind="decision", identity=identity, status=status, note=printable(note).strip(), facts_hash=finding.facts_hash,
-        title=finding.title, by=user or current_user(), at=dt.datetime.now().replace(microsecond=0),
-        month=result.month, review_by=review_by,
+        kind="decision", identity=identity, status=status, note=note, facts_hash=finding.facts_hash,
+        title=finding.title, by=user or current_user(), at=dt.datetime.now().replace(microsecond=0), month=result.month,
     )
     memory_of(settings, result).record(decision)
     return decision
@@ -297,12 +299,6 @@ def take_back_contract_price(settings: Settings, result: MonthResult, vendor: st
 def contract_price_record(settings: Settings, result: MonthResult, vendor: str) -> Decision | None:
     """The price the controller has recorded for a vendor's contract, if she has recorded one."""
     return memory_of(settings, result).contract_prices().get(vendor_key(vendor))
-
-
-def _add_months(date: dt.date, months: int) -> dt.date:
-    index = date.month - 1 + months
-    year, month = date.year + index // 12, index % 12 + 1
-    return dt.date(year, month, min(date.day, 28))
 
 
 # --------------------------------------------------------------------------- runs
@@ -609,12 +605,13 @@ def file_changes(source: Path) -> list[FileChange]:
 
 
 def add_files(settings: Settings, result: MonthResult, chosen: list[tuple[str, bytes]], replaces: str = "",
-              user: str = "") -> tuple[str, Path]:
+              user: str = "", note: str = "") -> tuple[str, Path]:
     """Copy a month's files into a new run with files added, or one put in place of another; return (run id, what to run).
 
     The run it starts from is not touched: its files are copied, never changed, so the month can go
     back to them (see ``earlier_files``). A replaced file is left out of the copy, and the change is
-    recorded with who made it and when; the workbook's Run notes tab prints it. Nothing is deleted.
+    recorded with who made it, when, and the controller's explanation (``note``) when she gave one; the
+    workbook's Run notes tab prints it. Nothing is deleted.
     A file that is already in the month, byte for byte, is refused rather than counted twice. Every
     refusal comes before anything is made.
     """
@@ -659,7 +656,7 @@ def add_files(settings: Settings, result: MonthResult, chosen: list[tuple[str, b
         target.write_bytes(data)
         added.append(target.relative_to(root).as_posix())
     change = FileChange(at=f"{dt.datetime.now():%Y-%m-%d %H:%M}", by=user or current_user(), added=added,
-                        replaced=replaces, based_on=str(source))
+                        replaced=replaces, based_on=str(source), note=printable(note).strip())
     history = file_changes(source) + [change]
     files.write_text(folder / CHANGES_FILE, json.dumps([c.model_dump() for c in history], indent=1))
     return run_id, root

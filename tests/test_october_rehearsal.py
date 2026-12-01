@@ -248,11 +248,11 @@ def test_contract_vendors_in_the_second_month(october):
     assert caught_up.severity == "info"                 # the catch-up nets September's shortfall to nil
 
     medwaste = _finding(october, "above_contract", "MedWaste")
-    assert medwaste.status == "Open" and medwaste.first_seen == "2026-09" and "rep said prices went up" in medwaste.note
+    assert medwaste.status == "Waiting" and medwaste.first_seen == "2026-09" and "rep said prices went up" in medwaste.note
     assert rows["MedWaste Solutions Canada"].running_variance == D("50.00")
 
     cleanslate = _finding(october, "above_contract", "CleanSlate")
-    assert cleanslate.status == "New" and cleanslate.amount == D("85.00")
+    assert cleanslate.status == "To look at" and cleanslate.amount == D("85.00")
     assert "Consumables" in cleanslate.detail and "consumables" in cleanslate.detail.lower().split("the contract says")[-1]
 
 

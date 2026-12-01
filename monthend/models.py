@@ -330,6 +330,36 @@ class Match(BaseModel):
     note: str = ""
 
 
+# --------------------------------------------------------------------------- where an exception stands
+
+# Every exception is in one of three places, and each says what happens to it:
+# - To look at: nothing done about it yet (new, or its figures changed after a decision).
+# - Waiting: the controller has looked, and the fix is not in yet (an invoice to follow, the vendor
+#   checking). It stays on the list and comes back next month with her explanation.
+# - Accepted: it stands as it is, and no file will ever clear it. It moves down her list, and her
+#   explanation prints with it. A price above contract stays at the top of the operating partner's
+#   page all the same: only a paper signed by both parties clears a price rise.
+# A file clears an exception by itself (the fix in monthend.fixes): no word is needed for that.
+TO_LOOK_AT, WAITING, ACCEPTED = "To look at", "Waiting", "Accepted"
+STATUSES = [TO_LOOK_AT, WAITING, ACCEPTED]
+# How each is said to the controller, wherever she reads it (the page, the workbook, the report): the
+# same words as the choice she made. The short words above are what is stored and typed.
+STATUS_LABELS = {TO_LOOK_AT: "To look at", WAITING: "Waiting on someone", ACCEPTED: "Accepted as is"}
+# The words earlier versions saved, read as today's. A saved decision is never rewritten.
+EARLIER_WORDS = {"New": TO_LOOK_AT, "Changed": TO_LOOK_AT, "Review due": TO_LOOK_AT,
+                 "Open": WAITING, "Disputed": WAITING, "Resolved": ACCEPTED}
+
+
+def status_now(word: str) -> str:
+    """A status as this version says it: "Open" (saved by an earlier version) is "Waiting"."""
+    return EARLIER_WORDS.get(word, word)
+
+
+def status_label(word: str) -> str:
+    """A status as the controller reads it: "Waiting" is "Waiting on someone"."""
+    return STATUS_LABELS.get(status_now(word), word)
+
+
 class SuggestedEntry(BaseModel):
     """A journal entry the tool proposes. Dana books it herself; the tool never posts."""
 
@@ -362,8 +392,9 @@ class Finding(BaseModel):
     entry: SuggestedEntry | None = None
     for_marcus: bool = False     # belongs on the operating partner's report
     # Filled in from the clinic's memory, after the rules have run:
-    status: str = "New"          # New, Open, Accepted, Disputed, Changed, Review due
-    note: str = ""               # the controller's note
+    status: str = TO_LOOK_AT     # To look at, Waiting or Accepted (see STATUSES)
+    note: str = ""               # the controller's explanation
+    back_because: str = ""       # why an item she had dealt with is to look at again: "Accepted in September 2026; ..."
     first_seen: str = ""         # month this was first raised, e.g. "2026-09"
     carried_hash: str = ""       # for an item carried from an earlier month: the facts hash it had then
 
@@ -371,6 +402,11 @@ class Finding(BaseModel):
     @classmethod
     def _tidy_wording(cls, value: str) -> str:
         return tidy(value)
+
+    @field_validator("status")
+    @classmethod
+    def _status_now(cls, value: str) -> str:
+        return status_now(value)        # a month saved by an earlier version reads in today's words
 
     @property
     def facts_hash(self) -> str:

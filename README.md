@@ -65,8 +65,8 @@ uv run --extra ocr monthend app
 ```
 uv run --extra ocr monthend doctor                         # is this computer ready?
 uv run --extra ocr monthend run September_2026_Lakeshore   # run a month (a folder or a zip)
-uv run --extra ocr monthend note "MedWaste" --status Open --note "Rep advised the increase; no amendment yet."
-uv run --extra ocr monthend status                         # months run so far, and what is open
+uv run --extra ocr monthend note "MedWaste" --status Waiting --note "Rep advised the increase; no amendment yet."
+uv run --extra ocr monthend status                         # months run so far, and what is to look at
 ```
 
 A first run of September takes about 20 seconds and makes 11 AI calls (about 25 cents). After
@@ -143,8 +143,9 @@ the month's files ─► intake ─► readers ─► self-checks ─► linking
 - **Each month is built on the last.** The tool keeps, per clinic, what was open at the end
   of the month and what the controller decided. The next month starts from there and says
   what has been cleared.
-- **The controller's knowledge goes in a register, not in the code.** Every exception has a
-  status and a note she sets once. A note never changes a number. The two actions that do
+- **The controller's knowledge goes in a register, not in the code.** Every exception is to
+  look at until she fixes it with a file, or marks it Waiting or Accepted with her
+  explanation. An explanation never changes a number. The two actions that do
   (leaving a document out, and entering an invoice's figures in place of the tool's reading)
   each need a reason, which prints on the report. She can also record the price she believes
   a contract carries: it is shown beside the price read, with her reason, and changes no

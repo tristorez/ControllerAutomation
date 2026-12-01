@@ -28,7 +28,8 @@ from .cache import ReadingCache
 from .dates import month_key, month_label
 from .intake import SPREADSHEET_UNOPENED, Inventory, Item, take_inventory
 from .memory import Awaiting, ClinicMemory, LocalStore, Snapshot, apply_decisions, clinics_in, memos_for
-from .models import BankStatement, Contract, Finding, InvoiceDoc, InvoiceLine, Ledger, SourceRef, TaxLine
+from .models import (ACCEPTED, TO_LOOK_AT, BankStatement, Contract, Finding, InvoiceDoc, InvoiceLine, Ledger, SourceRef,
+                     TaxLine, status_now)
 from .money import ZERO, fmt
 from .names import same_vendor, slug, vendor_key
 from .profile import Profile, VendorInfo, build_profile
@@ -266,17 +267,17 @@ def run_month(source: Path | str, settings: Settings, progress: Progress | None 
 
     # The controller's decisions: which of these are new, which she has already dealt with.
     decisions = memory.decisions()
-    apply_decisions(result.findings, decisions, previous, result.month, ledger.period_end)
+    apply_decisions(result.findings, decisions, previous, result.month)
     reminders, result.resolved = _step(result, "bringing forward last month's open exceptions", ([], []),
                                        _earlier_open_items, memory, result, decisions, previous, for_marcus=True,
                                        affects="Exceptions still open from earlier months are not listed this month.")
     result.findings.extend(reminders)
     lost = _memory_findings(memory, result)
-    apply_decisions(lost, decisions, previous, result.month, ledger.period_end)
+    apply_decisions(lost, decisions, previous, result.month)
     result.findings.extend(lost)
     result.report = build_report(ledger.entity, ledger.clinic, result.month_label, workbook.layout if workbook else None,
                                  contract_rows, result.payables, ledger, profile, result.findings)
-    apply_decisions(result.report.findings, decisions, previous, result.month, ledger.period_end)
+    apply_decisions(result.report.findings, decisions, previous, result.month)
     result.findings.extend(result.report.findings)
 
     snapshot = _snapshot(result, previous, inventory)
@@ -1029,8 +1030,8 @@ def _earlier_open_items(memory: ClinicMemory, result: MonthResult, decisions: di
 
     An earlier exception is left off only when it has been raised again this month in its own
     right, when this month's files show it is dealt with (the bank item was booked, the missing
-    invoice arrived, the correcting entry was made), or when the controller has marked it
-    Accepted or Resolved. Returns (reminders, the ones this month's files cleared).
+    invoice arrived, the correcting entry was made), or when the controller has accepted it as
+    it is. Returns (reminders, the ones this month's files cleared).
     """
     current = {finding.identity for finding in result.findings}
     still_awaiting = ({a.entry for a in previous.awaiting} if previous else set()) - set(result.payables.awaited_arrived)
@@ -1049,7 +1050,8 @@ def _earlier_open_items(memory: ClinicMemory, result: MonthResult, decisions: di
             if memo.identity in current:
                 continue
             decision = decisions.get(memo.identity)
-            if decision is not None and decision.status in {"Accepted", "Resolved"}:
+            status = status_now(decision.status) if decision is not None and decision.status else TO_LOOK_AT
+            if status == ACCEPTED:
                 continue
             if memo.rule in _SELF_CLEARING:
                 cleared.append(memo)
@@ -1065,12 +1067,12 @@ def _earlier_open_items(memory: ClinicMemory, result: MonthResult, decisions: di
                 rule="still_open_from_earlier", family="review", scope="document",
                 identity=memo.identity, carried_hash=memo.facts_hash,
                 title=f"Still open from {raised}: {memo.title}",
-                suggestion=("It comes back every month until the files clear it, or until it is marked Resolved, or Accepted "
-                            "with a note."),
+                suggestion="It comes back every month until the files clear it, or until it is accepted as it is, with "
+                           "an explanation.",
                 sources=[SourceRef(kind="memory", locator=raised)],
             )
             reminder.first_seen = memo.first_seen
-            reminder.status = decision.status if decision is not None and decision.status else "Open"
+            reminder.status = status
             reminder.note = decision.note if decision is not None else ""
             reminders.append(reminder)
     return reminders, cleared

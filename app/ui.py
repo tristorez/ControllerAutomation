@@ -41,7 +41,8 @@ from monthend import __version__, currency, launcher, service  # noqa: E402
 from monthend.dates import month_key, month_label  # noqa: E402
 from monthend.fixes import Fix, file_to_replace, fix_for  # noqa: E402
 from monthend.intake import KIND_LABELS, is_system_file  # noqa: E402
-from monthend.models import SourceRef  # noqa: E402
+from monthend.models import ACCEPTED, TO_LOOK_AT, WAITING, SourceRef, status_label  # noqa: E402
+from monthend.models import STATUSES as STATES  # noqa: E402
 from monthend.money import fmt  # noqa: E402
 from monthend.names import slug  # noqa: E402
 from monthend.outputs import previews  # noqa: E402
@@ -51,10 +52,10 @@ from monthend.reconcile.contracts import RENEWAL_DAYS  # noqa: E402
 from monthend.readers.ocr import IMAGE_SUFFIXES, pages_with_hidden_text  # noqa: E402
 from monthend.readers.statement import looks_like_statement, missing_pages, own_page_count, read_statement  # noqa: E402
 from monthend.readers.words import pdf_pages  # noqa: E402
+from monthend.reconcile.report import ABOVE_CONTRACT  # noqa: E402
 from monthend.results import MonthResult  # noqa: E402
 from monthend.settings import AI_SWITCH, OCR_SWITCH, PROJECT_ROOT, get_settings, settings_file  # noqa: E402
 
-WAITING = {"New", "Changed", "Review due"}          # not yet looked at by the controller
 LEDGER_TYPES = {".xlsx", ".xlsm", ".csv"}           # what a ledger export can be
 WORD_TYPES = {".docx", ".docm"}                      # an invoice or contract sent as a Word file
 MOST_FILES = 5000                                    # more than this in one choice is not a month's files
@@ -62,32 +63,16 @@ MOST_FILES = 5000                                    # more than this in one cho
 # The month's three steps, in order: (screen, what the step is).
 STEPS = [("run", "Add the month's files"), ("exceptions", "Work through the exceptions"), ("review", "Review and send")]
 
-# What a status says about an exception, and what happens to it after, in the controller's words.
-# {months} is the review period from the settings, such as "6 months". docs/HANDOVER.md has the full table.
-STATUS_MEANING = {
-    "New": "Not looked at yet.",
-    "Changed": "The figures behind it have changed since your last decision, so it needs a fresh look.",
-    "Review due": "Accepted a while ago. Confirm that it still stands.",
-    "Open": "Still to fix. It comes back every month, with your note, until the month's files clear it or you "
-            "change its status.",
-    "Disputed": "Taken up with the vendor. It comes back every month, like Open.",
-    "Accepted": "Left as it is, on purpose. It moves lower down the list with your note, and asks to be confirmed "
-                "again after {months}. A price above contract stays at the top of the exceptions on Marcus's report.",
-    "Resolved": "Dealt with outside the tool. It is not carried forward; if the files still show it, it sits at the "
-                "bottom of the list.",
-}
-# What choosing each status does, short enough to sit under its button.
-CHOICE_CAPTIONS = {
-    "Open": "Still to fix: back every month",
-    "Accepted": "Leave as is: lower down, asked again in {months}",
-    "Disputed": "With the vendor: back every month",
-    "Resolved": "Dealt with: not carried forward",
-}
-# What no status does.
-STATUS_LIMIT = "A status changes no figure, books nothing, and does not carry out the suggested step."
 KINDS_PLURAL = {"invoice": "invoices or bills", "info": "read-mes or notes", "other": "not used"}
-STATUS_COLOUR = {"New": "orange", "Changed": "orange", "Review due": "orange", "Open": "blue", "Disputed": "violet",
-                 "Accepted": "green", "Resolved": "gray"}
+
+# Where an exception stands (monthend.models), as each is shown: a colour, an icon, and a mark for the list.
+STATE_COLOUR = {TO_LOOK_AT: "orange", WAITING: "blue", ACCEPTED: "green"}
+STATE_ICON = {TO_LOOK_AT: ":material/radio_button_unchecked:", WAITING: ":material/schedule:",
+              ACCEPTED: ":material/check_circle:"}
+STATE_MARK = {TO_LOOK_AT: "\u25cb", WAITING: "\u25d4", ACCEPTED: "\u2713"}
+# What the controller can do about an exception. Each needs an explanation.
+FIX, WAIT, ACCEPT = "Fix it", "Waiting on someone", "Accept as is"
+CHOICE_ICON = {FIX: ":material/build:", WAIT: ":material/schedule:", ACCEPT: ":material/check:"}
 
 # How a month's run reports its progress (monthend.engine), in the order the stages come.
 # "Done" comes before the outputs are written, so it stands for that last stage.
@@ -210,8 +195,9 @@ READ_BY_HELP = ("Typed text and spreadsheets are read exactly. Text recognition 
                 "computer. AI is a second reading by the AI model, compared with the first.")
 
 
-def waiting_in(result: MonthResult | None) -> list:
-    return [f for f in result.report.exceptions if f.status in WAITING] if result else []
+def to_look_at(result: MonthResult | None) -> list:
+    """The month's exceptions that nothing has been done about yet."""
+    return [f for f in result.report.exceptions if f.status == TO_LOOK_AT] if result else []
 
 
 def stat(column, label: str, value, help: str | None = None, tone: str = "") -> None:
@@ -252,7 +238,7 @@ def need_month(title: str, step: str | None = None) -> MonthResult | None:
         choice = st.session_state.get("month_choice")
         if choice and service.result_unreadable(settings(), *choice):
             st.warning(f"**{clinic_name(choice[0])}, {_month_name(choice[1])} cannot be opened:** its saved results could "
-                       "not be read (damaged, or saved by a different version of the tool). Your decisions and notes are "
+                       "not be read (damaged, or saved by a different version of the tool). Your decisions and explanations are "
                        "kept separately and are safe. Add the month's files again to process it afresh.",
                        icon=":material/warning:")
         else:
@@ -354,13 +340,14 @@ def exclusion_controls(result: MonthResult, file: str, key: str, focus: tuple[st
     gone = files_gone(result)
     excluded = service.excluded_files(settings(), result)
     if file in excluded:
-        st.warning(f"This document is left out of the month. Reason: {md(excluded[file])}", icon=":material/block:")
+        st.warning(f"{md(document_name(file))} is left out of the month. Reason: {md(excluded[file])}",
+                   icon=":material/block:")
         if st.button("Put it back", key=f"include-{key}", icon=":material/undo:", disabled=gone):
             service.include_document(settings(), result, file, user=user())
             hold_focus(*focus)
             update_month(result, "The document is back in the month.")
         return
-    with st.expander("Leave this document out of the month", icon=":material/block:"):
+    with st.expander(f"Leave {md(document_name(file))} out of the month", icon=":material/block:"):
         st.caption("For a document that should not count: a true duplicate, one sent by mistake, or a file that is not "
                    "what the tool took it for. It changes the month's figures, so it needs a reason, and the reason "
                    "prints on the report. You can put the document back at any time. (If the document is right but the "
@@ -369,7 +356,7 @@ def exclusion_controls(result: MonthResult, file: str, key: str, focus: tuple[st
             st.caption(":orange[:material/warning:] Not while the month's files are missing: add them again first.")
             return
         with st.form(f"exclude-{key}"):
-            reason = st.text_input("Reason", placeholder="e.g. The vendor sent this invoice twice.")
+            reason = st.text_input("Reason *", placeholder="e.g. The vendor sent this invoice twice.")
             if st.form_submit_button("Leave it out and update the month"):
                 try:
                     service.exclude_document(settings(), result, file, reason, user=user())
@@ -378,6 +365,14 @@ def exclusion_controls(result: MonthResult, file: str, key: str, focus: tuple[st
                 else:
                     hold_focus(*focus)
                     update_month(result, "The document has been left out.")
+
+
+def document_name(file: str) -> str:
+    """A document as the controller knows it: "scan0013.pdf", or "scan0013.pdf, the invoice from page 3" for one of
+    several invoices in a file (named "invoices/scan0013.pdf#p3" in the month)."""
+    name, _, page = file.partition("#p")
+    name = PurePosixPath(name).name
+    return f"{name}, the invoice from page {page}" if page.isdigit() else name
 
 
 def amount_text(value) -> str:
@@ -417,7 +412,7 @@ def correction_controls(result: MonthResult, file: str, key: str, focus: tuple[s
             other = right.text_input("Other tax, not recoverable", value=amount_text(document.other_tax or None)
                                      if document is not None else "")
             total = left.text_input("Total", value=amount_text(document.total) if document is not None else "")
-            reason = st.text_input("Reason (prints on the report)",
+            reason = st.text_input("Reason (prints on the report) *",
                                    placeholder="e.g. The total is under a sticky note; these are the figures on the paper.")
             if st.form_submit_button("Use these figures and update the month"):
                 try:
@@ -518,15 +513,15 @@ def downloads(result: MonthResult, key: str, primary: bool = False) -> None:
 def stepper(current_step: str, result: MonthResult | None) -> None:
     """The month's three steps in a row, the current one marked. Each is a link to its screen."""
     links = pages()
-    waiting = len(waiting_in(result))
+    still = len(to_look_at(result))
     with st.container(horizontal=True, gap="small", vertical_alignment="center", key="stepper"):
         for index, (name, label) in enumerate(STEPS, 1):
             if index > 1:
                 st.markdown(":gray[:material/chevron_right:]", width="content")
-            done = result is not None and (name == "run" or (name == "exceptions" and not waiting))
+            done = result is not None and (name == "run" or (name == "exceptions" and not still))
             state = "current" if name == current_step else ("done" if done else "todo")
-            if name == "exceptions" and waiting:
-                label = f"{label} ({waiting} to go)"
+            if name == "exceptions" and still:
+                label = f"{label} ({still} to look at)"
             with st.container(key=f"step-{state}-{name}", width="content"):
                 st.page_link(links[name], label=label, icon=":material/check_circle:" if done else f":material/counter_{index}:",
                              disabled=result is None and name != "run")
@@ -650,9 +645,9 @@ def run_page() -> None:
 
 def unfinished(result: MonthResult | None) -> None:
     """The month in hand, if it still has exceptions to look at: best finished before the next month is run."""
-    waiting = waiting_in(result)
-    if waiting:
-        next_bar(f"**{result.month_label}** still has {plural(len(waiting), 'exception')} to look at. It is best "
+    still = to_look_at(result)
+    if still:
+        next_bar(f"**{result.month_label}** still has {plural(len(still), 'exception')} to look at. It is best "
                  "finished before the next month's files are added, because each month carries forward your decisions.",
                  f"Continue with {result.month_label}", "exceptions", key="continue")
 
@@ -1153,36 +1148,42 @@ def exceptions_page() -> None:
         return
     heading(result, "Exceptions", step="exceptions")
     exceptions = list(result.report.exceptions)
-    notes = list(result.report.notes)
-    listed = exceptions + notes                     # numbered as in the workbook and on the report
-    waiting = [f for f in exceptions if f.status in WAITING]
+    still = to_look_at(result)
     if st.session_state.pop("fresh_run", None):
         just_processed(result)
     stale_warning(result, "exceptions")
     if files_gone(result):
         with st.container(border=True, horizontal=True, vertical_alignment="center"):
             st.markdown(f":orange[:material/warning:] **{result.month_label}'s files are no longer where they were read "
-                        f"from** ({md(result.source)}). Decisions cannot be saved until the month's files are added "
+                        f"from** ({md(result.source)}). Nothing can be saved here until the month's files are added "
                         "again.", width="stretch")
             go_button("Add the files again", "run", key="gone-run", primary=False)
-    if not waiting:
-        next_bar(("**Every exception has been looked at.**" if exceptions else "**There are no exceptions this month.**")
-                 + " Next: check the report and send it.", "Review and send", "review", key="next-exceptions")
-
-    views = {"To look at": waiting, "All exceptions": exceptions, "For information": notes}
-    st.session_state.setdefault("exceptions-view", "To look at" if waiting else "All exceptions")
-    with st.container(horizontal=True, vertical_alignment="bottom", gap="large"):
-        view = st.segmented_control("Show", list(views), format_func=lambda name: f"{name} ({len(views[name])})",
-                                    key="exceptions-view", required=True) or "All exceptions"
-        if exceptions:
-            looked = len(exceptions) - len(waiting)
-            st.progress(looked / len(exceptions), text=f"{looked} of {plural(len(exceptions), 'exception')} looked at")
-    shown = views[view]
-    current = one_at_a_time(result, shown, listed, notes, view) if shown else None
-    if not shown and view != "To look at":
-        st.caption("Nothing here.")
-    whole_list(notes if view == "For information" else exceptions, listed, current, view)
+    if not exceptions:
+        next_bar("**There are no exceptions this month.** Next: check the report and send it.", "Review and send",
+                 "review", key="next-exceptions")
+    else:
+        if not still:
+            waiting = sum(1 for f in exceptions if f.status == WAITING)
+            goes = "" if not waiting else (" The one waiting on someone goes on the report with your explanation."
+                                           if waiting == 1 else
+                                           f" The {waiting} waiting on someone go on the report with your explanations.")
+            next_bar(f"**Nothing left to look at.**{goes} Next: check the report and send it.", "Review and send",
+                     "review", key="next-exceptions")
+        state_counts(exceptions)
+        current = one_at_a_time(result, exceptions)
+        exception_list(exceptions, current)
+    for_information(result)
     for_reference(result)
+
+
+def state_counts(exceptions: list) -> None:
+    """How the month's exceptions stand, in one line, in the same words each one uses."""
+    counts = Counter(f.status for f in exceptions)
+    with st.container(horizontal=True, gap="small", vertical_alignment="center"):
+        for state in STATES:
+            if counts[state]:
+                st.badge(f"{counts[state]} {status_label(state).lower()}", color=STATE_COLOUR[state],
+                         icon=STATE_ICON[state])
 
 
 def just_processed(result: MonthResult) -> None:
@@ -1211,7 +1212,8 @@ def just_processed(result: MonthResult) -> None:
 
 
 def fix_controls(result: MonthResult, finding) -> None:
-    """The file that would clear this exception, when a file can, with the means to add it here."""
+    """The file that clears this exception, when a file can: chosen here with an explanation, then the month is
+    processed again with it."""
     fix = fix_for(finding)
     if fix is None:
         return
@@ -1219,18 +1221,18 @@ def fix_controls(result: MonthResult, finding) -> None:
     replaces = file_to_replace(finding, fix, result.ledger_file, names)
     if fix.kind == "replace" and not replaces:          # its document is not among the month's files: add one
         fix = Fix("add", fix.label.replace("Replace with", "Add"), fix.what)
-    with st.expander(fix.label, icon=":material/upload_file:"):
-        if fix.kind == "ledger":
-            st.caption(f"Book the entry in the accounting system first, then export the ledger again and add it here. "
-                       f"It takes the place of {md(replaces)}.")
-        elif replaces:
-            st.caption(f"It takes the place of {md(replaces)} in {result.month_label}'s files.")
-        else:
-            st.caption(f"It is added to {result.month_label}'s files.")
-        st.caption("The month is processed again in seconds, and your statuses and notes are kept. The files as they "
-                   "were are kept too, so this can be undone on the Add files page.")
-        add_and_process(result, key=f"fix-{slug(finding.identity)}", replaces=replaces, many=fix.kind == "add",
-                        button=fix.label)
+    st.markdown(f"**{fix.label}**")
+    if fix.kind == "ledger":
+        st.caption(f"Book the entry in the accounting system first, then export the ledger again and add it here. "
+                   f"It takes the place of {md(replaces)}.")
+    elif replaces:
+        st.caption(f"It takes the place of {md(replaces)} in {result.month_label}'s files.")
+    else:
+        st.caption(f"It is added to {result.month_label}'s files.")
+    add_and_process(result, key=f"fix-{slug(finding.identity)}", replaces=replaces, many=fix.kind == "add",
+                    button=fix.label, explain=True)
+    st.caption("The month is processed again in seconds, and your explanations are kept. So are the files as they "
+               "were, so this can be undone on the Add files page.")
 
 
 def month_files(result: MonthResult | None) -> None:
@@ -1240,7 +1242,7 @@ def month_files(result: MonthResult | None) -> None:
     with st.expander(f"Add or replace a file in {result.month_label}", icon=":material/upload_file:"):
         st.caption("For a document that came after the month was processed, the ledger exported again once entries are "
                    "booked, or a better copy of a document already here. Only the new file is needed. The month is "
-                   "processed again in seconds, and your statuses and notes are kept.")
+                   "processed again in seconds, and your explanations are kept.")
         names = sorted((row.name for row in result.inventory if row.kind != "other"),
                        key=lambda name: (name != result.ledger_file, name.lower()))
         kinds = {row.name: KIND_LABELS.get(row.kind, row.kind) for row in result.inventory}
@@ -1265,21 +1267,32 @@ def month_files(result: MonthResult | None) -> None:
                 process_files(result, service.start_run(settings(), earlier), what)
 
 
-def add_and_process(result: MonthResult, key: str, replaces: str, many: bool, button: str) -> None:
-    """Choose the file or files, then process the month again with them: in place of ``replaces``, if it is set."""
+def add_and_process(result: MonthResult, key: str, replaces: str, many: bool, button: str, explain: bool = False) -> None:
+    """Choose the file or files, then process the month again with them: in place of ``replaces``, if it is set.
+
+    ``explain``: ask for the controller's explanation, which is required, and keep it with the change (the workbook's
+    Run notes print it). Fixing an exception asks for one; adding a file on the Add files page does not.
+    """
     gone = files_gone(result)
     fresh = st.session_state.get("files-added", 0)            # a new count after each addition empties the chooser
     picked = st.file_uploader("The new file" + ("s" if many else ""), accept_multiple_files=many, key=f"{key}-{fresh}",
                               label_visibility="collapsed")
     picked = [item for item in (picked if many else [picked]) if item is not None]
+    note = st.text_area("Explanation *", key=f"{key}-why-{fresh}", height=68, placeholder=(
+        "What the file is and where it came from. For example: The full statement, downloaded from the bank's "
+        "website.")) if explain else ""
     if gone:
         st.caption(":orange[:material/warning:] Not while the month's files are missing: add them again first.")
     if not st.button(button, key=f"{key}-go", type="primary", icon=":material/upload_file:",
                      disabled=gone or not picked):
         return
+    if explain and not note.strip():
+        st.error("Write an explanation first. It is kept with the file, in the workbook's Run notes.",
+                 icon=":material/error:")
+        return
     try:
         run_id, source = service.add_files(settings(), result, [(item.name, item.getvalue()) for item in picked],
-                                           replaces=replaces, user=user())
+                                           replaces=replaces, user=user(), note=note)
     except (ValueError, FileNotFoundError) as error:
         st.error(str(error), icon=":material/error:")
         return
@@ -1302,35 +1315,38 @@ def go_to(identity: str) -> None:
     st.session_state["exceptions-focus"] = identity
 
 
-def one_at_a_time(result: MonthResult, shown: list, listed: list, notes: list, view: str):
-    """The exception on show, highlighted, with Previous and Next: what was found, a suggested step, the decision, its document."""
+def one_at_a_time(result: MonthResult, exceptions: list):
+    """The exception on show: what was found, the suggested step and its document, then what happens next.
+
+    It opens on the first one still to look at. Previous and Next go through them all, in the
+    workbook's order and with its numbers.
+    """
+    identities = [f.identity for f in exceptions]
     focus = st.session_state.get("exceptions-focus")
-    index = next((position for position, f in enumerate(shown) if f.identity == focus), 0)
-    finding = shown[index]
-    identities = [f.identity for f in shown]
+    if focus not in identities:
+        focus = next((f.identity for f in exceptions if f.status == TO_LOOK_AT), identities[0])
+    index = identities.index(focus)
+    finding = exceptions[index]
     with st.container(border=True, key="current-exception"):
-        with st.container(horizontal=True, vertical_alignment="center"):
+        with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
             st.button("Previous", key="previous", icon=":material/arrow_back:", disabled=index == 0,
-                      on_click=go_to, args=(identities[index - 1] if index else finding.identity,))
-            choose = f"exceptions-go-{view}-{finding.identity}"
-            st.selectbox("Go to", range(len(shown)), index=index, key=choose, label_visibility="collapsed",
-                         format_func=lambda position: f"{position + 1} of {len(shown)}:  {short(shown[position].title, 110)}",
-                         on_change=lambda: go_to(identities[st.session_state[choose]]))
+                      on_click=go_to, args=(identities[max(index - 1, 0)],))
+            st.markdown(f"**No. {index + 1}** of {len(exceptions)}", width="content")
             st.button("Next", key="next", icon=":material/arrow_forward:", icon_position="right",
-                      disabled=index == len(shown) - 1, on_click=go_to,
-                      args=(identities[index + 1] if index + 1 < len(shown) else finding.identity,))
+                      disabled=index == len(exceptions) - 1, on_click=go_to,
+                      args=(identities[min(index + 1, len(identities) - 1)],))
+        st.markdown(f"#### {md(finding.title)}")
         with st.container(horizontal=True, gap="small"):
-            st.badge(f"No. {listed.index(finding) + 1}", color="gray")
-            st.badge(finding.status, color=STATUS_COLOUR.get(finding.status, "gray"))
+            st.badge(status_label(finding.status), color=STATE_COLOUR.get(finding.status, "gray"),
+                     icon=STATE_ICON.get(finding.status))
             if finding.first_seen and finding.first_seen != result.month:
                 st.badge(f"First raised {_month_name(finding.first_seen)}", color="gray", icon=":material/history:")
-            if finding in notes:
-                st.badge("For information", color="gray", icon=":material/info:")
-        st.markdown(f"### {md(finding.title)}")
+            if finding.for_marcus:
+                st.badge("On Marcus's report", color="gray", icon=":material/summarize:")
+        if finding.back_because:
+            st.warning(f"{md(finding.back_because)} It needs a fresh look.", icon=":material/update:")
         left, right = st.columns([3, 2], gap="large")
         with left:
-            if finding.status in STATUS_MEANING and finding.status != "New":
-                st.caption(f"{finding.status}: {status_meaning(finding.status)}")
             if finding.detail:
                 st.markdown(md(finding.detail))
             if finding.suggestion:
@@ -1341,34 +1357,132 @@ def one_at_a_time(result: MonthResult, shown: list, listed: list, notes: list, v
                               for name, debit, credit in finding.entry.lines], hide_index=True, placeholder="",
                              column_config={"Debit": money_column("Debit"), "Credit": money_column("Credit")})
                 st.caption("The tool never posts to the ledger. Book the entry yourself only if you agree with it.")
-            fix_controls(result, finding)
             if finding.sources:
                 st.caption("Source: " + md(finding.source_text()))
-            if finding in notes:
-                with st.expander("Add a status or a note (optional)"):
-                    decide(result, finding, shown, index, view)
-            else:
-                decide(result, finding, shown, index, view)
+            what_next(result, finding, exceptions, index)
         with right:
             show_source(result, finding.sources, key=finding.identity)
-            focus = ("exceptions", finding.identity)
-            document = finding_document(result, finding)
-            if document:
-                exclusion_controls(result, document, key=f"x-{finding.identity}", focus=focus)
-                correction_controls(result, document, key=f"c-{finding.identity}", focus=focus,
-                                    document=next((d for d in result.documents if d.file == document), None))
-            elif finding.rule in {"document_unreadable", "document_failed"} and finding.sources and finding.sources[0].file:
-                failed = next((d for d in result.failed_documents if d.ref().file == finding.sources[0].file
-                               and d.ref().page == (finding.sources[0].page or 1)), None)
-                correction_controls(result, failed.file if failed is not None else finding.sources[0].file,
-                                    key=f"c-{finding.identity}", focus=focus, document=failed)
-            elif finding.rule == "contract_left_out" and finding.sources:
-                exclusion_controls(result, finding.sources[0].file, key=f"cx-{finding.identity}", focus=focus)
-            # An invoice above its contract may be the invoice read wrong, or the contract: both can be put right here.
-            if finding.family == "contracts" and finding.rule != "contract_left_out" \
-                    and (contract := finding_contract(result, finding)) is not None:
-                contract_controls(result, contract, key=f"k-{finding.identity}", focus=focus)
     return finding
+
+
+def what_next(result: MonthResult, finding, exceptions: list, index: int) -> None:
+    """What happens to the exception: fixed, waiting on someone, or accepted as it is. Each needs an explanation.
+
+    "Fix it" is offered only when something here can change what the month shows; it is chosen to
+    start with when a file is known to clear the exception, or a fix is already in place.
+    """
+    fixable = can_fix(result, finding)
+    options = ([FIX] if fixable else []) + [WAIT, ACCEPT]
+    key = f"what-next-{finding.identity}"
+    if st.session_state.get(key) not in options:
+        st.session_state[key] = {WAITING: WAIT, ACCEPTED: ACCEPT}.get(
+            finding.status, FIX if fixable and (fix_for(finding) is not None or fix_in_place(result, finding)) else None)
+    with st.container(border=True, key="what-next"):
+        st.markdown("**What happens next?**")
+        choice = st.segmented_control("What happens next?", options, key=key, label_visibility="collapsed",
+                                      format_func=lambda option: f"{CHOICE_ICON[option]} {option}")
+        if choice is None:
+            st.caption(("Fix it if a document is the problem. " if fixable else "No file clears this one. ")
+                       + "Otherwise say who you are waiting on, or accept it as it is. Each needs an explanation.")
+        elif choice == FIX:
+            fix_it(result, finding)
+        else:
+            decide(result, finding, exceptions, index, WAITING if choice == WAIT else ACCEPTED)
+
+
+def decide(result: MonthResult, finding, exceptions: list, index: int, status: str) -> None:
+    """Record the exception as Waiting or Accepted, with the controller's explanation, which is required. Saving opens
+    the next one still to look at."""
+    following = next((exceptions[(index + step) % len(exceptions)] for step in range(1, len(exceptions))
+                      if exceptions[(index + step) % len(exceptions)].status == TO_LOOK_AT), None)
+    gone = files_gone(result)
+    waiting = status == WAITING
+    with st.form(f"decide-{status}-{finding.identity}", border=False):
+        note = st.text_area("Explanation *", value=finding.note, placeholder=(
+            "Who or what you are waiting for, and when you expect it. For example: Asked the vendor for the invoice "
+            "on Oct 2." if waiting else "Why it is right as it is. For example: The vendor confirmed two separate "
+            "deliveries."))
+        st.caption(what_it_does(finding, status))
+        if gone:
+            st.caption(":orange[:material/warning:] Saving is off until the month's files are added again.")
+        if st.form_submit_button("Mark as waiting on someone" if waiting else "Accept as is", type="primary", disabled=gone,
+                                 icon=CHOICE_ICON[WAIT if waiting else ACCEPT], key=f"save-{status.lower()}"):
+            try:
+                service.save_review(settings(), result, finding.identity, status, note, user=user())
+            except ValueError as error:
+                st.error(str(error), icon=":material/error:")
+                return
+            hold_focus("exceptions", following.identity if following else finding.identity)
+            done = "Marked as waiting on someone." if waiting else "Accepted as is."
+            update_month(result, f"{done} Next: {short(following.title)}" if following else
+                         f"{done} Nothing is left to look at.")
+
+
+def what_it_does(finding, status: str) -> str:
+    """What saving the exception as Waiting or Accepted does, in a sentence or two."""
+    if status == WAITING:
+        fix = fix_for(finding)
+        then = f" When {fix.what} comes, add it under Fix it." if fix is not None else ""
+        return ("It stays on your list and comes back next month with your explanation, until the files clear it."
+                + then)
+    text = "It moves down your list, and your explanation prints with it in the workbook and on the report."
+    if finding.rule in ABOVE_CONTRACT:
+        text += (" It stays at the top of Marcus's report all the same: only an amendment signed by both parties clears "
+                 "a price rise.")
+    elif finding.for_marcus:
+        text += " It stays on Marcus's report, with your explanation."
+    return text + " If its figures change, it comes back to look at."
+
+
+def can_fix(result: MonthResult, finding) -> bool:
+    """Whether anything here can change what the month shows for this exception: a file to add or replace, a document
+    to leave out or put back, an invoice's figures to correct, or the contract's own controls."""
+    return (fix_for(finding) is not None or bool(finding_documents(result, finding)) or unread_file(finding) is not None
+            or (finding.rule == "contract_left_out" and bool(finding.sources))
+            or (finding.family == "contracts" and finding.rule != "contract_left_out"
+                and getattr(finding_contract(result, finding), "sha", "")))
+
+
+def fix_in_place(result: MonthResult, finding) -> bool:
+    """Whether one of this exception's documents is already left out, or has the controller's own figures."""
+    documents = set(finding_documents(result, finding))
+    return bool(documents & (set(service.excluded_files(settings(), result))
+                             | set(service.corrected_files(settings(), result))))
+
+
+def unread_file(finding) -> str | None:
+    """For an invoice the tool could not read: its file, so the controller can enter its figures."""
+    if finding.rule in {"document_unreadable", "document_failed"} and finding.sources and finding.sources[0].file:
+        return finding.sources[0].file
+    return None
+
+
+def fix_it(result: MonthResult, finding) -> None:
+    """Every way to fix the exception here: the file that clears it first, when one does, then what can be done to
+    the documents it is about. Each asks for an explanation or a reason, and processes the month again."""
+    focus = ("exceptions", finding.identity)
+    fix_controls(result, finding)
+    documents = finding_documents(result, finding)
+    contract = finding_contract(result, finding) if finding.family == "contracts" else None
+    unread = unread_file(finding)
+    if fix_for(finding) is not None and (documents or unread or contract is not None
+                                         or finding.rule == "contract_left_out"):
+        st.caption("Or, if a document itself is the problem:")
+    for position, document in enumerate(documents):
+        exclusion_controls(result, document, key=f"x{position}-{finding.identity}", focus=focus)
+    if documents:
+        correction_controls(result, documents[0], key=f"c-{finding.identity}", focus=focus,
+                            document=next((d for d in result.documents if d.file == documents[0]), None))
+    elif unread is not None:
+        failed = next((d for d in result.failed_documents if d.ref().file == unread
+                       and d.ref().page == (finding.sources[0].page or 1)), None)
+        correction_controls(result, failed.file if failed is not None else unread, key=f"c-{finding.identity}",
+                            focus=focus, document=failed)
+    elif finding.rule == "contract_left_out" and finding.sources:
+        exclusion_controls(result, finding.sources[0].file, key=f"cx-{finding.identity}", focus=focus)
+    # An invoice above its contract may be the invoice read wrong, or the contract: both can be put right here.
+    if contract is not None and finding.rule != "contract_left_out":
+        contract_controls(result, contract, key=f"k-{finding.identity}", focus=focus)
 
 
 def finding_contract(result: MonthResult, finding):
@@ -1403,91 +1517,73 @@ def finding_document(result: MonthResult, finding) -> str | None:
     return None
 
 
-def decide(result: MonthResult, finding, shown: list, index: int, view: str) -> None:
-    """The controller's status and note for the exception on show. Saving moves on to the next one."""
-    following = shown[index + 1] if index + 1 < len(shown) else None
-    if following is None and view == "To look at" and index > 0:
-        following = shown[0]            # the end of the list: back to the first one still to look at
-    gone = files_gone(result)
-    with st.form(f"decide-{finding.identity}"):
-        st.markdown("**Your decision**")
-        st.caption("Remembered from month to month. The status decides where the exception sits and whether it "
-                   f"comes back next month. {STATUS_LIMIT} Your note prints beside it in the workbook and on the report.")
-        fix = fix_for(finding)
-        if fix is not None:
-            booked = "the entry is booked and " if fix.kind == "ledger" else ""
-            st.caption(f":material/info: Marking this Resolved records your decision only: the figures show it until "
-                       f"{booked}{fix.what} is added, above.")
-        options = service.ALLOWED_STATUSES
-        months = plural(settings().review_months, "month")
-        status = st.radio("Status", options, index=status_choice(finding), horizontal=True,
-                          captions=[CHOICE_CAPTIONS.get(option, "").format(months=months) for option in options],
-                          help="\n\n".join([f"**{option}**: {status_meaning(option)}" for option in options]
-                                           + [STATUS_LIMIT]))
-        note = st.text_area("Your note", value=finding.note,
-                            placeholder="In your own words: what you found out, who you spoke to, what happens next.")
-        if gone:
-            st.caption(":orange[:material/warning:] Saving is off until the month's files are added again.")
-        if st.form_submit_button("Save and next" if following else "Save", type="primary", icon=":material/save:",
-                                 key="save-decision", disabled=gone):
-            if status is None:
-                st.error("Choose a status first.")
-                return
-            service.save_review(settings(), result, finding.identity, status, note, user=user())
-            hold_focus("exceptions", following.identity if following else finding.identity)
-            message = f"Saved as {status}."
-            if following:
-                message += f" Next: {short(following.title)}"
-            elif view == "To look at":
-                message += " That was the last one to look at."
-            update_month(result, message)
+def finding_documents(result: MonthResult, finding) -> list[str]:
+    """Every document the exception is about, as the month names them, in the order its sources give: both copies of a
+    likely duplicate, for one, so the one left out is the one the controller chooses."""
+    found: list[str] = []
+    for ref in finding.sources:
+        if ref.file:
+            document = finding_document(result, finding.model_copy(update={"sources": [ref]}))
+            if document and document not in found:
+                found.append(document)
+    return found
 
 
-def status_meaning(status: str) -> str:
-    """What a status means and what happens after it, with the review period this computer uses."""
-    return STATUS_MEANING.get(status, "").format(months=plural(settings().review_months, "month"))
+def exception_list(exceptions: list, current) -> None:
+    """Every exception in one list, numbered as in the workbook, with the one on show selected. A click on any row
+    opens it."""
+    identities = [f.identity for f in exceptions]
+    version = st.session_state.get("exception-list", 0)
+    key = f"exception-list-{current.identity}-{version}"
 
+    def opened() -> None:
+        selection = st.session_state[key]["selection"]
+        rows = [cell[0] for cell in selection.get("cells", [])] or selection.get("rows", [])
+        if rows:
+            go_to(identities[rows[0]])
+        st.session_state["exception-list"] = version + 1       # a fresh list, with the one now on show selected
 
-def status_choice(finding) -> int | None:
-    """The status to offer for an exception: the one it has, or, for one waiting on a fresh look, the one decided before.
-
-    "Review due" was Accepted; "Changed" says in its note what it was. A new item starts at Open, the careful choice:
-    it comes back every month until it is cleared.
-    """
-    options = service.ALLOWED_STATUSES
-    if finding.status in options:
-        return options.index(finding.status)
-    if finding.status == "Review due" and "Accepted" in options:
-        return options.index("Accepted")
-    if finding.status == "Changed":
-        earlier = re.match(r"Was (\w+);", finding.note or "")
-        word = earlier.group(1).capitalize() if earlier else ""
-        return options.index(word) if word in options else None
-    return options.index("Open") if "Open" in options else 0
-
-
-def whole_list(items: list, listed: list, current, view: str) -> None:
-    """The whole list, under the exception on show: where it sits among the rest, and how each one stands."""
-    if not items:
-        return
-    what = plural(len(items), "note") + " for information" if view == "For information" else plural(len(items), "exception")
-    st.markdown(f"**The whole list: {what}**")
+    st.markdown(f"**All {plural(len(exceptions), 'exception')}**")
     st.dataframe(
-        [{"": "\u25b6" if current is not None and f.identity == current.identity else "", "No.": listed.index(f) + 1,
-          "Status": f.status, "Exception": f.title, "Amount": number(f.amount), "First raised": _short_month(f.first_seen),
-          "Your note": f.note} for f in items],
-        hide_index=True, width="stretch", placeholder="",
-        column_config={"": st.column_config.TextColumn(width="small"), "No.": st.column_config.NumberColumn(width="small"),
-                       "Amount": money_column("Amount"), "Exception": st.column_config.TextColumn(width="large")})
-    st.caption("\u25b6 marks the one on show. Previous, Next and the list at the top of it open any of the others.")
+        [{"No.": position, "Status": f"{STATE_MARK.get(f.status, '')} {status_label(f.status)}".strip(), "Exception": f.title,
+          "Amount": number(f.amount), "Explanation": f.note}
+         for position, f in enumerate(exceptions, 1)],
+        hide_index=True, width="stretch", placeholder="", key=key, on_select=opened,
+        selection_mode=["single-row-required", "single-cell"],
+        selection_default={"selection": {"rows": [identities.index(current.identity)]}},
+        column_config={"No.": st.column_config.NumberColumn(width=44), "Status": st.column_config.TextColumn(width=150),
+                       "Exception": st.column_config.TextColumn(width=560), "Amount": money_column("Amount"),
+                       "Explanation": st.column_config.TextColumn(width=320)})
+    st.caption("Click a row to open it.")
+
+
+def for_information(result: MonthResult) -> None:
+    """Notes worth knowing, numbered after the exceptions as in the workbook. Nothing to do about them here."""
+    notes = result.report.notes
+    if not notes:
+        return
+    first = len(result.report.exceptions) + 1
+    with st.expander(f"For information ({len(notes)})", icon=":material/info:"):
+        st.caption("Worth knowing, but none of these is an exception. They are listed in the workbook too.")
+        for number, note in enumerate(notes, first):
+            if number > first:
+                st.divider()
+            marcus = "  :gray-badge[:material/summarize: On Marcus's report]" if note.for_marcus else ""
+            st.markdown(f"**{number}. {md(note.title)}**{marcus}")
+            if note.detail:
+                st.markdown(md(note.detail))
+            if note.suggestion:
+                st.markdown(f"*Suggested step:* {md(note.suggestion)}")
+            if note.sources:
+                st.caption("Source: " + md(note.source_text()))
 
 
 def for_reference(result: MonthResult) -> None:
     """What came with the files, and what has gone since last month. To consult; nothing to act on."""
     for name, text in result.cover_notes:
         with st.expander(f"Cover note that came with the files: {name}", icon=":material/mail:"):
-            st.caption("Shown for reference only. Nothing in it changes a figure: record what it tells you as a note "
-                       "on the exception it explains.")
+            st.caption("Shown for reference only. Nothing in it changes a figure: put what it tells you in the "
+                       "explanation of the exception it explains.")
             st.text(text)
     if result.resolved:
         with st.expander(f"Cleared since {_month_name(result.previous_month)} ({len(result.resolved)})",
@@ -1506,7 +1602,7 @@ def review_page() -> None:
         return
     heading(result, "Review and send", step="review")
     exceptions = result.report.exceptions
-    waiting = waiting_in(result)
+    still = to_look_at(result)
     reconciled, accounts = result.reconciled_count, result.bank_accounts_count
     stale = service.is_stale(settings(), result)
 
@@ -1516,8 +1612,8 @@ def review_page() -> None:
             st.markdown("**Before you send**")
             check(result.all_reconciled, f"Bank accounts reconciled: {reconciled} of {accounts}.",
                   f"Bank accounts reconciled: {reconciled} of {accounts}.", "bank", "See why", "fix-bank")
-            check(not waiting, f"Every exception has been looked at ({len(exceptions)})." if exceptions else
-                  "There are no exceptions this month.", f"{plural(len(waiting), 'exception')} not looked at yet.",
+            check(not still, f"No exception left to look at ({len(exceptions)} in all)." if exceptions else
+                  "There are no exceptions this month.", f"{plural(len(still), 'exception')} still to look at.",
                   "exceptions", "Work through them", "fix-exceptions")
             check(not stale, "The month is up to date.",
                   "An earlier month has changed since this one was processed, so it needs updating.")
@@ -1966,7 +2062,7 @@ def setup_page() -> None:
 
     st.subheader("Where things are kept")
     st.markdown(
-        f"- **The tool's memory:** `{config.workspace}`. Every month's close, your decisions and notes, each month's "
+        f"- **The tool's memory:** `{config.workspace}`. Every month's close, your decisions and explanations, each month's "
         "files as you gave them and what was produced, and saved readings of documents. It is the same whichever copy "
         "of the tool is started, so the tool's own folder can be moved, replaced by a newer version or deleted. Back "
         "this folder up; it is what lets next month pick up where this one ended.\n"
@@ -2101,7 +2197,7 @@ def main() -> None:
                 st.caption(":orange[:material/warning:] An earlier month has changed since this one was processed. "
                            "Update it from its Exceptions page.")
         st.text_input("Your name", value=service.current_user(), key="user",
-                      help="Recorded with every decision and note you save.")
+                      help="Recorded with every decision and explanation you save.")
         st.space("small")
         close_tool_button()
     chosen = st.session_state.get("month_choice")

@@ -34,6 +34,7 @@ class FileChange(BaseModel):
     added: list[str] = Field(default_factory=list)       # as the month reads them: "Added later/QF-2291.pdf"
     replaced: str = ""                   # the file left out of the month in favour of the one added
     based_on: str = ""                   # the files this run was copied from, to go back to
+    note: str = ""                       # the controller's explanation, when it was added to fix an exception
 
 
 class MonthResult(BaseModel):

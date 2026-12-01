@@ -82,23 +82,33 @@ def test_the_cover_note_is_beside_the_exceptions_for_reference_only(app_workspac
     assert "Nothing in it changes a figure" in text
 
 
+def _choose(at: AppTest, choice: str) -> AppTest:
+    """Choose what happens next to the exception on screen: "Fix it", "Waiting on someone" or "Accept as is"."""
+    next(group for group in at.button_group if group.label == "What happens next?").set_value(choice).run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    return at
+
+
 def _decide(at: AppTest, status: str, note: str) -> AppTest:
-    """Fill in the decision for the exception on screen and save it."""
-    next(radio for radio in at.radio if radio.label == "Status").set_value(status)
-    at.text_area[0].input(note)
-    at.button(key="save-decision").click().run()
+    """Save the exception on screen as Waiting or Accepted, with an explanation."""
+    _choose(at, "Waiting on someone" if status == "Waiting" else "Accept as is")
+    next(box for box in at.text_area if box.label == "Explanation *").input(note)
+    at.button(key=f"save-{status.lower()}").click().run()
     assert not at.exception, [str(e.value) for e in at.exception]
     return at
 
 
 def _on_show(at: AppTest) -> str:
     """The title of the exception on show."""
-    return next(str(element.value)[4:].replace("\\", "") for element in at.markdown if str(element.value).startswith("### "))
+    return next(str(element.value)[5:].replace("\\", "") for element in at.markdown if str(element.value).startswith("#### "))
+
+
+def _exceptions(workspace: Path, month: str) -> list:
+    return service.load_result(get_settings(workspace=workspace), "lakeshore-clinic", month).report.exceptions
 
 
 def _to_look_at(workspace: Path, month: str) -> list[str]:
-    result = service.load_result(get_settings(workspace=workspace), "lakeshore-clinic", month)
-    return [f.title for f in result.report.exceptions if f.status in {"New", "Changed", "Review due"}]
+    return [f.title for f in _exceptions(workspace, month) if f.status == "To look at"]
 
 
 def test_saving_a_decision_updates_the_month(app_workspace):
@@ -112,7 +122,7 @@ def test_saving_a_decision_updates_the_month(app_workspace):
     finding = next(f for f in result.report.exceptions if f.title == title)
     assert finding.status == "Accepted" and finding.note == "Agreed with the vendor for this quarter."
     # The screen says what was saved.
-    assert any("Saved as Accepted" in str(toast.value) for toast in at.toast)
+    assert any("Accepted as is." in str(toast.value) for toast in at.toast)
     # The month's workbook was rewritten with the decision in it.
     import io
 
@@ -147,37 +157,52 @@ def test_a_finished_run_leaves_the_run_page_free(app_workspace, rehearsal):
 
 
 def test_exceptions_are_worked_through_one_at_a_time(app_workspace):
-    """The page opens on the first one still to look at; Next and Previous step along; saving moves on to the next."""
+    """The page opens on the first one still to look at; Next and Previous step through them all, numbered as in the
+    workbook; saving opens the next one still to look at."""
+    every = [f.title for f in _exceptions(app_workspace, "2026-10")]
     waiting = _to_look_at(app_workspace, "2026-10")
     at = _open("exceptions_page", "2026-10")
+    first = every.index(waiting[0])
     assert _on_show(at) == waiting[0]
+    assert any(str(element.value) == f"**No. {first + 1}** of {len(every)}" for element in at.markdown)
     at.button(key="next").click().run()
-    assert _on_show(at) == waiting[1]
+    assert _on_show(at) == every[first + 1]
     at.button(key="previous").click().run()
     assert _on_show(at) == waiting[0]
-    assert at.button(key="save-decision").label == "Save and next"
-    _decide(at, "Open", "Asked the vendor for a credit note.")
+    _decide(at, "Waiting", "Asked the vendor for a credit note.")
     assert _on_show(at) == waiting[1]
     assert waiting[0] not in _to_look_at(app_workspace, "2026-10")
-    assert any(f"Saved as Open. Next: {waiting[1][:40]}" in str(toast.value) for toast in at.toast)
-    # The whole list is a summary under the exception on show, marking which one that is.
+    assert any(f"Marked as waiting on someone. Next: {waiting[1][:40]}" in str(toast.value) for toast in at.toast)
+    # One list of them all under the exception on show, in the same order and with the same words.
     summary = next(element.value for element in at.dataframe if "Exception" in element.value.columns)
-    assert list(summary[summary[""] == "\u25b6"]["Exception"]) == [waiting[1]]
+    assert list(summary["Exception"]) == [f.title for f in _exceptions(app_workspace, "2026-10")]
+    assert {status.split(" ", 1)[1] for status in summary["Status"]} <= {"To look at", "Waiting on someone", "Accepted as is"}
+
+
+def test_a_decision_needs_an_explanation(app_workspace):
+    at = _open("exceptions_page", "2026-10")
+    title = _on_show(at)
+    _choose(at, "Accept as is")
+    next(box for box in at.text_area if box.label == "Explanation *").input("   ")
+    at.button(key="save-accepted").click().run()
+    assert any("Write an explanation first" in str(error.value) for error in at.error)
+    assert title in _to_look_at(app_workspace, "2026-10")           # nothing was saved
+    assert _on_show(at) == title
 
 
 def test_when_every_exception_is_looked_at_the_next_step_is_review(app_workspace):
     settings = get_settings(workspace=app_workspace)
     result = service.load_result(settings, "lakeshore-clinic", "2026-10")
     for finding in result.report.exceptions:
-        if finding.status in {"New", "Changed", "Review due"}:
-            service.save_review(settings, result, finding.identity, "Open", "Looked at.", user="test")
+        if finding.status == "To look at":
+            service.save_review(settings, result, finding.identity, "Waiting", "Looked at.", user="test")
     service.rerun(settings, result)
     at = _open("exceptions_page", "2026-10")
     assert not at.exception, [str(e.value) for e in at.exception]
-    assert any("Every exception has been looked at" in str(element.value) for element in at.markdown)
+    assert any("Nothing left to look at" in str(element.value) for element in at.markdown)
     assert at.button(key="next-exceptions").label == "Review and send"
     at = _open("review_page", "2026-10")
-    assert any("Every exception has been looked at" in str(element.value) for element in at.markdown)
+    assert any("No exception left to look at" in str(element.value) for element in at.markdown)
 
 
 def test_an_unfinished_month_is_offered_before_the_next_is_run(app_workspace):
@@ -369,7 +394,7 @@ def test_leaving_a_document_out_keeps_it_on_screen(app_workspace):
     """Leaving a document out moves its row; the screen must still show that document, not the one now in its row."""
     at = _open("invoices_page", "2026-10")
     heading = next(str(element.value) for element in at.markdown if str(element.value).startswith("#### "))
-    next(box for box in at.text_input if box.label == "Reason").input("Sent twice by the vendor.")
+    next(box for box in at.text_input if box.label == "Reason *").input("Sent twice by the vendor.")
     next(button for button in at.button if button.label == "Leave it out and update the month").click().run()
     assert not at.exception, [str(e.value) for e in at.exception]
     assert next(str(element.value) for element in at.markdown if str(element.value).startswith("#### ")) == heading
@@ -386,24 +411,33 @@ def test_decisions_wait_while_the_month_files_are_missing(app_workspace):
     at = _open("exceptions_page", "2026-10")
     assert not at.exception, [str(e.value) for e in at.exception]
     assert any("files are no longer where they were read from" in str(element.value) for element in at.markdown)
-    assert at.button(key="save-decision").proto.disabled
+    _choose(at, "Waiting on someone")
+    assert at.button(key="save-waiting").proto.disabled
 
 
-def test_a_status_waiting_on_a_fresh_look_keeps_the_earlier_decision():
-    from monthend.models import Finding
+def test_what_happens_next_opens_on_what_was_decided_or_on_the_fix(app_workspace):
+    """One saved as Waiting opens on that choice, with the explanation kept; one a file clears opens on Fix it."""
+    from monthend.fixes import fix_for
 
-    ui = _ui()
-    options = service.ALLOWED_STATUSES
-
-    def offered(status: str, note: str = "") -> str | None:
-        index = ui.status_choice(Finding(rule="r", family="review", identity="i", title="t", status=status, note=note))
-        return None if index is None else options[index]
-
-    assert offered("Review due") == "Accepted"
-    assert offered("Changed", "Was disputed; the figures have changed since. Earlier note: x") == "Disputed"
-    assert offered("Changed", "") is None              # unknown: she chooses
-    assert offered("New") == "Open"
-    assert offered("Resolved") == "Resolved"
+    settings = get_settings(workspace=app_workspace)
+    result = service.load_result(settings, "lakeshore-clinic", "2026-10")
+    looking = [f for f in result.report.exceptions if f.status == "To look at"]
+    decided = next(f for f in looking if fix_for(f) is None)
+    service.save_review(settings, result, decided.identity, "Waiting", "The vendor is checking.", user="test")
+    service.rerun(settings, result)
+    at = AppTest.from_function(_screen, kwargs={"name": "exceptions_page", "ui": str(UI),
+                                                "month": ("lakeshore-clinic", "2026-10")}, default_timeout=60)
+    at.session_state["exceptions-focus"] = decided.identity
+    at.run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    assert next(group for group in at.button_group if group.label == "What happens next?").value == "Waiting on someone"
+    assert next(box for box in at.text_area if box.label == "Explanation *").value == "The vendor is checking."
+    fixable = next((f for f in looking if fix_for(f) is not None), None)
+    if fixable is not None:
+        at.session_state["exceptions-focus"] = fixable.identity
+        at.run()
+        assert next(group for group in at.button_group if group.label == "What happens next?").value == "Fix it"
+        assert any(button.label.startswith(("Add", "Replace")) for button in at.button)
 
 
 def test_a_run_finishing_shows_every_stage_ticked():

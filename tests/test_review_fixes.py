@@ -742,7 +742,7 @@ def test_an_invoice_entered_this_month_for_the_same_amount_may_be_the_same_cost_
     assert payables.awaited_arrived == []                       # September's entry is still waiting for its invoice
     finding = payables.findings[0]
     assert finding.rule == "may_be_booked_twice" and finding.severity == "action"
-    assert "it may be the same cost twice" in finding.title and "mark the September 2026 item Resolved" in finding.suggestion
+    assert "it may be the same cost twice" in finding.title and "accept the September 2026 item as it is" in finding.suggestion
 
 
 def test_a_late_copy_of_an_invoice_already_logged_does_not_answer_for_another_entry():

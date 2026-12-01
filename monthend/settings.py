@@ -162,7 +162,6 @@ class Settings:
     max_ai_parallel: int         # how many AI calls may run at once
     ai_timeout_seconds: float    # limit for one AI call
     ai_stage_seconds: float      # limit for the whole AI reading stage
-    review_months: int           # accepted exceptions ask to be re-confirmed after this long
     currency: str = "CAD"        # the Default currency: the ledger's, and an invoice's when it names none
 
 
@@ -230,6 +229,5 @@ def get_settings(workspace: Path | str | None = None, use_ai: bool | None = None
         max_ai_parallel=int(os.environ.get("MONTHEND_AI_PARALLEL", "4")),
         ai_timeout_seconds=float(os.environ.get("MONTHEND_AI_TIMEOUT", "60")),
         ai_stage_seconds=float(os.environ.get("MONTHEND_AI_STAGE_LIMIT", "240")),
-        review_months=int(os.environ.get("MONTHEND_REVIEW_MONTHS", "6")),
         currency=default_currency(currency),
     )
