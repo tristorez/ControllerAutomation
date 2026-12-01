@@ -94,21 +94,26 @@ def _progress(stage: str, done: int, total: int, detail: str) -> None:
 
 
 def _preflight(args) -> int:
+    import tempfile
+
     settings = get_settings(workspace=args.workspace)
     cache = ReadingCache(settings.workspace / "readings")
-    inventory = take_inventory(args.folder, cache, staging=settings.workspace / "staging", progress=_progress)
-    print(f"\nFiles in {args.folder}:\n")
-    for kind, label in KIND_LABELS.items():
-        items = inventory.of(kind)
-        if not items:
-            continue
-        print(f"{label} ({len(items)})")
-        for item in items:
-            how = f"  [{item.read_by}]" if item.read_by else ""
-            note = f"  - {item.note}" if item.note else ""
-            print(f"    {item.name}{how}{note}")
-    if inventory.skipped:
-        print(f"\nSkipped system files: {len(inventory.skipped)}")
+    # A zip is unpacked into a folder of its own that is removed afterwards. A fixed folder would
+    # still hold the last zip's files, and two months looked at in a row would be listed as one.
+    with tempfile.TemporaryDirectory(prefix="monthend-preflight-") as staging:
+        inventory = take_inventory(args.folder, cache, staging=Path(staging), progress=_progress)
+        print(f"\nFiles in {args.folder}:\n")
+        for kind, label in KIND_LABELS.items():
+            items = inventory.of(kind)
+            if not items:
+                continue
+            print(f"{label} ({len(items)})")
+            for item in items:
+                how = f"  [{item.read_by}]" if item.read_by else ""
+                note = f"  - {item.note}" if item.note else ""
+                print(f"    {item.name}{how}{note}")
+        if inventory.skipped:
+            print(f"\nSkipped system files: {len(inventory.skipped)}")
     return 0
 
 

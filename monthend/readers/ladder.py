@@ -78,6 +78,7 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
     ai_invoices: dict[str, InvoiceDoc] = {}
     ai_contracts: dict[str, Contract] = {}
     to_call: list[tuple[str, Item]] = []
+    same_file: dict[tuple[str, str], list[Item]] = {}     # the same bytes under another name: one call serves them all
     for kind, item in wanted:
         saved = cache.get(item.sha, f"ai-{kind}-{settings.model}", PROMPT_VERSION) if item.sha else None
         if saved is not None:
@@ -86,7 +87,11 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
                 ai_invoices[item.name] = InvoiceDoc.model_validate(saved).model_copy(update={"file": item.name})
             else:
                 ai_contracts[item.name] = Contract.model_validate(saved).model_copy(update={"file": item.name})
+        elif item.sha and (kind, item.sha) in same_file:
+            same_file[(kind, item.sha)].append(item)
         else:
+            if item.sha:
+                same_file[(kind, item.sha)] = []
             to_call.append((kind, item))
 
     # ---- 3. AI readings, a few at a time, inside a time limit
@@ -99,7 +104,10 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
                 if kind == "invoice":
                     reading = reader.read_invoice(item.path, item.name, item.sha)
                 else:
-                    reading = reader.read_contract(item.path, item.name, [p.text() for p in item.pages], item.sha)
+                    # A typed contract goes as its exact text. One with any scanned page goes as
+                    # pictures of every page, so a signed amendment scanned onto the end is seen.
+                    typed = [p.text() for p in item.pages] if item.read_by == "text" else []
+                    reading = reader.read_contract(item.path, item.name, typed, item.sha)
             except Exception:
                 reading = None
             answers.put((kind, item, reading))
@@ -121,10 +129,12 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
             if reading is not None:
                 if item.sha:
                     cache.put(item.sha, f"ai-{kind}-{settings.model}", PROMPT_VERSION, reading.model_dump(mode="json"))
-                if kind == "invoice":
-                    ai_invoices[item.name] = reading
-                else:
-                    ai_contracts[item.name] = reading
+                for target in [item] + same_file.get((kind, item.sha), []):
+                    own = reading if target is item else reading.model_copy(update={"file": target.name}, deep=True)
+                    if kind == "invoice":
+                        ai_invoices[target.name] = own
+                    else:
+                        ai_contracts[target.name] = own
             if progress:
                 progress("Second reading by AI", done_count, len(to_call), "")
         reader.cancel()   # start nothing more; anything still running is left to finish unused
@@ -156,6 +166,11 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
 
     for item in contract_items:
         contract = settle_contract(local_contracts[item.name], ai_contracts.get(item.name))
+        if contract is not None and item.read_by == "text+scan" and item.name not in ai_contracts:
+            contract.problems = list(contract.problems) + [
+                "Part of this file is a scan that could not be read on this computer, and there was no AI reading. "
+                "An amendment on a scanned page would be missed."
+            ]
         if contract is None:
             out.findings.append(Finding(
                 rule="contract_unreadable", family="inputs", scope="document",
@@ -181,7 +196,9 @@ def settle_invoice(local: InvoiceDoc | None, ai: InvoiceDoc | None, image_only: 
     if ai is None:
         if local is None:
             return None
-        if image_only:
+        if local.reader == "text+scan":
+            local.reading_note = "Its typed pages were read; its scanned pages were not, and there was no AI reading."
+        elif image_only:
             local.reading_note = "Read once, by local OCR; there was no second reading."
         return local
     if local is None:
@@ -254,6 +271,22 @@ def settle_contract(local: Contract | None, ai: Contract | None) -> Contract | N
         ai.renewal_months = ai.renewal_months or local.renewal_months
         ai.notice_days = ai.notice_days or local.notice_days
     else:
+        # The AI reader lists signed amendments only. A price change the plain reader found on the
+        # page and the AI left out is, nearly always, an amendment nobody (or one side) has signed.
+        listed = set(ai_terms)
+        left_out = [term for term in local.terms if (term.amount, term.effective) not in listed
+                    and term.label != "Original agreement" and term.signed_on is None]
+        explained = set(ai_terms) | {(term.amount, term.effective) for term in left_out}
+        if left_out and set(local_terms) == explained:
+            # That accounts for every difference between the two readings: they are not at odds.
+            about_signing = next((problem.removeprefix("Could not be read: ").rstrip(".") + "."
+                                  for problem in ai.problems if "sign" in problem.lower()), "")
+            ai.unsigned = [term.model_copy(update={"note": about_signing}) for term in left_out]
+            ai.problems = [problem for problem in ai.problems if "sign" not in problem.lower()]
+            ai.reading_note = ("Two readings were taken. " + ", ".join(term.label for term in left_out)
+                               + " is on the page but is not listed by the AI reader as signed, so it is held back.")
+            return ai
+
         def show(terms):
             return ", ".join(f"{amount:,.2f} from {effective}" for amount, effective in terms) or "nothing"
         ai.problems = list(ai.problems) + [

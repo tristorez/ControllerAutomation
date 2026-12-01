@@ -70,6 +70,32 @@ def parse_money(text: str) -> Decimal | None:
     return -number if negative else number
 
 
+# A number with whatever decimals it shows, then at most a unit: '11,888 kWh', '0.1212', '511 m3', '13%'.
+_NUMBER = re.compile(r"^\(?-?\s*\$?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)\)?(?:\s*[A-Za-z%/°µ][^\d\s]*\d?)*\s*$")
+
+
+def parse_number(text) -> Decimal | None:
+    """A quantity, a unit price or a rate as printed, kept to every decimal it shows.
+
+    Only amounts of money are rounded to cents. A utility bill prices a kilowatt-hour at
+    0.1212: rounded to cents that is 0.12, and 11,888 kWh no longer multiplies out to the
+    1,440.83 on the bill. A unit after the number ('kWh', 'm3', '%') is ignored; anything
+    else that is not a plain number gives None.
+    """
+    if text is None:
+        return None
+    cleaned = str(text).strip().replace("−", "-")
+    match = _NUMBER.match(cleaned)
+    if match is None:
+        return None
+    try:
+        number = Decimal(match.group(1).replace(",", ""))
+    except InvalidOperation:
+        return None
+    negative = cleaned.startswith(("-", "(")) or cleaned.lstrip("(").startswith("-")
+    return -number if negative else number
+
+
 def is_printed_amount(token: str) -> bool:
     """True for a token that is an amount as printed on a statement or invoice."""
     return bool(_PRINTED.match(token.strip()))

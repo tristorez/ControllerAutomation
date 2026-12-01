@@ -23,6 +23,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from ..models import Finding, InvoiceDoc, InvoiceLine, Ledger, LedgerLine, SourceRef, SuggestedEntry
+from ..dates import month_key, month_label, parse_date
 from ..money import ZERO, fmt
 from ..names import payee_score, same_vendor, vendor_key
 from ..profile import Profile, account_label
@@ -71,6 +72,7 @@ class Posting(BaseModel):
     total: Decimal                       # increase in payables; negative for a credit note or a correction
     tax: Decimal = ZERO                  # recoverable tax debited
     expense: list[ExpenseLeg] = Field(default_factory=list)
+    direct: bool = False                 # paid straight from the bank in the same entry; never in payables
 
     @property
     def spend(self) -> Decimal:
@@ -180,6 +182,7 @@ class Payables(BaseModel):
     set_aside: list[InvoiceRecord] = Field(default_factory=list)      # documents not counted this month
     postings: list[Posting] = Field(default_factory=list)
     adjustments: list[Posting] = Field(default_factory=list)          # corrections and credits booked without a document
+    direct: list[Posting] = Field(default_factory=list)               # invoices paid straight from the bank, not through payables
     payments: list[Payment] = Field(default_factory=list)
     opening: list[OpenItem] = Field(default_factory=list)
     opening_paid: dict[str, list[Allocation]] = Field(default_factory=dict)   # opening item number -> payments
@@ -265,6 +268,7 @@ def build_payables(
     excluded: dict[str, str] | None = None,
     awaiting: list[tuple[str, str, Decimal, str]] | None = None,
     not_ours: dict[str, str] | None = None,
+    fixed_fee_vendors: list[str] | None = None,
 ) -> Payables:
     """Tie invoices, ledger and payments together for the month.
 
@@ -272,6 +276,8 @@ def build_payables(
     were logged in, so a late copy of an old invoice is not counted twice. ``excluded`` maps a
     document's hash to the controller's reason for leaving it out. ``awaiting`` lists ledger
     entries from earlier months still waiting for an invoice, as (vendor, entry, total, month).
+    ``fixed_fee_vendors`` are vendors billed the same amount every month (the contract vendors):
+    for them an equal amount says nothing about which month an invoice belongs to.
     """
     excluded = excluded or {}
     awaiting = awaiting or []
@@ -293,32 +299,63 @@ def build_payables(
 
     invoices = [doc for doc in docs if doc.kind in {"invoice", "credit_note"}]
     links = _link_documents(invoices, postings, adjustments)
+    paid_direct = _paid_straight_from_bank(invoices, links, ledger, profile, cleared)
 
     # ---- one record per document, and one per ledger posting that has no document
     used_postings: set[str] = set()
     for doc in invoices:
         posting = links.get(doc.file)
+        payment = None
+        if posting is None and doc.file in paid_direct:
+            posting, payment = paid_direct[doc.file]
         if posting:
             used_postings.add(posting.entry)
         record = _record_from(doc, posting, ledger, profile)
         why_not = _why_set_aside(doc, posting, ledger, known_numbers, record.key)
+        late_copy = record.key in known_numbers
+        same_every_month = _same_amount_every_month(doc, invoices, postings, fixed_fee_vendors or [])
         if doc.sha and doc.sha in excluded:
             why_not = f"Excluded by the controller: {excluded[doc.sha]}"
             if posting:
                 result.findings.append(_excluded_but_booked(doc, posting, record, ledger, profile, result))
         elif why_not:
-            why_not = _awaited(doc, record, why_not, awaiting, result)
+            # Not this month's by its date. It may be the invoice an earlier entry was waiting for
+            # (never a late copy of something already logged: that has an entry of its own).
+            if not late_copy:
+                why_not = _awaited(doc, why_not, awaiting, result, ledger)
         elif posting is None and doc.file in not_ours:
             why_not = not_ours[doc.file]
+        elif posting is None:
+            # Dated this month and not in this month's ledger. It is the paperwork for something
+            # booked and paid earlier only if it says so: a tradesman who writes the invoice weeks
+            # after the call-out names the day of the call-out. The amount alone is not enough.
+            why_not = _awaited(doc, "", awaiting, result, ledger)
         if why_not:
             record.counts_this_month, record.set_aside = False, why_not
             result.set_aside.append(record)
         else:
             result.records.append(record)
-        if posting and not why_not:
+        if posting and posting.direct and not why_not:
+            result.direct.append(posting)
+            record.payments.append(payment)
+            record.notes.append(f"Paid straight from the bank (ledger entry {posting.entry}); it did not go through accounts payable.")
+            result.findings.append(Finding(
+                rule="paid_without_payables", family="ledger", scope="document", severity="info",
+                identity=f"paid_without_payables:{record.key}",
+                title=(f"{record.vendor} {doc.number}: paid straight from the bank (ledger entry {posting.entry}, {fmt(posting.total)}), "
+                       "not entered through accounts payable"),
+                detail=("The invoice is on file and the entry agrees with it. It is counted in this month's spend "
+                        "and is not on the unpaid list."),
+                sources=[doc.ref(), posting.ref()],
+            ))
+        elif posting and not why_not:
             result.findings.extend(_compare_with_ledger(doc, posting, record, ledger, profile, result))
+            again = None if late_copy else _entered_again(doc, posting, record, awaiting, result, ledger, same_every_month)
+            if again is not None:
+                result.findings.append(again)
         elif not posting and not why_not:
-            result.findings.append(_not_in_ledger(doc, record, ledger, profile))
+            hint = _still_awaited(doc, awaiting, result, same_every_month)
+            result.findings.append(_not_in_ledger(doc, record, ledger, profile, hint))
 
     for posting in postings:
         if posting.entry in used_postings:
@@ -329,7 +366,7 @@ def build_payables(
             rule="no_invoice_on_file", family="ledger", scope="document",
             identity=f"no_invoice_on_file:{vendor_key(posting.payee)}:{posting.entry}",
             facts={"total": str(posting.total)}, amount=posting.total,
-            title=f"{posting.payee}: {fmt(posting.total)} is in the ledger ({posting.entry}) with no invoice on file",
+            title=f"{posting.payee}: {fmt(posting.total)} is in the ledger (entry {posting.entry}) with no invoice on file",
             detail=f"Ledger memo: \"{posting.memo}\". The amounts in the invoice log come from the ledger entry, not a document.",
             suggestion="Get the invoice from the vendor and add it to the month's folder. It will be matched automatically.",
             sources=[posting.ref()],
@@ -450,6 +487,8 @@ def _why_set_aside(doc: InvoiceDoc, posting: Posting | None, ledger: Ledger, kno
 def _excluded_but_booked(doc: InvoiceDoc, posting: Posting, record: InvoiceRecord, ledger: Ledger,
                          profile: Profile, result: Payables) -> Finding:
     """The controller excluded a document that is in the ledger: the entry should come out too."""
+    if posting.direct:
+        return _excluded_but_paid(doc, posting, record, ledger, profile)
     payables_name = account_label(ledger, profile.payables_account or "")
     tax_name = account_label(ledger, profile.tax_accounts[0]) if profile.tax_accounts else "Recoverable tax"
     lines = [(payables_name, posting.total, ZERO)] + [(leg.label, ZERO, leg.amount) for leg in posting.expense]
@@ -463,7 +502,7 @@ def _excluded_but_booked(doc: InvoiceDoc, posting: Posting, record: InvoiceRecor
         rule="excluded_but_in_ledger", family="ledger", scope="document",
         identity=f"excluded_but_in_ledger:{record.key}",
         facts={"total": str(posting.total)}, amount=posting.total,
-        title=f"{record.vendor} {doc.number} was excluded, but it is still in the ledger ({posting.entry}, {fmt(posting.total)})",
+        title=f"{record.vendor} {doc.number} was excluded, but it is still in the ledger (entry {posting.entry}, {fmt(posting.total)})",
         detail="It is left out of this month's spend. The ledger entry needs reversing so the books agree.",
         suggestion="Book the reversing entry.",
         entry=SuggestedEntry(date=ledger.period_end, memo=f"Reverse {doc.number}: excluded", lines=lines,
@@ -472,35 +511,250 @@ def _excluded_but_booked(doc: InvoiceDoc, posting: Posting, record: InvoiceRecor
     )
 
 
-def _awaited(doc: InvoiceDoc, record: InvoiceRecord, why_not: str, awaiting: list[tuple[str, str, Decimal, str]],
-             result: Payables) -> str:
-    """Is this late document the invoice an earlier ledger entry was waiting for? If so, say that instead."""
-    for vendor, entry, total, month in awaiting:
-        if not (same_vendor(vendor, doc.vendor) or payee_score(doc.vendor, vendor) >= 0.6):
+def _excluded_but_paid(doc: InvoiceDoc, posting: Posting, record: InvoiceRecord, ledger: Ledger, profile: Profile) -> Finding:
+    """The controller excluded a document whose entry paid it straight from the bank: the cost is booked and the money has gone.
+
+    Nothing was ever in accounts payable, so there is no payable to reverse. The cost comes
+    out of expense and sits as an amount due back from the vendor until it is refunded.
+    """
+    tax_name = account_label(ledger, profile.tax_accounts[0]) if profile.tax_accounts else "Recoverable tax"
+    lines = [(f"Refund due from {record.vendor} (account to choose)", posting.total, ZERO)]
+    lines += [(leg.label, ZERO, leg.amount) for leg in posting.expense]
+    if posting.tax:
+        lines.append((tax_name, ZERO, posting.tax))
+    return Finding(
+        rule="excluded_but_in_ledger", family="ledger", scope="document",
+        identity=f"excluded_but_in_ledger:{record.key}",
+        facts={"total": str(posting.total)}, amount=posting.total,
+        title=(f"{record.vendor} {doc.number} was excluded, but it was paid straight from the bank "
+               f"(ledger entry {posting.entry}, {fmt(posting.total)})"),
+        detail="It is left out of this month's spend. The cost is still in the ledger, and the money has left the bank.",
+        suggestion="Ask the vendor for a refund, and book the entry so the cost is out of expense until it arrives.",
+        entry=SuggestedEntry(date=ledger.period_end, memo=f"{doc.number}: excluded, refund due", lines=lines,
+                             reason="Document excluded by the controller; it had been paid straight from the bank."),
+        sources=[doc.ref(), posting.ref()],
+    )
+
+
+def _named(month: str) -> str:
+    """'2026-09' -> 'September 2026', for wording a person reads. Anything else is left as it is."""
+    try:
+        year, number = (int(part) for part in month.split("-"))
+        return month_label(dt.date(year, number, 1))
+    except (TypeError, ValueError):
+        return month
+
+
+def _waiting_for(doc: InvoiceDoc, awaiting: list[tuple[str, str, Decimal, str]],
+                 result: Payables) -> list[tuple[str, str, Decimal, str]]:
+    """Earlier ledger entries from this document's vendor that still have no invoice, an equal amount first.
+
+    One that an earlier document in this run has already answered is not offered again, so
+    two call-outs by the same plumber are matched to two invoices, not both to the first.
+    """
+    waiting = [
+        (vendor, entry, total, month) for vendor, entry, total, month in awaiting
+        if entry not in result.awaited_arrived
+        and (same_vendor(vendor, doc.vendor) or payee_score(doc.vendor, vendor) >= 0.6)
+    ]
+    return sorted(waiting, key=lambda item: item[2] != doc.total)
+
+
+def _says_it_is_for(doc: InvoiceDoc, month: str) -> bool:
+    """Does the document itself place its work in ``month`` ('2026-09')?
+
+    By the month its lines say they cover, or by a date written in one of them ('Emergency
+    call-out, September 9'). This is what ties an invoice written weeks later to the job
+    that was paid for on the day.
+    """
+    if doc.service_month is not None and month_key(doc.service_month) == month:
+        return True
+    year = doc.date.year if doc.date else None
+    for line in doc.lines:
+        named = parse_date(line.description, default_year=year, near=doc.date)
+        if named is not None and month_key(named) == month:
+            return True
+    return False
+
+
+def _same_amount_every_month(doc: InvoiceDoc, docs: list[InvoiceDoc], postings: list[Posting],
+                             fixed_fee_vendors: list[str]) -> bool:
+    """Is this a vendor whose invoices are for the same amount each time? Then an equal amount proves nothing.
+
+    Rent, cleaning, a lease, a software subscription: the contract vendors. And any vendor with
+    a second invoice or entry for exactly this amount in the month (a weekly linen service).
+    """
+    if any(same_vendor(doc.vendor, name) for name in fixed_fee_vendors):
+        return True
+    others = sum(1 for other in docs if other is not doc and other.total == doc.total and same_vendor(other.vendor, doc.vendor))
+    booked = sum(1 for posting in postings if posting.total == doc.total and same_vendor(posting.payee, doc.vendor))
+    return others >= 1 or booked >= 2
+
+
+def _awaited(doc: InvoiceDoc, why_not: str, awaiting: list[tuple[str, str, Decimal, str]], result: Payables,
+             ledger: Ledger) -> str:
+    """Is this document the invoice an earlier ledger entry was waiting for? If so, say that instead.
+
+    ``why_not`` is the reason it would otherwise be set aside ('' if it would be counted this
+    month). Something has to tie the document to the earlier entry besides the vendor: it is
+    dated before this month, or it says its work was done in the entry's month. An invoice
+    dated this month that merely has the same amount is this month's invoice: a cleaner or a
+    landlord bills the same amount every month.
+    """
+    old = doc.date is not None and doc.date < ledger.period_start
+    for vendor, entry, total, month in _waiting_for(doc, awaiting, result):
+        if not (old or _says_it_is_for(doc, month)):
             continue
-        result.awaited_arrived.append(entry)
+        sources = [doc.ref(), SourceRef(kind="ledger", locator=f"{entry} ({month})")]
         if doc.total == total:
+            result.awaited_arrived.append(entry)
+            dated = "" if old or doc.date is None else f" It is dated {doc.date:%b %d, %Y} and says its work was done in {_named(month)}."
             result.findings.append(Finding(
                 rule="awaited_invoice_arrived", family="ledger", scope="document", severity="info",
                 identity=f"awaited_invoice_arrived:{vendor_key(vendor)}:{entry}",
-                title=f"{vendor}: the invoice for ledger entry {entry} ({month}) has arrived and agrees ({fmt(total)})",
-                detail=f"{doc.file} matches what was booked and paid. It was already counted in {month}.",
-                sources=[doc.ref(), SourceRef(kind="ledger", locator=f"{entry} ({month})")],
+                title=f"{vendor}: the invoice for ledger entry {entry} ({_named(month)}) has arrived and agrees ({fmt(total)})",
+                detail=f"{doc.file} matches what was booked and paid. It was already counted in {_named(month)}.{dated}",
+                sources=sources,
             ))
-            return f"This is the invoice for ledger entry {entry}, booked in {month}. Already counted then."
+            return f"This is the invoice for ledger entry {entry}, booked in {_named(month)}. Already counted then."
+        if not old:
+            continue        # for that month, it says, but another amount and dated now: leave it as this month's
+        result.awaited_arrived.append(entry)
         result.findings.append(Finding(
             rule="awaited_invoice_differs", family="ledger", scope="document",
             identity=f"awaited_invoice_differs:{vendor_key(vendor)}:{entry}",
             facts={"booked": str(total), "invoice": str(doc.total)},
             amount=abs((doc.total or ZERO) - total),
             title=(f"{vendor}: the invoice that has now arrived totals {fmt(doc.total)}, but {fmt(total)} was booked "
-                   f"and paid in {month} ({entry})"),
-            detail=f"A difference of {fmt(abs((doc.total or ZERO) - total))}. The spend counted in {month} came from the ledger entry.",
+                   f"and paid in {_named(month)} (ledger entry {entry})"),
+            detail=f"A difference of {fmt(abs((doc.total or ZERO) - total))}. The spend counted in {_named(month)} came from the ledger entry.",
             suggestion="Ask the vendor for a refund or a further invoice, and correct the ledger for the difference.",
-            sources=[doc.ref(), SourceRef(kind="ledger", locator=f"{entry} ({month})")],
+            sources=sources,
         ))
-        return f"This is the invoice for ledger entry {entry}, booked in {month}; its total differs from what was booked."
+        return f"This is the invoice for ledger entry {entry}, booked in {_named(month)}; its total differs from what was booked."
     return why_not
+
+
+def _still_awaited(doc: InvoiceDoc, awaiting: list[tuple[str, str, Decimal, str]], result: Payables,
+                   same_every_month: bool) -> str:
+    """A word for the reader when an unentered invoice comes from a vendor with an earlier entry still waiting for one."""
+    for vendor, entry, total, month in _waiting_for(doc, awaiting, result):
+        if total == doc.total:
+            if same_every_month:
+                return ""       # the usual monthly amount: no reason to think it is last month's invoice
+            return (f"{vendor} also has exactly this amount, {fmt(total)}, booked and paid in {_named(month)} (ledger entry "
+                    f"{entry}) with no invoice on file. Nothing on this invoice says it is for that payment, so it is "
+                    "counted this month. If it is the paperwork for that payment, leave it out of this month with that "
+                    "as the reason: the cost was counted then.")
+        return (f"{vendor} also has {fmt(total)} booked and paid in {_named(month)} (ledger entry {entry}) with no invoice on "
+                "file. If this is that invoice, the amounts differ: leave it out of this month with that as the reason, "
+                "and settle the difference with the vendor.")
+    return ""
+
+
+def _entered_again(doc: InvoiceDoc, posting: Posting, record: InvoiceRecord, awaiting: list[tuple[str, str, Decimal, str]],
+                   result: Payables, ledger: Ledger, same_every_month: bool) -> Finding | None:
+    """This month's ledger books an invoice an earlier month's entry was still waiting for: the same cost, twice.
+
+    The usual way it happens: something is paid on the day and booked from the bank line; the
+    invoice turns up weeks later and is entered as if it were new. It is counted this month,
+    because the ledger books it here, and raised so one of the two entries can be reversed.
+
+    When the invoice is tied to the earlier entry (dated before this month, or it names that
+    month), it is that invoice, and the earlier entry stops waiting. When only the amount is
+    the same, the tool says it may be, and leaves both as they are for the controller to
+    decide. For a vendor billed the same amount every month it says nothing at all.
+    """
+    old = doc.date is not None and doc.date < ledger.period_start
+    for vendor, entry, total, month in _waiting_for(doc, awaiting, result):
+        if total != doc.total:
+            break
+        sources = [doc.ref(), posting.ref(), SourceRef(kind="ledger", locator=f"{entry} ({month})")]
+        if old or _says_it_is_for(doc, month):
+            result.awaited_arrived.append(entry)
+            return Finding(
+                rule="booked_in_two_months", family="ledger", scope="document",
+                identity=f"booked_in_two_months:{vendor_key(vendor)}:{entry}",
+                facts={"total": str(total), "entry": posting.entry}, amount=abs(record.spend or total),
+                title=(f"{record.vendor} {doc.number}: entered this month (ledger entry {posting.entry}), but {fmt(total)} was "
+                       f"already booked and paid in {_named(month)} (ledger entry {entry}) while its invoice was awaited"),
+                detail=("The invoice that has now arrived is for exactly that amount, so this looks like one cost entered "
+                        f"twice. It is in this month's spend because the ledger books it here, and it was in {_named(month)}'s."),
+                suggestion=(f"If it is the same job, reverse ledger entry {posting.entry} and leave this document out of the "
+                            "month, giving that as the reason. If it is a second job, mark this Resolved."),
+                sources=sources,
+            )
+        if same_every_month:
+            return None
+        return Finding(
+            rule="may_be_booked_twice", family="ledger", scope="document",
+            identity=f"may_be_booked_twice:{vendor_key(vendor)}:{entry}",
+            facts={"total": str(total), "entry": posting.entry}, amount=abs(record.spend or total),
+            title=(f"{record.vendor} {doc.number}: entered this month (ledger entry {posting.entry}) for exactly the {fmt(total)} "
+                   f"booked and paid in {_named(month)} (ledger entry {entry}) with no invoice on file; it may be the same cost twice"),
+            detail=("Only the amount connects the two, so nothing has been changed: this invoice is counted this month, "
+                    f"and the {_named(month)} entry is still waiting for its invoice."),
+            suggestion=(f"If it is the same job, reverse ledger entry {posting.entry}, leave this document out of the month "
+                        f"giving that as the reason, and mark the {_named(month)} item Resolved. If it is a separate job, "
+                        "mark this Resolved."),
+            sources=sources,
+        )
+    return None
+
+
+def _paid_straight_from_bank(docs: list[InvoiceDoc], links: dict[str, Posting], ledger: Ledger, profile: Profile,
+                             cleared: dict[str, Cleared]) -> dict[str, tuple[Posting, Allocation]]:
+    """Invoices the ledger never put through accounts payable: one entry debits the expense and credits the bank.
+
+    Without this an invoice paid at the counter would be reported as missing from the ledger,
+    with a suggested entry that would book the cost a second time, and would sit on the unpaid
+    list for ever. An entry is taken to be an invoice's only when it pays exactly the invoice's
+    total, and either names the invoice number or is to the same payee within a few weeks of
+    the invoice date; and only when just one entry fits.
+    """
+    payables = profile.payables_account
+    candidates: list[tuple[Posting, list[LedgerLine]]] = []
+    for entry, lines in ledger.by_entry().items():
+        if any(line.account == payables for line in lines):
+            continue
+        bank_legs = [line for line in lines if line.account in profile.bank_accounts]
+        tax_legs = [line for line in lines if line.account in profile.tax_accounts]
+        rest = [line for line in lines if line not in bank_legs and line not in tax_legs]
+        paid = sum((line.credit - line.debit for line in bank_legs), ZERO)
+        if not bank_legs or not rest or paid <= ZERO or sum((line.amount for line in rest + tax_legs), ZERO) != paid:
+            continue
+        first = bank_legs[0]
+        memo = first.memo or rest[0].memo
+        candidates.append((Posting(
+            entry=entry, date=first.date, payee=first.payee or rest[0].payee, memo=memo, numbers=numbers_in(memo),
+            total=paid, tax=sum((line.amount for line in tax_legs), ZERO), direct=True,
+            expense=[ExpenseLeg(account=line.account, name=line.account_name, amount=line.amount) for line in rest],
+        ), bank_legs))
+
+    found: dict[str, tuple[Posting, Allocation]] = {}
+    taken: set[str] = set()
+    for doc in docs:
+        if doc.file in links or doc.kind != "invoice" or doc.total is None or doc.total <= ZERO:
+            continue
+        free = [(posting, legs) for posting, legs in candidates if posting.entry not in taken and posting.total == doc.total]
+        number = norm_number(doc.number)
+        options = [(posting, legs) for posting, legs in free
+                   if number and number in {norm_number(n) for n in posting.numbers}]
+        if not options and doc.date is not None:
+            options = [(posting, legs) for posting, legs in free
+                       if -5 <= (posting.date - doc.date).days <= 45
+                       and (same_vendor(doc.vendor, posting.payee) or payee_score(doc.vendor, posting.payee) >= 0.5)]
+        if len(options) != 1:
+            continue
+        posting, legs = options[0]
+        taken.add(posting.entry)
+        allocation = Allocation(payment_entry=posting.entry, amount=posting.total, ledger_date=posting.date,
+                                paid_from=account_label(ledger, legs[0].account))
+        on_bank = next((cleared[leg.id] for leg in legs if leg.id in cleared), None)
+        if on_bank is not None:
+            allocation.how, allocation.bank_date = on_bank.how, on_bank.date
+        found[doc.file] = (posting, allocation)
+    return found
 
 
 def _compare_with_ledger(doc: InvoiceDoc, posting: Posting, record: InvoiceRecord, ledger: Ledger,
@@ -546,7 +800,7 @@ def _compare_with_ledger(doc: InvoiceDoc, posting: Posting, record: InvoiceRecor
     return findings
 
 
-def _not_in_ledger(doc: InvoiceDoc, record: InvoiceRecord, ledger: Ledger, profile: Profile) -> Finding:
+def _not_in_ledger(doc: InvoiceDoc, record: InvoiceRecord, ledger: Ledger, profile: Profile, hint: str = "") -> Finding:
     expense = record.gl_accounts[0] if record.gl_accounts else "Expense (account to choose)"
     lines = [(expense, doc.spend or ZERO, ZERO)]
     if doc.recoverable_tax:
@@ -559,7 +813,7 @@ def _not_in_ledger(doc: InvoiceDoc, record: InvoiceRecord, ledger: Ledger, profi
         identity=f"invoice_not_in_ledger:{record.key}",
         facts={"total": str(doc.total)}, amount=abs(doc.total) if doc.total is not None else None,
         title=f"{record.vendor} {doc.number}: this {'credit note' if doc.kind == 'credit_note' else 'invoice'} for {fmt(doc.total)} is not in the ledger",
-        detail=f"Dated {doc.date:%b %d, %Y}." if doc.date else "",
+        detail=" ".join(part for part in (f"Dated {doc.date:%b %d, %Y}." if doc.date else "", hint) if part),
         suggestion="Enter it, or exclude it with a reason if it should not be here.",
         entry=SuggestedEntry(date=doc.date or ledger.period_end, memo=f"Invoice {doc.number}", lines=lines,
                              reason="Invoice on file, not in the ledger."),
@@ -577,7 +831,7 @@ def _apply_adjustment(adjustment: Posting, result: Payables, carried: list[OpenC
             result.findings.append(Finding(
                 rule="correction_booked", family="ledger", scope="document", severity="info",
                 identity=f"correction_booked:{correction.key}",
-                title=f"The correction for {correction.description.split(':')[0]} has been booked ({adjustment.entry})",
+                title=f"The correction for {correction.description.split(':')[0]} has been booked (ledger entry {adjustment.entry})",
                 detail=f"Entry {adjustment.entry}, {fmt(-adjustment.total)}: \"{adjustment.memo}\". It belongs to an earlier month and is not this month's spend.",
                 sources=[adjustment.ref()],
             ))
@@ -586,7 +840,7 @@ def _apply_adjustment(adjustment: Posting, result: Payables, carried: list[OpenC
         rule="payables_reduced_without_document", family="ledger", scope="document",
         identity=f"payables_reduced_without_document:{adjustment.entry}",
         facts={"total": str(adjustment.total)}, amount=abs(adjustment.total),
-        title=f"{adjustment.payee}: payables were reduced by {fmt(-adjustment.total)} ({adjustment.entry}) with no credit note on file",
+        title=f"{adjustment.payee}: payables were reduced by {fmt(-adjustment.total)} (ledger entry {adjustment.entry}) with no credit note on file",
         detail=f"Ledger memo: \"{adjustment.memo}\".",
         suggestion="Add the vendor's credit note to the folder, or note what this entry corrects.",
         sources=[adjustment.ref()],
@@ -604,7 +858,7 @@ def _duplicate_postings(postings: list[Posting], result: Payables) -> None:
                     rule="entered_twice", family="ledger", scope="document",
                     identity=f"entered_twice:{key[0]}:{key[1]}",
                     facts={"entries": f"{first.entry},{posting.entry}"}, amount=posting.total,
-                    title=f"{posting.payee} {number}: entered in the ledger twice ({first.entry} and {posting.entry})",
+                    title=f"{posting.payee} {number}: entered in the ledger twice (entries {first.entry} and {posting.entry})",
                     detail=f"{fmt(first.total)} and {fmt(posting.total)}.",
                     suggestion="Reverse one of the two entries.",
                     sources=[first.ref(), posting.ref()],
@@ -621,7 +875,8 @@ class _Target:
     def __init__(self, vendor: str, number: str, total: Decimal, record: InvoiceRecord | None, item: OpenItem | None):
         self.vendor, self.number, self.total = vendor, number, total
         self.record, self.item = record, item
-        self.paid = ZERO
+        # An invoice paid straight from the bank arrives here already paid.
+        self.paid = record.paid if record is not None else ZERO
 
     @property
     def outstanding(self) -> Decimal:
@@ -660,9 +915,15 @@ def _allocate_payments(result: Payables, payments: list[Payment], opening: list[
             same_payee = [t for t in targets if t.outstanding != ZERO
                           and (same_vendor(t.vendor, payment.payee) or payee_score(payment.payee, t.vendor) >= 0.6)]
             exact = [t for t in same_payee if t.outstanding == remaining]
+            together = _adding_up_to(same_payee, remaining) if not exact else []
             if len(exact) >= 1:
                 chosen = [(exact[0], remaining)]
                 note = "The payment's memo names no invoice; matched by payee and amount."
+            elif together:
+                # Several of the vendor's open items, a credit note among them perhaps, come to exactly this payment.
+                chosen = [(t, t.outstanding) for t in together]
+                note = ("The payment's memo names no invoice; it equals these of the vendor's open items together: "
+                        + ", ".join(t.number or "unnumbered" for t in together) + ".")
             elif same_payee:
                 for target in sorted(same_payee, key=lambda t: (t.record.date if t.record and t.record.date else dt.date.min)):
                     part = min(target.outstanding, remaining)
@@ -697,7 +958,7 @@ def _allocate_payments(result: Payables, payments: list[Payment], opening: list[
                 rule="payment_without_invoice", family="payments", scope="document",
                 identity=f"payment_without_invoice:{payment.entry}",
                 facts={"amount": str(payment.amount)}, amount=payment.unallocated,
-                title=f"{payment.payee}: payment of {fmt(payment.amount)} ({payment.entry}) does not match any unpaid invoice",
+                title=f"{payment.payee}: payment of {fmt(payment.amount)} (ledger entry {payment.entry}) does not match any unpaid invoice",
                 detail=f"Ledger memo: \"{payment.memo}\". {fmt(payment.unallocated)} could not be applied.",
                 suggestion="Check for a duplicate payment, a payment on account, or a missing invoice.",
                 sources=[payment.ref()],
@@ -716,18 +977,39 @@ def _allocate_payments(result: Payables, payments: list[Payment], opening: list[
             result.closing.append(target.item.model_copy(update={"total": target.outstanding}))
 
 
+def _adding_up_to(targets: list[_Target], amount: Decimal, largest: int = 5, most: int = 14) -> list[_Target]:
+    """The one set of a vendor's open items (invoices and credit notes) that comes to exactly ``amount``.
+
+    Empty when no set does, or when more than one does: then nothing says which the payment
+    was for, and the oldest-first rule is the honest fallback. Sets are kept small, as real
+    remittances are, which also keeps the search short.
+    """
+    if not 2 <= len(targets) <= most:
+        return []
+    from itertools import combinations
+
+    fits: list[tuple[_Target, ...]] = []
+    for size in range(2, min(largest, len(targets)) + 1):
+        for group in combinations(targets, size):
+            if sum((t.outstanding for t in group), ZERO) == amount:
+                fits.append(group)
+                if len(fits) > 1:
+                    return []
+    return list(fits[0]) if fits else []
+
+
 def _payment_differs(payment: Payment, named: list[_Target], owed: Decimal) -> Finding:
     difference = payment.amount - owed
     names = " and ".join(t.number for t in named)
     already = [t for t in named if t.outstanding <= 0 and t.total > 0]
     if already and difference > 0:
-        title = f"{payment.payee}: payment of {fmt(payment.amount)} ({payment.entry}) is for {names}, already paid in full"
+        title = f"{payment.payee}: payment of {fmt(payment.amount)} (ledger entry {payment.entry}) is for {names}, already paid in full"
         suggestion = "This looks like a duplicate payment. Ask the vendor for a refund or a credit."
     elif difference < 0:
-        title = f"{payment.payee}: payment of {fmt(payment.amount)} ({payment.entry}) is {fmt(-difference)} short of {names}"
+        title = f"{payment.payee}: payment of {fmt(payment.amount)} (ledger entry {payment.entry}) is {fmt(-difference)} short of {names}"
         suggestion = "Confirm whether a discount or credit was agreed; otherwise the balance is still owed."
     else:
-        title = f"{payment.payee}: payment of {fmt(payment.amount)} ({payment.entry}) is {fmt(difference)} more than {names}"
+        title = f"{payment.payee}: payment of {fmt(payment.amount)} (ledger entry {payment.entry}) is {fmt(difference)} more than {names}"
         suggestion = "Confirm what the extra amount paid for; ask for a refund or credit if it was an overpayment."
     return Finding(
         rule="payment_differs", family="payments", scope="document",

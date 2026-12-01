@@ -32,7 +32,10 @@ class SourceRef(BaseModel):
 
     def label(self) -> str:
         if self.kind == "ledger":
-            return f"Ledger {self.locator}" if self.locator else "Ledger"
+            if not self.locator:
+                return "Ledger"
+            # "Ledger entry JE-4136": a reader who does not keep the books may not know what JE means.
+            return f"Ledger {self.locator}" if self.locator.lower().startswith("account") else f"Ledger entry {self.locator}"
         if self.kind == "bank":
             where = f", page {self.page}" if self.page else ""
             return f"Bank statement {self.file or ''}{where}: {self.locator or ''}".strip(": ").strip()
@@ -266,6 +269,8 @@ class ContractTerm(BaseModel):
     label: str = "Original agreement"    # or "Amendment No. 1"
     signed_on: dt.date | None = None
     page: int | None = None
+    file: str | None = None              # set when the term came from a file of its own (an amendment sent separately)
+    note: str = ""                       # for a term held back: what the reader said about its signing
 
 
 class Contract(BaseModel):
@@ -276,6 +281,9 @@ class Contract(BaseModel):
     customer: str = ""
     covers: str = ""                     # what the contract is for, in a line
     terms: list[ContractTerm] = Field(default_factory=list)
+    # Price changes that are on paper but not shown to be signed by both parties: a draft, or an
+    # amendment one side has signed. Never applied; raised every month until a signed copy arrives.
+    unsigned: list[ContractTerm] = Field(default_factory=list)
     change_rule: str = ""                # how the price may change, as the contract puts it
     needs_written_amendment: bool = False
     included_items: list[str] = Field(default_factory=list)   # things included at no extra charge
@@ -292,8 +300,8 @@ class Contract(BaseModel):
         return max(in_force, key=lambda term: term.effective) if in_force else None
 
     def ref(self, term: ContractTerm | None = None) -> SourceRef:
-        return SourceRef(kind="file", file=self.file, page=term.page if term else 1,
-                         locator=term.label if term else None)
+        return SourceRef(kind="file", file=(term.file if term and term.file else self.file),
+                         page=term.page if term else 1, locator=term.label if term else None)
 
 
 # --------------------------------------------------------------------------- matching

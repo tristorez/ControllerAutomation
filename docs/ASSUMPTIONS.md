@@ -1,7 +1,7 @@
 # Assumptions
 
 Where the files or the brief did not settle a question, I made the call below and kept going.
-Each one says what would change it. Questions marked **Ask Dana** are in the email to her.
+Each one says what would change it. Questions marked **Ask Dana** are the ones to put to her.
 
 ## About the numbers on the report
 
@@ -49,7 +49,8 @@ Each one says what would change it. Questions marked **Ask Dana** are in the ema
 13. **The 65,000 sweep to head office** is matched to its ledger entry like any transfer. The
     head office account itself is outside this clinic's reconciliation.
 14. **The scanned payroll statement** is read by OCR and proven by its own running balance and
-    totals. It is not also sent for an AI reading; invoices and contracts are.
+    totals. It is sent for an AI reading only if that proof fails, which in September it did
+    not; scanned invoices and contracts always are.
 
 ## About how the tool is used
 
@@ -87,4 +88,19 @@ Each one says what would change it. Questions marked **Ask Dana** are in the ema
     had open items, the tool has nothing to carry them from. It shows the opening difference
     and points at the entries that would explain it. From the second month it carries open
     items itself. September at Lakeshore had none, because August was fully reconciled.
-
+25. **A price change counts only when both parties have signed it.** All five contracts say
+    their price changes only by a signed amendment. An amendment that is unsigned, or signed
+    by one side only, is not applied: the price in force stays where it was, and the
+    amendment is raised every month until a signed copy is in the folder. A signed one
+    applies from its own date, even if that is earlier than the month it arrives in, and
+    the earlier months are restated. One limit: the AI reader is asked for signed
+    amendments only, so on a computer with no text recognition of its own, an unsigned
+    amendment that is a scan is not seen at all. The price stays where it was either way.
+26. **A late invoice is matched to an earlier entry only when something ties it there.** When
+    the plumbing invoice arrives it is matched to September's entry, and not counted again,
+    if it is dated before the month it arrives in or if it names the day of the job. The
+    same amount is not enough by itself: rent, cleaning and the lease are the same amount
+    every month. An invoice dated in the month it arrives, with nothing on it about the
+    earlier job, is counted in that month, the tool points out that the amount is the same,
+    and Dana decides. If a late invoice has also been entered in the ledger again, the tool
+    says the cost is now in two months.

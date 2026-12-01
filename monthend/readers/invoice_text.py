@@ -11,11 +11,11 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from ..dates import in_month_of, parse_date
 from ..models import InvoiceDoc, InvoiceLine, TaxLine
-from ..money import ZERO, is_printed_amount, parse_money, percent_of
+from ..money import CENT, ZERO, is_printed_amount, parse_money, percent_of
 from .words import Page, Word
 
 # Rows that are headings, not a vendor's name.
@@ -359,10 +359,12 @@ def check_invoice(doc: InvoiceDoc) -> list[str]:
 
     for line in doc.lines:
         if line.quantity is not None and line.unit_price is not None and line.amount is not None:
-            expected = (line.quantity * line.unit_price).quantize(Decimal("0.01"))
-            if abs(abs(expected) - abs(line.amount)) > Decimal("0.01"):
+            # Half-up, as invoices round, and with the unit price to every decimal printed
+            # (a kilowatt-hour at 0.1212), so a correct line is never called wrong by a cent.
+            expected = (line.quantity * line.unit_price).quantize(CENT, rounding=ROUND_HALF_UP)
+            if abs(abs(expected) - abs(line.amount)) > CENT:
                 problems.append(
-                    f"Line '{line.description}': {line.quantity} x {line.unit_price:,.2f} is {expected:,.2f}, not {line.amount:,.2f}."
+                    f"Line '{line.description}': {line.quantity:,} x {line.unit_price:,} is {expected:,.2f}, not {line.amount:,.2f}."
                 )
     if doc.lines_total is not None and doc.subtotal is not None and doc.lines_total != doc.subtotal:
         problems.append(f"The line items add up to {doc.lines_total:,.2f} but the subtotal reads {doc.subtotal:,.2f}.")

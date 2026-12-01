@@ -31,3 +31,34 @@ jobs:
         env:
           MONTHEND_OCR: rapidocr
           PYTHONUTF8: "1"
+      # The launchers themselves, last because they reinstall without the test tools: double-click
+      # is all Dana does, so each system starts the tool the way she would and waits for it to answer.
+      - name: Start the tool with the Windows launcher
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $launcher = Start-Process -FilePath "cmd.exe" -ArgumentList "/c", "Start.cmd" -PassThru -RedirectStandardOutput start.log -RedirectStandardError start.err
+          $up = $false
+          foreach ($try in 1..150) {
+            Start-Sleep -Seconds 2
+            try {
+              if ((Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "http://127.0.0.1:8501/_stcore/health").StatusCode -eq 200) { $up = $true; break }
+            } catch { }
+          }
+          taskkill /PID $launcher.Id /T /F | Out-Null
+          Get-Content start.log -Tail 30
+          if (-not $up) { Get-Content start.err -Tail 30; exit 1 }
+      - name: Start the tool with the Mac launcher
+        if: runner.os == 'macOS'
+        run: |
+          ./Start.command > start.log 2>&1 &
+          launcher=$!
+          up=0
+          for try in $(seq 1 150); do
+            sleep 2
+            if curl -fsS --max-time 2 http://127.0.0.1:8501/_stcore/health > /dev/null 2>&1; then up=1; break; fi
+          done
+          pkill -f "streamlit run app/ui.py" || true
+          kill "$launcher" 2>/dev/null || true
+          tail -30 start.log
+          test "$up" = 1

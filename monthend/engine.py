@@ -19,8 +19,10 @@ from .dates import month_key, month_label
 from .intake import Inventory, Item, take_inventory
 from .memory import Awaiting, ClinicMemory, LocalStore, Snapshot, apply_decisions, clinics_in, memos_for
 from .models import BankStatement, Contract, Finding, Ledger, SourceRef
+from .money import ZERO
 from .names import same_vendor, vendor_key
 from .profile import Profile, VendorInfo, build_profile
+from .readers.ai import PROMPT_VERSION, AIReader
 from .readers.ladder import read_documents
 from .readers.ledger import read_ledger
 from .readers.statement import read_statement
@@ -144,7 +146,8 @@ def run_month(source: Path | str, settings: Settings, progress: Progress | None 
         ))
 
     progress("Reconciling the bank accounts", 0, 1, "")
-    statements = _read_statements(inventory, ledger, result)
+    second = _SecondReader(settings, cache)
+    statements = _read_statements(inventory, ledger, result, second, progress)
     result.accounts = _reconcile(statements, ledger, profile, result, previous)
     for account in result.accounts:
         result.findings.extend(account.findings)
@@ -160,11 +163,15 @@ def run_month(source: Path | str, settings: Settings, progress: Progress | None 
         workbook = _workbook_from_memory(memory, profile, ledger, result)
     readings = read_documents(inventory, settings, cache, customer=ledger.entity, progress=progress)
     result.findings.extend(readings.findings)
-    result.ai_calls, result.ai_from_saved, result.ai_cost = readings.ai_calls, readings.ai_from_cache, readings.ai_cost
-    result.ai_notes = readings.ai_failures
+    result.ai_calls = readings.ai_calls + second.ai.calls
+    result.ai_from_saved = readings.ai_from_cache + second.from_saved
+    result.ai_cost = (None if readings.ai_cost is None or second.ai.cost is None
+                      else round(readings.ai_cost + second.ai.cost, 4))
+    result.ai_notes = second.ai.failures + readings.ai_failures
     result.documents, duplicate_findings = split_duplicates(readings.documents)
     result.findings.extend(duplicate_findings)
     result.contracts = _merge_contracts(readings.contracts, memory.load_contracts(), result)
+    _unsigned_amendment_findings(result.contracts, result)
     # Cover emails are shown beside the results for reference. Nothing in them changes a figure.
     result.cover_notes = [(item.name, item.text) for item in inventory.of("cover_note")]
 
@@ -177,13 +184,20 @@ def run_month(source: Path | str, settings: Settings, progress: Progress | None 
         excluded={sha: decision.note for sha, decision in exclusions.items()},
         awaiting=[(a.vendor, a.entry, a.total, a.month) for a in previous.awaiting] if previous else None,
         not_ours=documents_for_other_clinics(result.documents, profile),
+        fixed_fee_vendors=[contract.vendor for contract in result.contracts if contract.vendor],
     )
     result.findings.extend(result.payables.findings)
 
     progress("Checking contracts and building the report", 0, 1, "")
+    paid_on_earlier = [
+        (item.vendor, item.number, sum((a.amount for a in result.payables.opening_paid.get(item.number, [])
+                                        if ledger.period_start <= a.ledger_date <= ledger.period_end), ZERO))
+        for item in result.payables.opening
+    ]
     contract_rows, contract_findings, result.contract_history = check_contracts(
         result.contracts, result.payables.records, workbook, ledger.period_start, ledger.period_end,
-        history=previous.contract_history if previous else None)
+        history=previous.contract_history if previous else None,
+        paid_on_earlier=[paid for paid in paid_on_earlier if paid[2]])
     result.findings.extend(contract_findings)
     result.findings.extend(key_date_findings(result.contracts, ledger.period_end))
     payroll, result.payroll_deductions = payroll_findings(
@@ -274,18 +288,133 @@ def _read_the_ledger(inventory: Inventory, result: MonthResult) -> Ledger:
     return ledger
 
 
-def _read_statements(inventory: Inventory, ledger: Ledger, result: MonthResult) -> list[BankStatement]:
+class _SecondReader:
+    """The AI reader for statements, with the place its answers are kept and a count of those reused."""
+
+    def __init__(self, settings: Settings, cache: ReadingCache):
+        self.ai = AIReader(settings)
+        self.cache = cache
+        self.kept_as = f"ai-statement-{settings.model}"
+        self.from_saved = 0
+
+    def read(self, item: Item, default_year: int) -> BankStatement | None:
+        saved = self.cache.get(item.sha, self.kept_as, PROMPT_VERSION) if item.sha else None
+        if saved is not None:
+            self.from_saved += 1
+            return BankStatement.model_validate(saved).model_copy(update={"file": item.name})
+        if not self.ai.enabled:
+            return None
+        try:
+            reading = self.ai.read_statement(item.path, item.name, default_year=default_year)
+        except Exception:
+            reading = None
+        if reading is not None and item.sha:
+            self.cache.put(item.sha, self.kept_as, PROMPT_VERSION, reading.model_dump(mode="json"))
+        return reading
+
+
+def _explained_by_a_missing_page(statement: BankStatement, gap) -> bool:
+    """Is this break in the running balance where a page is missing from the file?
+
+    A page that is in the file but gave no lines (a scanned page that could not be read) is
+    not a missing page: that break is a fault in the reading.
+    """
+    missing = statement.missing_pages
+    if gap.missing_pages:
+        return all(page in missing for page in gap.missing_pages)
+    pages = [line.page for line in statement.lines if line.page]
+    if not missing or not pages:
+        return False
+    if gap.after_seq is None:           # the break before the closing balance: the last pages are missing
+        return any(page > max(pages) for page in missing)
+    if gap.before_seq is None:          # the break after the opening balance: the first pages are missing
+        return any(page < min(pages) for page in missing)
+    return False
+
+
+def _does_not_add_up(statement: BankStatement | None) -> str:
+    """Why a statement's own figures do not prove the reading of it, in a few words; '' when they do.
+
+    A page missing from the file is not a fault in the reading (no second reading can supply
+    it), so a statement that is short only where its pages are missing counts as proven. A
+    break anywhere else is a fault in the reading, missing page or not.
+    """
+    if statement is None or not statement.lines:
+        return "no transaction lines could be read"
+    elsewhere = [gap for gap in statement.gaps if not _explained_by_a_missing_page(statement, gap)]
+    if elsewhere:
+        return "the running balance does not follow from one line to the next"
+    if statement.missing_pages:
+        return ""
+    if statement.opening is None or statement.closing is None:
+        return "the opening or the closing balance could not be read"
+    if statement.stated_withdrawals is not None and statement.stated_deposits is not None and (
+            statement.withdrawals != statement.stated_withdrawals or statement.deposits != statement.stated_deposits):
+        return "the lines do not add up to the statement's own totals"
+    return ""
+
+
+def _second_reading(item: Item, local: BankStatement | None, why: str, second: _SecondReader, ledger: Ledger,
+                    result: MonthResult, progress: Progress) -> BankStatement | None:
+    """The local reading of a statement did not add up: ask the AI reader, and keep whichever reading is proven.
+
+    The AI reading is held to the same proof (every line against the running balance, the
+    lines against the statement's totals). It is used only if it passes; otherwise the local
+    reading stands, with everything that is wrong with it reported as before.
+    """
+    progress("Reconciling the bank accounts", 0, 1, f"second reading of {item.name}")
+    reading = second.read(item, ledger.period_end.year)
+    if reading is None:
+        return local
+    still = _does_not_add_up(reading)
+    name = f"{reading.label} {reading.account}".strip() or item.name
+    if not still:
+        result.findings.append(Finding(
+            rule="statement_read_by_ai", family="inputs", scope="month", severity="info",
+            identity=f"statement_read_by_ai:{reading.account or item.sha[:16]}:{reading.period_end}",
+            title=(f"{name}: read by AI, because " + ("it could not be read on this computer" if local is None or not local.lines
+                                                      else "the reading made on this computer did not add up")),
+            detail=(f"On this computer ({item.read_by or 'no local reading'}): {why}. "
+                    + ("The AI reading follows the running balance on every line it has, and was used. Pages are missing "
+                       "from the file itself, which is reported as for any statement."
+                       if reading.gaps or reading.missing_pages else
+                       "The AI reading follows the running balance on every line and agrees with the statement's own "
+                       "totals, so it was used.")),
+            sources=[SourceRef(kind="file", file=item.name)],
+        ))
+        return reading
+    if local is None or not local.lines:
+        return reading          # the only reading there is; what is wrong with it is reported like any statement's
+    result.findings.append(Finding(
+        rule="statement_second_reading", family="inputs", scope="month", severity="info",
+        identity=f"statement_second_reading:{local.account or item.sha[:16]}:{local.period_end}",
+        title=f"{f'{local.label} {local.account}'.strip() or item.name}: a second reading by AI did not add up either",
+        detail=f"On this computer: {why}. By AI: {still}. The reading made on this computer was used.",
+        suggestion="Check the statement by eye, or add a clearer copy to the month's files.",
+        sources=[SourceRef(kind="file", file=item.name)],
+    ))
+    return local
+
+
+def _read_statements(inventory: Inventory, ledger: Ledger, result: MonthResult,
+                     second: _SecondReader | None = None, progress: Progress = _quiet) -> list[BankStatement]:
     read: list[BankStatement] = []
     other_month: list[tuple[BankStatement, str]] = []
     for item in inventory.of("statement"):
+        statement, trouble = None, ""
         try:
             statement = read_statement(item.pages, item.name, item.read_by, default_year=ledger.period_end.year)
         except Exception as error:
+            trouble = str(error)
+        why = _does_not_add_up(statement)
+        if why and second is not None:
+            statement = _second_reading(item, statement, why, second, ledger, result, progress)
+        if statement is None:
             result.findings.append(Finding(
                 rule="statement_unreadable", family="inputs", scope="month",
                 identity=f"statement_unreadable:{item.sha[:16] or item.name}",
                 title=f"A bank statement could not be read: {item.name}",
-                detail=str(error), sources=[SourceRef(kind="file", file=item.name)],
+                detail=trouble or item.note, sources=[SourceRef(kind="file", file=item.name)],
             ))
             continue
         # A statement for another month is set aside, not reconciled against this month's ledger.
@@ -427,7 +556,7 @@ def _read_workbook(inventory: Inventory, ledger: Ledger, result: MonthResult) ->
 _SELF_CLEARING = {
     "bank_only", "bank_item_still_unbooked", "in_transit", "ledger_not_on_bank", "ledger_item_still_outstanding",
     "bank_amount_differs", "above_contract", "below_contract", "contract_caught_up", "contract_not_on_file",
-    "invoice_overdue", "contract_tab_out_of_date",
+    "invoice_overdue", "contract_tab_out_of_date", "amendment_not_signed",
 }
 
 
@@ -558,18 +687,151 @@ def _workbook_from_memory(memory: ClinicMemory, profile: Profile, ledger: Ledger
     return workbook
 
 
+_ORIGINAL = "Original agreement"
+
+
+def _has_original(contract: Contract) -> bool:
+    return any(term.label == _ORIGINAL for term in contract.terms)
+
+
+def _price(term) -> tuple:
+    return (term.amount, term.effective)
+
+
+def _with_terms_of(base: Contract, extra: Contract) -> Contract:
+    """``base`` with the price terms of ``extra`` added: an amendment that came as a file of its own joins its contract.
+
+    Each added term keeps the name of the file it came from, so its source on the report points
+    at the amendment, not at the agreement. An amendment read alone has no original agreement
+    to read, so complaints about that are dropped; anything else wrong with it is kept.
+    """
+    joined = base.model_copy(deep=True)
+    have = {_price(term) for term in joined.terms}
+    for term in extra.terms:
+        if _price(term) not in have:
+            joined.terms.append(term.model_copy(update={"file": term.file or extra.file}))
+            have.add(_price(term))
+    # A price change now signed is no longer waiting for a signature; one still unsigned waits on.
+    waiting = joined.unsigned + [term.model_copy(update={"file": term.file or extra.file}) for term in extra.unsigned]
+    joined.unsigned = []
+    for term in waiting:
+        if _price(term) not in have and _price(term) not in {_price(held) for held in joined.unsigned}:
+            joined.unsigned.append(term)
+    expected = ("original monthly amount", "no monthly amount could be read", "original agreement")
+    joined.problems = list(joined.problems) + [
+        f"{extra.file}: {problem}" for problem in extra.problems if not any(words in problem.lower() for words in expected)
+    ]
+    joined.included_items = joined.included_items or extra.included_items
+    joined.change_rule = joined.change_rule or extra.change_rule
+    joined.needs_written_amendment = joined.needs_written_amendment or extra.needs_written_amendment
+    return joined
+
+
+def _one_contract_per_vendor(read_now: list[Contract]) -> list[Contract]:
+    """Several files about one vendor's contract (the agreement, and an amendment sent separately) are one contract."""
+    groups: list[list[Contract]] = []
+    for contract in read_now:
+        group = next((g for g in groups if contract.vendor and same_vendor(g[0].vendor, contract.vendor)), None)
+        if group is None:
+            groups.append([contract])
+        else:
+            group.append(contract)
+    combined: list[Contract] = []
+    for group in groups:
+        whole = next((contract for contract in group if _has_original(contract)), group[0])
+        for other in group:
+            if other is not whole:
+                whole = _with_terms_of(whole, other)
+        combined.append(whole)
+    return combined
+
+
+def _hold_unsigned_amendments(contract: Contract) -> None:
+    """A price change counts only once it is signed, where the contract says so.
+
+    An amendment that shows no signing date is moved off the contract's prices to its list of
+    unsigned changes, so a paper nobody has signed can never quietly clear an invoice that is
+    above the contract. All five of September's contracts require a signed amendment, and both
+    amendments on file then carried their signing dates.
+    """
+    if not contract.needs_written_amendment:
+        return
+    for term in [term for term in contract.terms if term.label != _ORIGINAL and term.signed_on is None]:
+        contract.terms.remove(term)
+        if _price(term) not in {_price(held) for held in contract.unsigned}:
+            contract.unsigned.append(term.model_copy(update={"note": term.note or "No signing date could be read from it."}))
+
+
+def _unsigned_amendment_findings(contracts: list[Contract], result: MonthResult) -> None:
+    """Raised every month while it is true: a price change is on file that is not shown to be signed by both parties."""
+    for contract in contracts:
+        for term in contract.unsigned:
+            in_force = contract.rate_for(max(term.effective, result.period_start or term.effective))
+            result.findings.append(Finding(
+                rule="amendment_not_signed", family="contracts", scope="standing", for_marcus=True,
+                identity=f"amendment_not_signed:{vendor_key(contract.vendor)}:{term.effective}",
+                facts={"amount": str(term.amount), "effective": str(term.effective)}, amount=term.amount,
+                title=(f"{contract.vendor}: {term.label} ({term.amount:,.2f} a month from {term.effective:%b %d, %Y}) is on "
+                       "file but is not shown to be signed by both parties, so it has not been applied"),
+                detail=" ".join(part for part in (
+                    term.note,
+                    f"The contract says: \"{contract.change_rule}\"" if contract.change_rule else "",
+                    f"The price in force stays {in_force.amount:,.2f}." if in_force else "",
+                ) if part),
+                suggestion=("Get it signed and dated by both parties and put the signed copy in the contracts folder. "
+                            "If this copy is signed, check that the signatures and the date are legible on it."),
+                sources=[SourceRef(kind="file", file=term.file or contract.file, page=term.page, locator=term.label)],
+            ))
+
+
 def _merge_contracts(read_now: list[Contract], remembered: list[Contract], result: MonthResult) -> list[Contract]:
-    """This month's contract files replace what was remembered; a vendor with no file this month keeps its contract."""
+    """This month's contract files replace what was remembered; a vendor with no file this month keeps its contract.
+
+    An amendment that arrives as a file of its own is added to the contract it amends, whether
+    that contract is in this month's folder or remembered from an earlier one. One that is not
+    shown to be signed is kept beside the contract, not applied.
+    """
+    read_now = _one_contract_per_vendor(read_now)
     merged: list[Contract] = []
     for old in remembered:
         new = next((c for c in read_now if same_vendor(c.vendor, old.vendor)), None)
         if new is None or (not new.terms and old.terms):
             carried = old.model_copy(deep=True)
             carried.reading_note = "Carried from an earlier month; the contract file was not in this month's folder."
+            if new is not None and new.unsigned:
+                # The paper in this month's folder is a price change nobody (or one side) has signed.
+                carried = _with_terms_of(carried, new.model_copy(update={"problems": []}))
+                carried.reading_note = "Carried from an earlier month; the amendment in this month's folder is not signed."
+            elif new is not None:
+                # Something about this vendor's contract is in the folder, and no price could be read from it.
+                carried.reading_note = "Carried from an earlier month; nothing in this month's folder changes its price."
+                result.findings.append(Finding(
+                    rule="contract_document_without_terms", family="contracts", scope="document", severity="info",
+                    identity=f"contract_document_without_terms:{vendor_key(old.vendor)}:{new.sha[:16] or new.file}",
+                    title=(f"{old.vendor}: {new.file} is about this contract, but no signed price could be read from it, "
+                           "so the contract on file is unchanged"),
+                    detail=" ".join(new.problems),
+                    sources=[SourceRef(kind="file", file=new.file)],
+                ))
             merged.append(carried)
             continue
-        before = sorted((t.amount, t.effective) for t in old.terms)
-        after = sorted((t.amount, t.effective) for t in new.terms)
+        if not _has_original(new) and _has_original(old):
+            new = _with_terms_of(old, new)      # an amendment alone: it joins the contract already on file
+            new.reading_note = "The contract carried from an earlier month, with the amendment in this month's folder."
+        elif _has_original(new):
+            # The agreement itself was sent again: amendments that came as files of their own still stand,
+            # and one still waiting for a signature still waits.
+            fresh = {_price(term) for term in new.terms}
+            kept = [term for term in old.terms if term.file and term.file != new.file and _price(term) not in fresh]
+            waiting = [term for term in old.unsigned if term.file and term.file != new.file
+                       and _price(term) not in fresh | {_price(held) for held in new.unsigned}]
+            if kept or waiting:
+                new = new.model_copy(deep=True)
+                new.terms.extend(kept)
+                new.unsigned.extend(waiting)
+        _hold_unsigned_amendments(new)
+        before = sorted(_price(term) for term in old.terms)
+        after = sorted(_price(term) for term in new.terms)
         if before != after:
             latest = max(new.terms, key=lambda t: t.effective) if new.terms else None
             result.findings.append(Finding(
@@ -577,7 +839,7 @@ def _merge_contracts(read_now: list[Contract], remembered: list[Contract], resul
                 identity=f"contract_changed:{vendor_key(new.vendor)}:{result.month}",
                 title=f"{new.vendor}: the contract on file has changed since last month"
                       + (f" ({latest.label}: {latest.amount:,.2f} from {latest.effective:%b %d, %Y})" if latest else ""),
-                sources=[SourceRef(kind="file", file=new.file)],
+                sources=[SourceRef(kind="file", file=(latest.file if latest and latest.file else new.file))],
             ))
         merged.append(new)
     for new in read_now:
@@ -589,6 +851,7 @@ def _merge_contracts(read_now: list[Contract], remembered: list[Contract], resul
                     title=f"{new.vendor}: a contract for this vendor is on file for the first time",
                     sources=[SourceRef(kind="file", file=new.file)],
                 ))
+            _hold_unsigned_amendments(new)
             merged.append(new)
     return merged
 

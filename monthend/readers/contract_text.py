@@ -17,7 +17,11 @@ from ..names import same_vendor
 from .words import Page
 
 _PER_MONTH = re.compile(r"\$\s?([\d,]+(?:\.\d{2})?)\s+(?:per|a|each)\s+month", re.IGNORECASE)
+# 'The monthly fee is amended to $410.00': the amount follows the words, with no 'per month' after it.
+_MONTHLY = re.compile(r"monthly\s+(?:fee|rent|price|amount|payment|charge)\b[^$.;]{0,60}\$\s?([\d,]+(?:\.\d{2})?)", re.IGNORECASE)
 _PARTIES = re.compile(r"between\s+(.+?)\s+\(the\s+\w+\)\s+and\s+(.+?)\s+\(the\s+\w+\)", re.IGNORECASE | re.DOTALL)
+# 'between A and B' with no '(the Vendor)' after the names, as a short amendment often has it.
+_PARTIES_PLAIN = re.compile(r"\bbetween\s+(.{3,80}?)\s+and\s+(.{3,80}?)(?=[.,;]|\s+dated\b|\s+\(|$)", re.IGNORECASE)
 _START = re.compile(r"(?:effective|commencement)\s+date:?\s*(.{0,40})", re.IGNORECASE)
 _APPLIES_FROM = re.compile(
     r"(?:payable\s+from|takes?\s+effect\s+(?:on|from)|effective\s+(?:on|from|as\s+of)?|with\s+effect\s+from|applies\s+from|beginning)\s+(.{0,40})",
@@ -37,7 +41,7 @@ def read_contract_text(pages: list[Page], file: str, sha: str = "", customer_hin
     whole = "\n".join(texts)
     flat = re.sub(r"\s+", " ", whole)
 
-    if m := _PARTIES.search(flat):
+    if m := _PARTIES.search(flat) or _PARTIES_PLAIN.search(flat):
         first, second = m.group(1).strip(), m.group(2).strip()
         # The customer is the clinic's own company; the other party is the vendor.
         if customer_hint and same_vendor(first, customer_hint):
@@ -50,7 +54,14 @@ def read_contract_text(pages: list[Page], file: str, sha: str = "", customer_hin
     for number, text in enumerate(texts, 1):
         lines = [line.strip() for line in text.splitlines() if line.strip()]
         heading = next((line for line in lines[:3] if line.isupper() or _AMENDMENT_HEADING.search(line)), lines[0] if lines else "")
-        is_amendment = bool(_AMENDMENT_HEADING.search(heading)) and number > 1
+        # An amendment usually follows its agreement in the same file. One sent as a file of its
+        # own opens with its heading as the very first line: it is an amendment all the same.
+        # (Only the first line counts there: "may be amended only in writing" further down
+        # the first page of an agreement does not make the agreement an amendment.)
+        alone = number == 1 and bool(lines) and len(lines[0]) <= 80 and bool(_AMENDMENT_HEADING.search(lines[0]))
+        is_amendment = (bool(_AMENDMENT_HEADING.search(heading)) and number > 1) or alone
+        if alone:
+            heading = lines[0]
         if is_amendment or not sections:
             label = _tidy_label(heading) if is_amendment else "Original agreement"
             sections.append((label, number, text))
@@ -60,7 +71,7 @@ def read_contract_text(pages: list[Page], file: str, sha: str = "", customer_hin
 
     for label, page, text in sections:
         body = re.sub(r"\s+", " ", text)
-        amounts = _PER_MONTH.findall(body)
+        amounts = _PER_MONTH.findall(body) or _MONTHLY.findall(body)
         if not amounts:
             continue
         amount = parse_money(amounts[0])
@@ -70,6 +81,8 @@ def read_contract_text(pages: list[Page], file: str, sha: str = "", customer_hin
         else:
             applies = [parse_date(m.group(1)) for m in _APPLIES_FROM.finditer(body)]
             effective = next((date for date in applies if date), None)
+            if effective is None and (start := _START.search(body)):
+                effective = parse_date(start.group(1))       # an amendment that states its own 'Effective date:'
         if amount is None or effective is None:
             contract.problems.append(f"{label}: the monthly amount or the date it applies from could not be read.")
             continue

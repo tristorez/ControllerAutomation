@@ -36,8 +36,8 @@ What it found:
 
 You need [uv](https://docs.astral.sh/uv/) (it installs the right Python and everything else).
 It runs on Windows, and on Macs with macOS 14 or later, Apple Silicon or Intel. On macOS 13 the
-Mac launcher starts it without the built-in OCR, so scans and photos need Tesseract; macOS 12
-and older cannot run it.
+Mac launcher starts it without the built-in OCR, so scans and photos need Tesseract or are left
+to the AI reader alone; macOS 12 and older cannot run it.
 
 **The web app.** Double-click `Start.command` (Mac) or `Start.cmd` (Windows). It opens in
 your browser. Or, from this folder:
@@ -64,6 +64,7 @@ run `September_2026_Lakeshore` once first. `docs/HANDOVER.md` has the two notes 
 after it.
 
 **The AI key.** Scanned and photographed invoices, and contracts, get a second reading from an AI model.
+A scanned bank statement gets one only if its own figures do not prove the first.
 Copy `.env.example` to `.env` and put an Anthropic API key in it, or paste it on the app's
 Set up page. Without a key the tool still runs, and marks those documents as read once.
 
@@ -87,9 +88,11 @@ the month's files ─► intake ─► readers ─► self-checks ─► linking
 - **Reading is done in the cheapest way that can be proven right.** Spreadsheets and text
   PDFs are read exactly. Scanned and photographed invoices are read on the computer (OCR)
   and then a second time by an AI model, and the two readings are compared. Contracts are
-  read both ways too. A scanned bank statement is read once, on the computer, and proven
-  line by line by its own running balance and totals. Every reading has to pass its own
-  arithmetic: lines add up to the subtotal, tax to the total.
+  read both ways too. A scanned bank statement is read on the computer and proven line by
+  line by its own running balance and totals; only if it cannot be made to add up is it
+  read by AI, and that reading is held to the same proof. A PDF with typed pages and scanned
+  ones (a signed amendment scanned onto the end of a contract) is read page by page. Every
+  reading has to pass its own arithmetic: lines add up to the subtotal, tax to the total.
 - **AI reads; it never calculates or matches.** All matching, totals and comparisons are
   ordinary code working in exact cents.
 - **Each month is built on the last.** The tool keeps, per clinic, what was open at the end
@@ -113,7 +116,7 @@ the month's files ─► intake ─► readers ─► self-checks ─► linking
 | `monthend/memory.py` | What is remembered between months, behind one storage interface. |
 | `monthend/outputs/` | The workbook, the PDF, the page previews. |
 | `app/ui.py` | The web app's screens. |
-| `tests/` | 118 tests. September is the golden month; `make_october.py` builds a second month with the situations a second month brings. |
+| `tests/` | More than 160 tests. September is the golden month; `make_october.py` builds a second month with the situations a second month brings; `test_review_fixes.py` holds the cases two outside reviews turned up. |
 | `docs/` | [`HANDOVER.md`](docs/HANDOVER.md) for Dana, [`ASSUMPTIONS.md`](docs/ASSUMPTIONS.md), [`HOSTING.md`](docs/HOSTING.md). |
 | `September_2026_Lakeshore/` | The month's files, as received. |
 
@@ -135,6 +138,12 @@ invoice arriving late, a catch-up bill, a credit note inside a combined payment,
 settlement net of a chargeback, a bank error and its reversal, a duplicate payment, items in
 transit over a weekend month-end, an invoice for another clinic, and a month that arrives
 with no contracts and no workbook at all.
+
+A further set covers single cases: a PDF that is partly typed and partly scanned, a scan with
+a blank page, a utility bill priced to a fraction of a cent, a bank statement scan that will
+not add up, a signed amendment sent as a file of its own and one nobody has signed, an invoice
+that turns up a month after it was paid (and one entered a second time), a bill paid straight
+from the bank, a payment whose memo names no invoice, and a covering email saved as text.
 
 ## What it does not do yet
 

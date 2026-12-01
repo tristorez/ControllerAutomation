@@ -102,14 +102,15 @@ def open_image(path: Path):
     return image.convert("RGB")
 
 
-def render_pdf(path: Path, scale: float = SCAN_SCALE) -> list:
-    """Each page of a PDF as an image."""
+def render_pdf(path: Path, scale: float = SCAN_SCALE, only: list[int] | None = None) -> list:
+    """Each page of a PDF as an image. ``only`` picks pages by number (from 1), in the order given."""
     import pypdfium2 as pdfium
 
     with _PDF_LOCK:
         document = pdfium.PdfDocument(str(path))
         try:
-            return [document[i].render(scale=scale).to_pil().convert("RGB") for i in range(len(document))]
+            wanted = [n - 1 for n in only if 1 <= n <= len(document)] if only is not None else range(len(document))
+            return [document[i].render(scale=scale).to_pil().convert("RGB") for i in wanted]
         finally:
             document.close()
 
@@ -134,6 +135,23 @@ def ocr_file(path: Path, engine: str | None = None) -> tuple[list[Page], str]:
         raise RuntimeError("No local OCR engine is installed (neither Tesseract nor RapidOCR).")
     pages: list[Page] = []
     for number, image in enumerate(page_images(path), 1):
+        words = _tesseract_words(image) if engine == "tesseract" else _rapidocr_words(image)
+        pages.append(Page(number=number, width=float(image.width), height=float(image.height),
+                          words=split_glued_amounts(words)))
+    return pages, engine
+
+
+def ocr_pdf_pages(path: Path, numbers: list[int], engine: str | None = None) -> tuple[list[Page], str]:
+    """Read only the named pages of a PDF (from 1): the scanned pages of a file whose other pages are typed.
+
+    Positions are in the picture's own dots, as from ``ocr_file``; the caller fits them to the page.
+    """
+    engine = engine or default_engine()
+    if engine is None:
+        raise RuntimeError("No local OCR engine is installed (neither Tesseract nor RapidOCR).")
+    numbers = sorted(set(numbers))
+    pages: list[Page] = []
+    for number, image in zip(numbers, render_pdf(path, only=numbers)):
         words = _tesseract_words(image) if engine == "tesseract" else _rapidocr_words(image)
         pages.append(Page(number=number, width=float(image.width), height=float(image.height),
                           words=split_glued_amounts(words)))
@@ -195,17 +213,23 @@ def _rapidocr_words(image) -> list[Word]:
         result = _rapid()(numpy.asarray(image), return_word_box=True)
     words: list[Word] = []
 
+    def is_word(item) -> bool:
+        return isinstance(item, (tuple, list)) and len(item) >= 3 and isinstance(item[0], str)
+
     # Preferred: word-level boxes.
     word_results = getattr(result, "word_results", None)
     if word_results:
         for line_number, line in enumerate(word_results):
-            for item in line:
+            # A page with nothing on it (the blank back of a scanned invoice) comes back as one
+            # empty word with no box, not as lines of words. It has no words; it is not an error.
+            for item in ([line] if is_word(line) else line):
+                if not is_word(item) or item[2] is None or not str(item[0]).strip():
+                    continue
                 text, score, box = item[0], item[1], item[2]
                 xs = [float(p[0]) for p in box]
                 ys = [float(p[1]) for p in box]
-                if str(text).strip():
-                    words.append(Word(text=str(text).strip(), x0=min(xs), x1=max(xs), top=min(ys), bottom=max(ys),
-                                      conf=float(score) * 100, line=line_number))
+                words.append(Word(text=str(text).strip(), x0=min(xs), x1=max(xs), top=min(ys), bottom=max(ys),
+                                  conf=float(score) * 100, line=line_number))
         if words:
             return words
 

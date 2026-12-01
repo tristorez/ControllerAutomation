@@ -31,7 +31,8 @@ fills in is a copy.
      or the tool can be hosted for you instead (see `HOSTING.md`).
 3. Your browser opens on the tool. Go to **Set up** and paste the AI key you were given.
    The key lets the tool take a second reading of scanned and photographed invoices and of
-   contracts. It is saved on your computer only.
+   contracts, and read a scanned bank statement again if the first reading does not add up.
+   It is saved on your computer only.
 
 4. **Run September once.** The tool on your computer starts with no memory. October builds
    on September's close (the six unpaid invoices, the three bank items not yet booked, the
@@ -56,8 +57,8 @@ A black window stays open while the tool runs. Leave it open. Closing it stops t
    your computer, and press **Run the month**. The first run of a month takes up to a minute
    or two. Running the same month again takes seconds.
 3. **Read the Summary.** It says whether both accounts reconciled, how many invoices were
-   logged, and what needs you first. If a cover email came with the files it is shown here,
-   for reference only: nothing in it changes a figure.
+   logged, and what needs you first. If a cover email came with the files (as a PDF, a text
+   file or a saved .eml) it is shown here, for reference only: nothing in it changes a figure.
 4. **Work through Exceptions.** Click a row to see what was found, what to do about it, any
    entry to book, and the source document beside it. For each one, set a status and write a
    note in your own words, then press **Save and update the month**.
@@ -100,12 +101,18 @@ changes a figure. You can put a document back the same way.
 | A statement is missing a page | Reconciles what it has, checks that the ledger entries on the missing page add up to the statement's totals, and asks for the full statement. |
 | The same statement is in the folder twice | Uses the more complete copy once and names the one it left out. |
 | A statement for a different month is in the folder | Sets it aside and says which month it belongs to. To replace an incomplete statement from an earlier month, add the full one to that month's files and run that month again. |
-| An invoice is in the ledger but not in the folder | Logs it from the ledger entry and asks for the invoice. When it arrives, even months later, it is matched and not counted twice. |
+| An invoice is in the ledger but not in the folder | Logs it from the ledger entry and asks for the invoice. When it arrives, even months later, it is matched to that entry and not counted twice, provided its date or its wording places it with the earlier job. If it has also been entered in the ledger again, the tool says so, because the cost is then in two months. An invoice dated later that only has the same amount is counted in its own month, and the tool points out the coincidence for you to decide. |
+| A bill was paid straight from the bank, not through accounts payable | Ties the invoice to that entry, counts it, and keeps it off the unpaid list. |
+| A payment's memo names no invoice | Matches it to the vendor's invoice of that amount, or to the invoices and credit notes that add up to it; failing that, to the oldest unpaid first, and says which it did. |
 | An invoice is in the folder but not in the ledger | Logs it, counts it, and tells you it has not been entered. |
 | An invoice for another clinic, or dated before this month | Sets it aside, does not count it, and tells you. |
 | The same invoice twice | The exact same file is counted once. Two invoices that look alike are both counted and flagged for you to check. |
 | A total it cannot read (a stamp or a note over it) | Works it out from the line items and says it did. |
 | A scan or photo it cannot read reliably | Uses the AI reading, compares the two, and flags any disagreement. It never guesses an amount. |
+| A scanned page inside a typed PDF (a signed amendment scanned onto the end of a contract) | Reads that page by OCR and the typed pages exactly, and gives the AI reader pictures of every page, so the scanned page is seen. |
+| A signed amendment arrives as a file of its own | Adds it to the contract it amends, whether that contract is in this month's folder or remembered from an earlier one, and applies the new price from the amendment's date. A back-dated amendment restates the earlier months it covers. |
+| An amendment that is not signed by both parties (a draft, or signed by one side only) | Does not apply it. The price stays where it was, and the amendment is raised every month, with the reason, until a signed copy is in the folder. |
+| A scanned bank statement that will not add up | Asks the AI reader for a second reading, and uses it only if it passes the same proof as any reading: every line follows the running balance, and the lines add up to the statement's totals. Otherwise it says what does not add up. |
 | No AI key, or no internet | Runs with the local reading only and marks those documents as read once. |
 | The workbook is open in Excel | Saves the new copy under a slightly different name. |
 
@@ -146,11 +153,18 @@ tool carries on where it left off. The Set up page shows exactly where it is.
   open that address.
 - **"The run stopped".** The message says why. The usual cause is that the ledger export was
   not among the files.
-- **On a Mac, the window says the text recognition could not be installed.** The Mac is on
-  macOS 13. The tool runs, and typed PDFs and spreadsheets are read as usual, but scans and
-  photos (the payroll bank statement is one) need the text recognition. Update the Mac to
-  macOS 14 or later (System Settings, General, Software Update), or have Tesseract
-  installed (`brew install tesseract`), then start the tool again.
+- **The window says the text recognition could not be installed.** The tool runs, and typed
+  PDFs and spreadsheets are read as usual. Scans and photos (the payroll bank statement is
+  one) are then left to the AI reader alone, with nothing to check its reading of an invoice
+  against, and only when they sit in a folder named for what they are: invoices, contracts
+  or bank statements. To get the built-in reading back:
+  - *On a Mac*, the Mac is on macOS 13. Update it to macOS 14 or later (System Settings,
+    General, Software Update), or have Tesseract installed (`brew install tesseract`).
+  - *On Windows*, the download was blocked or did not finish. Start the tool again on an
+    open connection, or have Tesseract for Windows installed (the UB Mannheim installer,
+    in its usual place under Program Files).
+
+  Then start the tool again. The Set up page shows which text recognition is in use.
 - **The tool will not start.** Close the black window and double-click the Start file again.
   If it still fails, the last lines in the window say why; send them to whoever supports
   the tool.

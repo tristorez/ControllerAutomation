@@ -771,7 +771,7 @@ def _leftovers(state: _State, statement: BankStatement, ledger: Ledger, rec: Acc
         if ledger_id in near_ledger:
             continue   # reported once, from the bank side
         days_to_end = (period_end - entry.date).days
-        what = f"{entry.entry} {entry.payee} {fmt(abs(entry.amount))}"
+        what = f"ledger entry {entry.entry} ({entry.payee}, {fmt(abs(entry.amount))})"
         if state.ledger_is_carried(ledger_id):
             rec.findings.append(Finding(
                 rule="ledger_item_still_outstanding", family="bank", scope="document",

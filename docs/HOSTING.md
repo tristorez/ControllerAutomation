@@ -60,7 +60,7 @@ The rules, the matching, the readers and the outputs do not change.
 ## Decisions the fund has to make first
 
 - **Where documents may go.** Scanned and photographed invoices, and contracts, are sent to an AI service for a
-  second reading. For real client documents the fund should agree which provider and region,
+  second reading, as is a scanned bank statement whose first reading does not add up. For real client documents the fund should agree which provider and region,
   how long data is kept, and that it is not used for training. The tool works without the AI
   reading, at the cost of every scan being marked as read once.
 - **Who may see what.** A controller sees her clinics; the operating partner sees all; who

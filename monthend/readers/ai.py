@@ -1,9 +1,10 @@
 """The AI reader: Claude transcribes what code cannot read reliably.
 
-It is used for three things only: a second reading of every scan and photo (which is also
-how handwriting and sticky notes are seen), contracts (legal prose), and any document whose
-pattern reading failed its own checks. It is asked to transcribe, never to calculate, and
-everything it returns goes through the same arithmetic checks as any other reading.
+It is used for four things only: a second reading of every scanned or photographed invoice
+(which is also how handwriting and sticky notes are seen), contracts (legal prose), any
+invoice whose pattern reading failed its own checks, and a bank statement whose local reading
+could not be made to add up. It is asked to transcribe, never to calculate, and everything
+it returns goes through the same arithmetic checks as any other reading.
 
 A call that times out, is rate-limited past its retries, or is declined simply returns
 nothing: the caller carries on with the local reading and marks it a single reading.
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import io
+import re
 import threading
 import time
 from pathlib import Path
@@ -21,8 +23,8 @@ from typing import Literal
 from pydantic import BaseModel
 
 from ..dates import parse_date
-from ..models import Contract, ContractTerm, InvoiceDoc, InvoiceLine, TaxLine
-from ..money import parse_money
+from ..models import BalanceGap, BankLine, BankStatement, Contract, ContractTerm, InvoiceDoc, InvoiceLine, TaxLine
+from ..money import ZERO, parse_money, parse_number
 from ..settings import Settings
 from . import ocr
 from .invoice_text import complete_from_lines
@@ -36,6 +38,9 @@ BUSY_RETRIES = 4
 TIMEOUT_RETRIES = 1
 FIRST_PAUSE_SECONDS = 2.0
 LONGEST_PAUSE_SECONDS = 30.0
+
+# A statement runs to a hundred lines or more; one request for it may take this long.
+STATEMENT_SECONDS = 150.0
 
 # The largest image side sent. The API reference gives 2576 pixels for the current Opus line and
 # advises leaving documents at full size below that, so only larger photos are scaled down.
@@ -110,6 +115,46 @@ class _Contract(BaseModel):
     not_legible: list[str]
 
 
+class _StatementLine(BaseModel):
+    date: str | None
+    description: str
+    withdrawal: str | None
+    deposit: str | None
+    balance: str | None
+    page: int | None
+
+
+class _Statement(BaseModel):
+    bank_name: str | None
+    account_holder: str | None
+    account_name: str | None
+    account_number: str | None
+    period_start: str | None
+    period_end: str | None
+    opening_balance: str | None
+    closing_balance: str | None
+    total_withdrawals: str | None
+    total_deposits: str | None
+    number_of_items: int | None
+    page_numbers_printed: list[int]
+    pages_in_statement: int | None
+    lines: list[_StatementLine]
+    not_legible: list[str]
+
+
+_STATEMENT_PROMPT = """Transcribe this bank statement into the fields requested.
+
+Rules:
+- Copy what is printed. Do not calculate, infer or correct anything. If a value is cut off or illegible, return null for it and name it in not_legible.
+- lines: every transaction line, in the order printed, from every page. The opening balance, closing balance, "balance forward" and totals rows are not transaction lines.
+- For each line: the date as YYYY-MM-DD (take the year from the statement period); the description as printed; the amount under withdrawal or under deposit, whichever column it is printed in, and null for the other; the running balance printed on that line; and the page number printed on the page it is on ("Page 2 of 4" is 2), or the page's position in the file if no number is printed.
+- Amounts: digits exactly as printed, without the currency sign (for example 1,248.00). Keep a minus sign, brackets or CR if one is printed.
+- account_name: the kind of account as printed (for example "Operating account"). account_number: as printed, with its dashes.
+- period_start, period_end: YYYY-MM-DD.
+- total_withdrawals, total_deposits, number_of_items: as printed in the statement's summary, or null if it has none.
+- page_numbers_printed: the page number printed on each page you were given, in order. pages_in_statement: the total the statement says it has ("Page 2 of 4" is 4), or null."""
+
+
 _INVOICE_PROMPT = """Transcribe this vendor document into the fields requested.
 
 Rules:
@@ -178,14 +223,16 @@ class AIReader:
             self._client = anthropic.Anthropic(max_retries=0, timeout=self.settings.ai_timeout_seconds)
         return self._client
 
-    def _ask(self, content: list[dict], shape: type[BaseModel], what: str):
+    def _ask(self, content: list[dict], shape: type[BaseModel], what: str, max_tokens: int = 8000,
+             timeout: float | None = None, timeout_retries: int = TIMEOUT_RETRIES):
         """One structured request. Returns the parsed object, or None if the service did not give one."""
         if not self.enabled or self._stop.is_set():
             return None
         import anthropic
 
         started = time.time()
-        busy_left, timeouts_left, pause = BUSY_RETRIES, TIMEOUT_RETRIES, FIRST_PAUSE_SECONDS
+        busy_left, timeouts_left, pause = BUSY_RETRIES, timeout_retries, FIRST_PAUSE_SECONDS
+        longer = {"timeout": timeout} if timeout is not None else {}
         while True:
             try:
                 with self._gate:
@@ -193,10 +240,11 @@ class AIReader:
                         return None
                     response = self._get_client().messages.parse(
                         model=self.model,
-                        max_tokens=8000,
+                        max_tokens=max_tokens,
                         messages=[{"role": "user", "content": content}],
                         output_format=shape,
                         output_config={"effort": "low"},   # transcription, not reasoning: low effort halves the wait
+                        **longer,
                     )
                 break
             except anthropic.AuthenticationError:
@@ -255,6 +303,20 @@ class AIReader:
         if parsed is None:
             return None
         return contract_from_ai(parsed.model_dump(), name, sha)
+
+    def read_statement(self, path: Path, name: str, default_year: int | None = None) -> BankStatement | None:
+        """A bank statement, transcribed line by line from pictures of its pages.
+
+        Asked for only when the local reading could not be made to add up. A statement is the
+        longest thing the reader transcribes, so it is given more room and more time than an
+        invoice, and is not asked for a second time if the service is slow.
+        """
+        parsed = self._ask(_picture_blocks(path) + [{"type": "text", "text": _STATEMENT_PROMPT}], _Statement, name,
+                           max_tokens=16000, timeout=max(self.settings.ai_timeout_seconds, STATEMENT_SECONDS),
+                           timeout_retries=0)
+        if parsed is None:
+            return None
+        return statement_from_ai(parsed.model_dump(), name, default_year=default_year)
 
 
 def _retry_after(error) -> float | None:
@@ -316,14 +378,14 @@ def invoice_from_ai(data: dict, name: str, sha: str = "") -> InvoiceDoc:
     currency = (data.get("currency") or "CAD").upper()
     doc.currency = "USD" if "US" in currency else ("CAD" if "CA" in currency or currency in {"$", ""} else currency[:3])
     for line in data.get("line_items") or []:
-        quantity = parse_money(line.get("quantity")) if line.get("quantity") else None
+        # Quantities, unit prices and rates keep every decimal printed; only amounts are cents.
         doc.lines.append(InvoiceLine(
-            description=(line.get("description") or "").strip(), quantity=quantity,
-            unit_price=parse_money(line.get("unit_price")), amount=parse_money(line.get("amount")),
+            description=(line.get("description") or "").strip(), quantity=parse_number(line.get("quantity")),
+            unit_price=parse_number(line.get("unit_price")), amount=parse_money(line.get("amount")),
         ))
     doc.subtotal = parse_money(data.get("subtotal"))
     for tax in data.get("taxes") or []:
-        rate = parse_money(tax.get("rate_percent").replace("%", "")) if tax.get("rate_percent") else None
+        rate = parse_number(tax.get("rate_percent"))
         amount = parse_money(tax.get("amount"))
         if amount is None and rate is None:
             continue     # a line that only says "HST exempt"
@@ -343,6 +405,76 @@ def invoice_from_ai(data: dict, name: str, sha: str = "") -> InvoiceDoc:
     complete_from_lines(doc)
     doc.problems = check_invoice(doc)
     return doc
+
+
+def statement_from_ai(data: dict, name: str, default_year: int | None = None) -> BankStatement:
+    """Convert the model's transcription to a ``BankStatement`` and hold it to the same proof as any other reading.
+
+    Every line must follow from the running balance before it. Where the balance says a line
+    went the other way from the column it was transcribed under, the balance is followed;
+    where it does not follow at all, the break is recorded as a gap, exactly as for a scan
+    read on this computer. So a transcription with a wrong or missing line cannot pass.
+    """
+    from .statement import _closing_checks, _direction_by_balance
+
+    statement = BankStatement(file=name, reader="ai")
+    statement.bank = (data.get("bank_name") or "").strip() or None
+    statement.holder = (data.get("account_holder") or "").strip() or None
+    statement.account = (data.get("account_number") or "").strip()
+    named = re.search(r"([A-Za-z]+)\s+account\b", data.get("account_name") or "", re.IGNORECASE)
+    statement.label = f"{named.group(1).capitalize()} account" if named else (data.get("account_name") or "").strip()
+    statement.period_start = parse_date(data.get("period_start"))
+    statement.period_end = parse_date(data.get("period_end"))
+    statement.opening = parse_money(data.get("opening_balance"))
+    statement.closing = parse_money(data.get("closing_balance"))
+    statement.stated_withdrawals = parse_money(data.get("total_withdrawals"))
+    statement.stated_deposits = parse_money(data.get("total_deposits"))
+    statement.stated_count = data.get("number_of_items")
+    statement.pages_expected = data.get("pages_in_statement") or None
+    statement.pages_seen = sorted({int(number) for number in data.get("page_numbers_printed") or [] if number})
+
+    year = statement.period_end.year if statement.period_end else default_year
+    previous_balance = statement.opening
+    previous_line: BankLine | None = None
+    for raw in data.get("lines") or []:
+        description = (raw.get("description") or "").strip()
+        date = parse_date(raw.get("date"), default_year=year, near=statement.period_end)
+        withdrawal, deposit = parse_money(raw.get("withdrawal")), parse_money(raw.get("deposit"))
+        balance = parse_money(raw.get("balance"))
+        under = "withdrawal" if withdrawal else ("deposit" if deposit else None)
+        if date is None or under is None:
+            statement.problems.append(f"The AI reading could not make out the line '{raw.get('date') or ''} {description}'.".replace("  ", " "))
+            continue
+        amount = abs(withdrawal if under == "withdrawal" else deposit)
+        by_balance = _direction_by_balance(previous_balance, amount, balance)
+        direction = by_balance or under
+        page = raw.get("page") or (previous_line.page if previous_line else 1)
+        line = BankLine(
+            account=statement.account, seq=len(statement.lines) + 1, date=date, description=description,
+            withdrawal=amount if direction == "withdrawal" else ZERO,
+            deposit=amount if direction == "deposit" else ZERO, balance=balance, page=page,
+        )
+        if by_balance is None and previous_balance is not None and balance is not None \
+                and previous_balance + line.amount != balance:
+            statement.gaps.append(BalanceGap(
+                before_seq=previous_line.seq if previous_line else None, after_seq=line.seq,
+                net=balance - (previous_balance + line.amount),
+                from_date=previous_line.date if previous_line else statement.period_start, to_date=date,
+                missing_pages=list(range((previous_line.page or page) + 1, page)) if previous_line else [],
+            ))
+        statement.lines.append(line)
+        previous_line = line
+        if balance is not None:
+            previous_balance = balance
+        elif previous_balance is not None:
+            previous_balance = previous_balance + line.amount
+    for part in data.get("not_legible") or []:
+        if part and str(part).strip():
+            statement.problems.append(f"Could not be read: {str(part).strip().rstrip('.')}.")
+    if not statement.pages_seen:
+        statement.pages_seen = sorted({line.page for line in statement.lines if line.page})
+    _closing_checks(statement, previous_balance, previous_line)
+    return statement
 
 
 def contract_from_ai(data: dict, name: str, sha: str = "") -> Contract:

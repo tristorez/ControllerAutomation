@@ -38,7 +38,23 @@ echo Starting the month-end tool.
 echo The first start downloads what it needs (about 250 MB) and can take a few minutes.
 echo After that it starts in a few seconds. Your browser will open by itself.
 echo.
-uv run --frozen --no-dev --extra ocr streamlit run app\ui.py
+rem Install (or check) everything, including the built-in text recognition (OCR) for scans
+rem and photos. Where that cannot install, start without it rather than not at all.
+uv sync --frozen --no-dev --extra ocr
+if errorlevel 1 goto :withoutocr
+goto :run
+
+:withoutocr
+echo.
+echo The built-in text recognition for scans and photos could not be installed on this
+echo computer, so the tool will start without it. Typed PDFs and spreadsheets are read as
+echo usual. docs\HANDOVER.md says how to read scans and photos too.
+echo.
+uv sync --frozen --no-dev
+if errorlevel 1 goto :noinstall
+
+:run
+uv run --frozen --no-sync --no-dev streamlit run app\ui.py
 if errorlevel 1 (
   echo.
   echo The tool stopped with an error. The lines above say why.
@@ -46,6 +62,13 @@ if errorlevel 1 (
   pause
 )
 exit /b
+
+:noinstall
+echo.
+echo The tool could not be installed. The lines above say why.
+echo docs\HANDOVER.md has a section on what to check.
+pause
+exit /b 1
 
 :nouv
 echo.

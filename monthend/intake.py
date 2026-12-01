@@ -18,7 +18,7 @@ from .cache import ReadingCache, file_hash, pages_from_json, pages_to_json
 from .readers import ocr
 from .readers.ledger import looks_like_ledger
 from .readers.statement import looks_like_statement
-from .readers.words import Page, has_text_layer, pdf_pages
+from .readers.words import TYPED_PAGE_WORDS, Page, fit_to_page, has_text_layer, pages_without_text, pdf_pages
 
 KIND_LABELS = {
     "ledger": "Ledger export",
@@ -42,13 +42,14 @@ class Item:
     name: str                    # path relative to the month's folder, with forward slashes
     sha: str
     kind: str
-    read_by: str = ""            # "text", "ocr:tesseract", "ocr:rapidocr", "spreadsheet" or "" (not read)
+    read_by: str = ""            # "text", "ocr:<engine>", "text+ocr:<engine>", "text+scan", "spreadsheet" or "" (not read)
     pages: list[Page] = field(default_factory=list)
     note: str = ""
+    plain: str = ""              # the words of a file that is text already (an email saved as .txt or .eml)
 
     @property
     def text(self) -> str:
-        return "\n".join(page.text() for page in self.pages)
+        return self.plain or "\n".join(page.text() for page in self.pages)
 
     @property
     def is_image_only(self) -> bool:
@@ -160,12 +161,29 @@ def _classify(path: Path, name: str, cache: ReadingCache) -> Item:
                     note="A spreadsheet, but neither a ledger export nor the tracking workbook.")
 
     if suffix in {".txt", ".md"}:
+        # A covering email saved as text is shown beside the results, like one saved as a PDF.
+        text = _plain_text(path)
+        if classify_text(text)[0] == "cover_note":
+            return Item(path, name, sha, "cover_note", read_by="text", plain=text.strip(),
+                        note="An email or memo: shown for reference only; it does not change any figure.")
         return Item(path, name, sha, "info", read_by="text", note="Read-me text; not part of the figures.")
+
+    if suffix == ".eml":
+        text, attached = _email_text(path)
+        note = "An email: shown for reference only; it does not change any figure."
+        if attached:
+            note += (f" It carries {len(attached)} attachment{'s' if len(attached) != 1 else ''} ({', '.join(attached[:6])}"
+                     f"{', ...' if len(attached) > 6 else ''}) that the tool has not opened: save them into the month's folder.")
+        return Item(path, name, sha, "cover_note", read_by="text", plain=text.strip(), note=note)
 
     if suffix == ".pdf" or suffix in ocr.IMAGE_SUFFIXES:
         read_by, pages, problem = read_words(path, sha, cache)
         text = "\n".join(page.text() for page in pages)
         kind, why = classify_text(text, hint)
+        if problem and not pages and kind == "other":
+            # With no words there is nothing to tell an invoice from a statement by; a folder name is.
+            problem += (" Without its words the tool cannot tell what it is: put it in a folder named invoices, "
+                        "contracts or bank statements, and it will be read by AI.")
         note = problem or why
         return Item(path, name, sha, kind, read_by=read_by, pages=pages, note=note)
 
@@ -180,36 +198,136 @@ def _classify(path: Path, name: str, cache: ReadingCache) -> Item:
         return Item(path, name, sha, "other",
                     note="An old-format Excel file (.xls). Open it in Excel, save it as .xlsx, and run the month again.")
 
-    if suffix in {".docx", ".doc", ".eml", ".msg", ".rtf", ".html", ".htm"}:
+    if suffix in {".docx", ".doc", ".msg", ".rtf", ".html", ".htm"}:
         return Item(path, name, sha, "other", note=f"{suffix} files are not read yet; open it and enter it by hand if it matters.")
     return Item(path, name, sha, "other", note="Not a kind of file this tool reads.")
 
 
-def read_words(path: Path, sha: str, cache: ReadingCache) -> tuple[str, list[Page], str]:
-    """Words with positions for a PDF or picture: the text layer if there is one, otherwise OCR.
+def _plain_text(path: Path, limit: int = 200_000) -> str:
+    """A text file's words, whatever it was saved as (Notepad on Windows writes UTF-16 or the local code page)."""
+    raw = path.read_bytes()[:limit]
+    # UTF-16 only when the file says so with its opening mark: almost any bytes "decode" as UTF-16.
+    order = ("utf-16",) if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else ("utf-8-sig", "cp1252")
+    for encoding in order:
+        try:
+            return raw.decode(encoding)
+        except UnicodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
 
-    Returns (how it was read, pages, problem). OCR results are cached by file hash.
+
+def _email_text(path: Path) -> tuple[str, list[str]]:
+    """An .eml file as the text a reader would see (who, when, subject, body) and the names of its attachments."""
+    import email
+    import email.policy
+
+    message = email.message_from_bytes(path.read_bytes(), policy=email.policy.default)
+    head = [f"{label}: {message[label]}" for label in ("From", "To", "Cc", "Date", "Subject") if message[label]]
+    part, body = None, ""
+    try:
+        part = message.get_body(preferencelist=("plain", "html"))
+        body = part.get_content() if part is not None else ""
+    except Exception:
+        body = ""
+    if part is not None and part.get_content_type() == "text/html":
+        body = re.sub(r"(?is)<(script|style).*?</\1>", "", body)
+        body = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</li>", "\n", body)
+        body = re.sub(r"<[^>]+>", "", body)
+        import html
+
+        body = html.unescape(body)
+    attached = [part.get_filename() for part in message.iter_attachments() if part.get_filename()]
+    return "\n".join(head) + "\n\n" + str(body).strip(), attached
+
+
+def read_words(path: Path, sha: str, cache: ReadingCache) -> tuple[str, list[Page], str]:
+    """Words with positions for a PDF or picture: each page's text layer where it has one, otherwise OCR.
+
+    Returns (how it was read, pages, problem). How it was read is "text", "ocr:<engine>",
+    "text+ocr:<engine>" for a PDF with typed pages and scanned ones, "text+scan" for such a
+    PDF when no OCR is installed (the scanned pages are then left to the AI reader), or ""
+    when nothing could be read here. OCR results are cached by file hash.
     """
+    typed: list[Page] = []
     if path.suffix.lower() == ".pdf":
         try:
-            pages = pdf_pages(path)
+            typed = pdf_pages(path)
         except Exception as error:
             return "", [], f"The PDF could not be opened ({_short(error)}). It may be password-protected or damaged."
-        if has_text_layer(pages):
-            return "text", pages, ""
+        short = pages_without_text(typed)
+        if not short:
+            return "text", typed, ""
+        if len(short) < len(typed):
+            return _typed_and_scanned(path, sha, cache, typed, short)
 
+    # Every page is a picture (or the file is one): read all of it by OCR.
     engine = ocr.default_engine()
     if engine is None:
+        if has_text_layer(typed):
+            return "text", typed, ""
         return "", [], "A scan or photo, and no local OCR is installed; it needs the AI reader."
     cached = cache.get(sha, f"ocr-{engine}", _OCR_VERSION)
     if cached is not None:
-        return f"ocr:{engine}", pages_from_json(cached), ""
-    try:
-        pages, used = ocr.ocr_file(path, engine)
-    except Exception as error:
-        return "", [], f"OCR could not read this file ({_short(error)})."
-    cache.put(sha, f"ocr-{used}", _OCR_VERSION, pages_to_json(pages))
+        pages, used = pages_from_json(cached), engine
+    else:
+        try:
+            pages, used = ocr.ocr_file(path, engine)
+        except Exception as error:
+            if has_text_layer(typed):
+                return "text", typed, ""
+            return "", [], f"OCR could not read this file ({_short(error)})."
+        cache.put(sha, f"ocr-{used}", _OCR_VERSION, pages_to_json(pages))
+    if has_text_layer(typed) and not _says_more(sum(len(p.words) for p in pages), sum(len(p.words) for p in typed)):
+        return "text", typed, ""      # a typed file whose pages are all short: its own text is the exact reading
     return f"ocr:{used}", pages, ""
+
+
+def _says_more(in_picture: int, in_text: int) -> bool:
+    """Does the picture of a page hold clearly more words than its text layer? Then the page is a scan."""
+    return in_picture >= TYPED_PAGE_WORDS and in_picture > 2 * in_text
+
+
+def _typed_and_scanned(path: Path, sha: str, cache: ReadingCache, typed: list[Page],
+                       short: list[int]) -> tuple[str, list[Page], str]:
+    """A PDF with typed pages and pages that are pictures: a signed amendment scanned onto the end
+    of a contract, or a statement page scanned in. The typed pages stay exact; the others are read by OCR.
+
+    A page that is short because it is short (a signature page, a last page with two lines)
+    reads the same either way and is left as it is.
+    """
+    # Without OCR, only a page that carries a picture is called a scan; a short typed page is not.
+    pictures_on = [page.number for page in typed if page.number in short and page.picture]
+    listed = ", ".join(str(number) for number in pictures_on)
+    engine = ocr.default_engine()
+    if engine is None:
+        if pictures_on:
+            return "text+scan", typed, (f"Page {listed} of this file is a scan and no local OCR is installed, "
+                                        "so only the typed pages were read on this computer.")
+        return "text", typed, ""
+    key = f"ocr-pages-{engine}"
+    cached = cache.get(sha, key, _OCR_VERSION)
+    if cached is not None:
+        read = pages_from_json(cached)
+    else:
+        try:
+            read, _ = ocr.ocr_pdf_pages(path, short, engine)
+        except Exception as error:
+            if pictures_on:
+                return "text+scan", typed, (f"Page {listed} of this file is a scan that OCR could not read "
+                                            f"({_short(error)}), so only the typed pages were read on this computer.")
+            return "text", typed, ""
+        cache.put(sha, key, _OCR_VERSION, pages_to_json(read))
+    pictures = {page.number: page for page in read}
+    pages: list[Page] = []
+    filled = False
+    for page in typed:
+        picture = pictures.get(page.number)
+        if picture is not None and _says_more(len(picture.words), len(page.words)):
+            pages.append(fit_to_page(picture, page.width, page.height))
+            filled = True
+        else:
+            pages.append(page)
+    return (f"text+ocr:{engine}", pages, "") if filled else ("text", typed, "")
 
 
 def classify_text(text: str, hint: str = "") -> tuple[str, str]:
@@ -223,7 +341,7 @@ def classify_text(text: str, hint: str = "") -> tuple[str, str]:
         return "statement", ""
     contract_heading = re.search(r"\b(agreement|lease|contract|amendment|amending)\b", head)
     if contract_heading and re.search(r"\bbetween\b", lowered) and re.search(
-        r"effective date|commencement date|\bterm\b|/s/|signed by", lowered
+        r"effective date|commencement date|\bterm\b|/s/|signed by|takes effect|is amended|amending their|for the \w+:", lowered
     ):
         return "contract", ""
     invoice_words = re.search(r"\binvoice\b|\bbill number\b|\byour bill\b|amount due|balance due|total due|credit note|credit memo", lowered)

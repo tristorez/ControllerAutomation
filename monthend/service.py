@@ -335,7 +335,9 @@ def environment(settings: Settings) -> list[Check]:
         Check("AI model", settings.model, True),
         Check("Portable OCR (RapidOCR)", "ready" if rapid else "not installed", rapid, needed=not tesseract),
         Check("Tesseract OCR", tesseract or "not installed (not needed when RapidOCR is ready)", bool(tesseract), needed=not rapid),
-        Check("Local OCR in use", ocr.default_engine() or "none: AI reading only", bool(ocr.default_engine())),
+        Check("Local OCR in use", ocr.default_engine() or
+              "none: scans and photos are read by AI only, and only from a folder named invoices, contracts or bank statements",
+              bool(ocr.default_engine())),
     ]
 
 

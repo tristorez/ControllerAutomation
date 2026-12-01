@@ -69,11 +69,14 @@ def check_contracts(
     period_start: dt.date,
     period_end: dt.date,
     history: dict[str, dict[str, str]] | None = None,
+    paid_on_earlier: list[tuple[str, str, Decimal]] | None = None,
 ) -> tuple[list[ContractRow], list[Finding], dict[str, dict[str, str]]]:
     """Build the contract table and its findings.
 
     ``history`` is what earlier months recorded: vendor key -> {service month -> amount invoiced}.
-    The updated history is returned for the month's snapshot.
+    The updated history is returned for the month's snapshot. ``paid_on_earlier`` lists what was
+    paid this month on invoices from earlier months, as (vendor, invoice number, amount): cash
+    paid to a contract vendor this month counts as paid this month whichever invoice it settles.
     """
     history = {vendor: dict(months) for vendor, months in (history or {}).items()}
     findings: list[Finding] = []
@@ -145,6 +148,11 @@ def check_contracts(
                 row.months_tracked = len(history.get(key, {}))
 
         findings.extend(_row_findings(row, contract, tab, mine, period_start, period_end, key))
+        earlier = [(number, amount) for vendor, number, amount in (paid_on_earlier or []) if same_vendor(vendor, name)]
+        if earlier:
+            row.paid += sum((amount for _, amount in earlier), ZERO)
+            listed = ", ".join(f"{number} ({fmt(amount)})" for number, amount in earlier)
+            row.note = (row.note + f" Paid this month includes {listed} from an earlier month.").strip()
         rows.append(row)
 
     for contract in contracts:

@@ -30,7 +30,7 @@ One thing for the cost plan: Dana's tracking sheet still showed PawPrint at 1,45
 6,000. The signed amendments make them 1,620 and 6,200. If the plan was built from her sheet,
 it is light by 370.00 a month on those two lines.
 
-PawPrint's term ends December 31, 2026 and renews for 12 months unless notice was given by
+PawPrint's term ends December 31, 2026 and renews for 12 months unless notice is given by
 November 1.
 
 ## What needs fixing, largest first
