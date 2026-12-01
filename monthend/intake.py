@@ -208,12 +208,16 @@ def _plain_text(path: Path, limit: int = 200_000) -> str:
     raw = path.read_bytes()[:limit]
     # UTF-16 only when the file says so with its opening mark: almost any bytes "decode" as UTF-16.
     order = ("utf-16",) if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else ("utf-8-sig", "cp1252")
+    text = None
     for encoding in order:
         try:
-            return raw.decode(encoding)
+            text = raw.decode(encoding)
+            break
         except UnicodeError:
             continue
-    return raw.decode("utf-8", errors="replace")
+    if text is None:
+        text = raw.decode("utf-8", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")     # a file saved on Windows ends its lines with two characters
 
 
 def _email_text(path: Path) -> tuple[str, list[str]]:
@@ -237,7 +241,8 @@ def _email_text(path: Path) -> tuple[str, list[str]]:
 
         body = html.unescape(body)
     attached = [part.get_filename() for part in message.iter_attachments() if part.get_filename()]
-    return "\n".join(head) + "\n\n" + str(body).strip(), attached
+    body = str(body).replace("\r\n", "\n").replace("\r", "\n").strip()
+    return "\n".join(head) + "\n\n" + body, attached
 
 
 def read_words(path: Path, sha: str, cache: ReadingCache) -> tuple[str, list[Page], str]:

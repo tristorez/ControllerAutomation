@@ -101,8 +101,12 @@ def build_report(
         report.title = _MONTH_YEAR.sub(month_label, template_title)
     else:
         report.title = f"{entity}, {clinic}: vendor spend report, {month_label}".strip(", ")
-    report.subtitle = (layout.subtitle if layout and layout.subtitle else
-                       "All amounts before HST unless the column says otherwise. Every number needs a source.")
+    subtitle = (layout.subtitle if layout and layout.subtitle else
+                "All amounts before HST unless the column says otherwise. Every figure names its source.")
+    # The blank template tells whoever fills it in that "every number needs a source". On the
+    # finished report that reads as a note to ourselves, so it says what the report does.
+    report.subtitle = re.sub(r"\b(every (?:number|figure)) needs a source\b", r"\1 names its source", subtitle,
+                             flags=re.IGNORECASE)
 
     report.category_rows = _categories(layout.categories if layout else [], payables, all_findings)
     report.report_spend = (sum((row.invoiced for row in report.category_rows), ZERO)

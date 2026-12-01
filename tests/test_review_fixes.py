@@ -660,6 +660,23 @@ def test_a_fixed_fee_vendors_next_invoice_is_not_last_months_awaited_one():
     assert payables.awaited_arrived == [] and _rules(payables) == ["may_be_booked_twice"]
 
 
+def test_a_fixed_fee_invoice_whose_period_starts_last_month_is_still_this_months():
+    """'Cleaning, September 15 to October 14' on October's invoice mentions a September date. It is October's all the same;
+    only an invoice that says it covers September is September's."""
+    ledger = _books([])
+    october = _invoice(CLEANER, "CS-1104", "2026-10-01", "920.00")
+    october.lines[0].description = "Cleaning, September 15 to October 14"
+    payables = build_payables(ledger, build_profile(ledger), [october], [], [], awaiting=CLEANING_AWAITED,
+                              fixed_fee_vendors=[CLEANER])
+    assert [record.number for record in payables.records] == ["CS-1104"] and payables.awaited_arrived == []
+
+    september = _invoice(CLEANER, "CS-1098", "2026-10-02", "920.00")
+    september.service_month = dt.date(2026, 9, 1)                  # "Cleaning services, September 2026", sent late
+    payables = build_payables(ledger, build_profile(ledger), [september], [], [], awaiting=CLEANING_AWAITED,
+                              fixed_fee_vendors=[CLEANER])
+    assert payables.records == [] and payables.awaited_arrived == ["JE-4150"]
+
+
 def test_a_weekly_invoice_for_the_same_amount_is_not_taken_for_an_awaited_one():
     """Linen at 122.04 a week. One week was booked last month with no invoice; this month's are this month's."""
     waiting = [("Fresh Linen Service", "JE-4199", D("122.04"), "2026-09")]
@@ -857,7 +874,8 @@ EMAIL_TEXT = (
 def test_a_covering_email_saved_as_text_is_shown_and_a_read_me_is_not(tmp_path):
     month = tmp_path / "October"
     month.mkdir()
-    (month / "Email_from_Dana.txt").write_text(EMAIL_TEXT, encoding="utf-8")
+    # Saved the way Notepad on Windows saves it: two characters at the end of every line.
+    (month / "Email_from_Dana.txt").write_bytes(EMAIL_TEXT.replace("\n", "\r\n").encode("utf-8"))
     (month / "README.txt").write_text("Files for October, as exported.", encoding="utf-8")
     items = {item.name: item for item in take_inventory(month, ReadingCache(tmp_path / "cache")).items}
     email = items["Email_from_Dana.txt"]

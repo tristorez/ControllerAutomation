@@ -322,14 +322,14 @@ def build_payables(
             # Not this month's by its date. It may be the invoice an earlier entry was waiting for
             # (never a late copy of something already logged: that has an entry of its own).
             if not late_copy:
-                why_not = _awaited(doc, why_not, awaiting, result, ledger)
+                why_not = _awaited(doc, why_not, awaiting, result, ledger, same_every_month)
         elif posting is None and doc.file in not_ours:
             why_not = not_ours[doc.file]
         elif posting is None:
             # Dated this month and not in this month's ledger. It is the paperwork for something
             # booked and paid earlier only if it says so: a tradesman who writes the invoice weeks
             # after the call-out names the day of the call-out. The amount alone is not enough.
-            why_not = _awaited(doc, "", awaiting, result, ledger)
+            why_not = _awaited(doc, "", awaiting, result, ledger, same_every_month)
         if why_not:
             record.counts_this_month, record.set_aside = False, why_not
             result.set_aside.append(record)
@@ -560,15 +560,19 @@ def _waiting_for(doc: InvoiceDoc, awaiting: list[tuple[str, str, Decimal, str]],
     return sorted(waiting, key=lambda item: item[2] != doc.total)
 
 
-def _says_it_is_for(doc: InvoiceDoc, month: str) -> bool:
+def _says_it_is_for(doc: InvoiceDoc, month: str, month_named_only: bool = False) -> bool:
     """Does the document itself place its work in ``month`` ('2026-09')?
 
     By the month its lines say they cover, or by a date written in one of them ('Emergency
     call-out, September 9'). This is what ties an invoice written weeks later to the job
-    that was paid for on the day.
+    that was paid for on the day. For a vendor billed the same amount every month only the
+    month it says it covers counts: a billing period that starts in the earlier month and
+    runs into this one mentions a date there without being that month's invoice.
     """
     if doc.service_month is not None and month_key(doc.service_month) == month:
         return True
+    if month_named_only:
+        return False
     year = doc.date.year if doc.date else None
     for line in doc.lines:
         named = parse_date(line.description, default_year=year, near=doc.date)
@@ -592,7 +596,7 @@ def _same_amount_every_month(doc: InvoiceDoc, docs: list[InvoiceDoc], postings: 
 
 
 def _awaited(doc: InvoiceDoc, why_not: str, awaiting: list[tuple[str, str, Decimal, str]], result: Payables,
-             ledger: Ledger) -> str:
+             ledger: Ledger, same_every_month: bool = False) -> str:
     """Is this document the invoice an earlier ledger entry was waiting for? If so, say that instead.
 
     ``why_not`` is the reason it would otherwise be set aside ('' if it would be counted this
@@ -603,7 +607,7 @@ def _awaited(doc: InvoiceDoc, why_not: str, awaiting: list[tuple[str, str, Decim
     """
     old = doc.date is not None and doc.date < ledger.period_start
     for vendor, entry, total, month in _waiting_for(doc, awaiting, result):
-        if not (old or _says_it_is_for(doc, month)):
+        if not (old or _says_it_is_for(doc, month, month_named_only=same_every_month)):
             continue
         sources = [doc.ref(), SourceRef(kind="ledger", locator=f"{entry} ({month})")]
         if doc.total == total:
@@ -670,7 +674,7 @@ def _entered_again(doc: InvoiceDoc, posting: Posting, record: InvoiceRecord, awa
         if total != doc.total:
             break
         sources = [doc.ref(), posting.ref(), SourceRef(kind="ledger", locator=f"{entry} ({month})")]
-        if old or _says_it_is_for(doc, month):
+        if old or _says_it_is_for(doc, month, month_named_only=same_every_month):
             result.awaited_arrived.append(entry)
             return Finding(
                 rule="booked_in_two_months", family="ledger", scope="document",
