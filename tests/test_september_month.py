@@ -158,8 +158,8 @@ def test_the_nine_exceptions(september):
         "above_contract", "below_contract", "statement_incomplete", "bank_only", "bank_only", "bank_only",
         "no_invoice_on_file", "ledger_amount_differs", "likely_duplicate",
     ])
-    # What the operating partner cares about comes first.
-    assert [f.rule for f in september.report.exceptions[:2]] == ["below_contract", "above_contract"]
+    # What the operating partner cares about comes first, and anything above contract leads that.
+    assert [f.rule for f in september.report.exceptions[:2]] == ["above_contract", "below_contract"]
 
 
 def test_cover_email_is_kept_for_reference_only(september):

@@ -15,6 +15,7 @@ import calendar
 import datetime as dt
 import re
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -26,6 +27,10 @@ from ..readers.workbook import ContractVendorRow, TrackingWorkbook
 from .payables import InvoiceRecord
 
 KEY_DATE_DAYS = 90      # how far ahead a notice deadline is mentioned
+
+# The ways a contract vendor can be billed above its contract this month. The operating partner
+# asked about anything above contract, so the report shows these in red and counts them.
+ABOVE_FLAGS = {"price_rise", "extra_charges", "billed_twice"}
 
 
 class ContractRow(BaseModel):
@@ -47,6 +52,11 @@ class ContractRow(BaseModel):
     contract_file: str | None = None
     sources: list[SourceRef] = Field(default_factory=list)
     note: str = ""
+    # How this month stands against the contract. "price_rise": above the price in force with no
+    # signed amendment for it. "extra_charges": lines beyond the contract price. "billed_twice": two
+    # invoices for one month. "below": under the price in force. "caught_up": off contract this
+    # month, but nil with the earlier months. "no_invoice": nothing billed yet. Blank: at contract.
+    flag: Literal["", "price_rise", "extra_charges", "billed_twice", "below", "caught_up", "no_invoice"] = ""
 
     def source_text(self) -> str:
         return "; ".join(ref.label() for ref in self.sources)
@@ -203,6 +213,7 @@ def _row_findings(row: ContractRow, contract: Contract | None, tab: ContractVend
                 sources=row.sources[:1],
             ))
         row.note = "No invoice received this month."
+        row.flag = "no_invoice"
         return findings
 
     months_billed: dict[str, list[InvoiceRecord]] = {}
@@ -228,7 +239,8 @@ def _row_findings(row: ContractRow, contract: Contract | None, tab: ContractVend
     if row.running_variance == ZERO and row.months_tracked > 1:
         # This month is off contract, but it puts right an earlier month: over the months tracked, nothing is over or under.
         direction = "above" if row.variance > 0 else "below"
-        row.note = (f"{fmt(abs(row.variance))} {direction} the contract price this month, which makes up for earlier months: "
+        row.flag = "caught_up"
+        row.note = (f"Catch-up for an earlier month: {fmt(abs(row.variance))} {direction} the contract price this month, and "
                     f"over {row.months_tracked} months the vendor has billed exactly the contract amount.")
         findings.append(Finding(
             rule="contract_caught_up", family="contracts", scope="standing", severity="info", for_marcus=True,
@@ -248,12 +260,30 @@ def _row_findings(row: ContractRow, contract: Contract | None, tab: ContractVend
     if row.variance > 0:
         on_file = (f"No signed amendment for {fmt(row.invoiced)} is on file. The contract says: \"{rule}\""
                    if rule else "No signed amendment for this price is on file.")
-        row.note = f"Above contract by {fmt(row.variance)}. No signed amendment on file." + (f" {extras}" if extras else "")
+        if doubled:
+            row.flag = "billed_twice"
+            billed = "; ".join(f"{len(recs)} invoices cover {month} ({', '.join(r.number for r in recs)})"
+                               for month, recs in doubled.items())
+            row.note = f"Above contract by {fmt(row.variance)}: {billed}."
+        elif extras:
+            row.flag = "extra_charges"
+            row.note = f"Above contract by {fmt(row.variance)}. {extras}"
+        else:
+            # The price itself has gone up, and nothing signed says it may. What the operating
+            # partner needs is the gap and what it adds up to over a year if it carries on.
+            row.flag = "price_rise"
+            waiting = [term for term in (contract.unsigned if contract else []) if term.amount == row.invoiced]
+            row.note = (f"Price rise without a signed amendment: {fmt(row.variance)} a month above contract "
+                        f"({fmt(row.variance * 12)} a year if it continues)."
+                        + (f" {waiting[0].label} is on file but not signed by both parties." if waiting else "")
+                        + running)
         findings.append(Finding(
             rule="above_contract", family="contracts", scope="standing", for_marcus=True,
             identity=f"contract_variance:{key}",
             facts={"contract": str(row.contract_amount), "invoiced": str(row.invoiced)}, amount=row.variance,
-            title=(f"{name}: invoiced {fmt(row.invoiced)} against a contract price of {fmt(row.contract_amount)} "
+            # Named for what it is wherever it is listed, not only when the controller's note explains it.
+            title=(f"{name}: " + ("a price rise with no signed amendment, " if row.flag == "price_rise" else "")
+                   + f"invoiced {fmt(row.invoiced)} against a contract price of {fmt(row.contract_amount)} "
                    f"({fmt(row.variance)} above)"),
             detail=(on_file + (f" {extras}" if extras else "") + running).strip(),
             suggestion="Get a signed amendment, or ask the vendor to bill at the contract price and credit the difference.",
@@ -261,6 +291,7 @@ def _row_findings(row: ContractRow, contract: Contract | None, tab: ContractVend
         ))
     else:
         since = f" in force from {row.term_effective:%b %d, %Y}" if amendment and row.term_effective else ""
+        row.flag = "below"
         row.note = (f"Billed {fmt(-row.variance)} below {row.term_label}{since}. Expect a catch-up invoice."
                     if amendment else f"Below contract by {fmt(-row.variance)}.")
         findings.append(Finding(

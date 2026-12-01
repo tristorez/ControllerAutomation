@@ -85,14 +85,15 @@ looking closer.
 |---|---|---|
 | **Open** | You have seen it and it still needs fixing. | It comes back every month, with your note, until the month's files clear it or you close it. |
 | **Disputed** | You are arguing it with the vendor. | The same as Open. |
-| **Accepted** | It is known and agreed, such as a price difference you have decided to live with. | If the files still show it, it stays on the list, lower down, with your note, and asks to be confirmed again after six months. A one-off item is not raised again. |
+| **Accepted** | It is known and agreed, such as a price difference you have decided to live with. | If the files still show it, it stays on the list, lower down, with your note, and asks to be confirmed again after six months. A price above contract is the exception: it stays at the top of Marcus's page with your note, because whether a price rise stands is his call too. A one-off item is not raised again. |
 | **Resolved** | It was dealt with outside the tool, such as a credit received. | It is not carried forward. If the files still show it, it stays at the bottom of the list, marked Resolved. |
 
 Things to know:
 
 - **A note never changes a number.** If you agreed a price with a vendor by phone, write
-  that in the note. The item still shows as above contract until a signed amendment is in
-  the contracts folder. That is on purpose: the report shows what the paperwork supports.
+  that in the note. The item still shows as above contract, in red on Marcus's page as a
+  price rise without a signed amendment, until a signed amendment is in the contracts
+  folder. That is on purpose: the report shows what the paperwork supports.
 - **Nothing drops off the list by itself.** An item goes away when the month's files clear
   it (the missing invoice arrives, the correcting entry is booked) or when you mark it
   Resolved. Otherwise it comes back next month, marked with the month it was first raised.

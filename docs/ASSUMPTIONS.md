@@ -17,7 +17,8 @@ Each one says what would change it. Questions marked **Ask Dana** are the ones t
 4. **A verbal agreement is not a contract change.** MedWaste's contract says the price changes
    only by a signed written amendment. So 410 against 385 stays on the report as 25.00 above
    contract, with Dana's explanation beside it, until a signed amendment is in the contracts
-   folder. **Ask Dana** for one.
+   folder. The report calls it a price rise without a signed amendment, in red, and gives
+   what it adds up to over a year (300.00) if it continues. **Ask Dana** for an amendment.
 5. **PawPrint's amendment applies to September.** It takes effect September 1, 2026 for
    periods beginning on or after that date, so the September invoice at 1,450 is 170.00
    below the 1,620 in force. I expect a catch-up invoice and suggest accruing 170.00.
@@ -76,15 +77,20 @@ Each one says what would change it. Questions marked **Ask Dana** are the ones t
     price rise, the plumbing invoice to follow) were recorded by hand as her notes on those
     exceptions. Her point about the insurer's claim paid as one deposit against two ledger
     entries, needed no note: the tool matched 4,180.00 to 2,100.00 and 2,080.00 by itself.
-21. **A status never hides a contract difference.** Marking MedWaste as Accepted moves it
-    down the list and prints the note; it stays on Marcus's page until a signed amendment is
-    in the contracts folder.
+21. **A price rise without paperwork is always flagged to Marcus.** Whether a price rise
+    stands is his question as much as Dana's, and the cost plan is his. So a price above
+    contract with no signed amendment is named as such on every line that shows it, in red in
+    the figures across the top and the contract table, with what it adds up to over a year.
+    It stays at the top of the exception list whatever status Dana gives it, with her note
+    beside it, until a signed amendment is in the contracts folder. Only marking it Resolved
+    moves it down the list; it stays in the table and the figures across the top regardless.
 22. **Contract differences lead the exception list**, above bank and ledger items, because
     the report's reader asked about anything above contract. A bill below contract is listed
-    too: it usually means a catch-up bill is coming.
+    too, after any above it, in amber: it usually means a catch-up bill is coming.
 23. **A catch-up bill is not an overcharge.** Amounts are tracked by the month they are for,
     so 1,620.00 plus September's 170.00 in one later invoice nets to nil against the
-    contract and is reported for information.
+    contract and is reported for information. On the report it is not red and is not counted
+    among the vendors above contract; its note says it is a catch-up.
 24. **A clinic's first month may not reconcile by itself.** If last month's reconciliation
     had open items, the tool has nothing to carry them from. It shows the opening difference
     and points at the entries that would explain it. From the second month it carries open
@@ -105,3 +111,6 @@ Each one says what would change it. Questions marked **Ask Dana** are the ones t
     earlier job, is counted in that month, the tool points out that the amount is the same,
     and Dana decides. If a late invoice has also been entered in the ledger again, the tool
     says the cost is now in two months.
+27. **Marcus's items that are not exceptions are printed too.** A contract notice date in the
+    next 90 days is in the figures across the top. A document Dana leaves out is listed for
+    information with her reason, and the reason is also printed beside the figure it changed.

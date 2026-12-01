@@ -35,6 +35,12 @@ _FAMILY_ORDER = ["inputs", "bank", "contracts", "ledger", "invoices", "payments"
 # that, new and changed items come before ones the controller has already looked at, and
 # anything she has marked resolved comes last.
 _STATUS_ORDER = {"New": 0, "Changed": 0, "Review due": 0, "Open": 1, "Disputed": 1, "Accepted": 2, "Resolved": 3}
+# A price above the contract leads them all, whatever status the controller has given it, until
+# it is resolved: whether a price rise stands is the operating partner's question, so her status
+# does not move it down his page. A signed amendment on file is what clears it.
+_ABOVE_CONTRACT = {"above_contract", "amendment_not_signed"}
+# The other contract items, among themselves: a bill below the contract usually means a catch-up to come.
+_CONTRACT_ORDER = {"contract_billed_twice": 1, "contract_no_invoice": 2, "below_contract": 3}
 
 
 class CategoryRow(BaseModel):
@@ -125,13 +131,16 @@ def build_report(
         ))
 
     everything = all_findings + report.findings
-    report.exceptions = sorted(
-        (f for f in everything if f.severity == "action"),
-        key=lambda f: (f.status == "Resolved", not f.for_marcus, _STATUS_ORDER.get(f.status, 0),
-                       _FAMILY_ORDER.index(f.family) if f.family in _FAMILY_ORDER else 99, -(f.amount or ZERO)),
-    )
+    report.exceptions = sorted((f for f in everything if f.severity == "action"), key=_exception_order)
     report.notes = [f for f in everything if f.severity == "info"]
     return report
+
+
+def _exception_order(finding: Finding) -> tuple:
+    """Where an exception sits on the list: the operating partner's items first, a price above contract leading them."""
+    return (finding.status == "Resolved", not finding.for_marcus, finding.rule not in _ABOVE_CONTRACT,
+            _STATUS_ORDER.get(finding.status, 0), _CONTRACT_ORDER.get(finding.rule, 9),
+            _FAMILY_ORDER.index(finding.family) if finding.family in _FAMILY_ORDER else 99, -(finding.amount or ZERO))
 
 
 # --------------------------------------------------------------------------- categories
@@ -140,6 +149,17 @@ def build_report(
 def _code_of(label: str) -> str:
     m = re.match(r"^\s*(\d{3,6})\b", label or "")
     return m.group(1) if m else ""
+
+
+def _with_tax(total: Decimal | None, spend: Decimal | None, other_tax: Decimal, pattern: str) -> str:
+    """The amount with tax, worded by ``pattern``, when it differs from the amount before tax; else nothing.
+
+    The report's columns are before HST, but the exception list quotes totals as they were booked
+    or paid. Giving both where an item appears in each lets a reader see they are the same thing.
+    """
+    if total is None or spend is None or total == spend:
+        return ""
+    return pattern.format(fmt(total)).replace("with HST", "with tax") if other_tax else pattern.format(fmt(total))
 
 
 def _categories(standard: list[Category], payables: Payables, findings: list[Finding]) -> list[CategoryRow]:
@@ -178,7 +198,9 @@ def _categories(standard: list[Category], payables: Payables, findings: list[Fin
             else:
                 row.without_document += 1
                 row.entries.append(record.posting_entry or "")
-                notes.append(f"No invoice on file for {record.vendor}; amount from ledger entry {record.posting_entry}.")
+                # The exception list quotes the ledger's total, tax and all; say it here too, so the two agree.
+                notes.append(f"No invoice on file for {record.vendor}; amount from ledger entry {record.posting_entry}"
+                             f"{_with_tax(record.total, record.spend, record.other_tax, ' ({} with HST)')}.")
             if record.other_tax:
                 notes.append(f"Includes {fmt(record.other_tax)} of sales tax that is not recoverable.")
             if len(record.gl_accounts) > 1:
@@ -186,21 +208,40 @@ def _categories(standard: list[Category], payables: Payables, findings: list[Fin
             posting = booked.get(record.posting_entry or "")
             if posting is not None and record.amounts_from == "document" and posting.spend != (record.spend or ZERO):
                 over = posting.spend - (record.spend or ZERO)
+                with_tax = posting.total - record.total if record.total is not None else None
+                both = (f" before HST, {fmt(abs(with_tax))} with HST" if with_tax is not None and abs(with_tax) != abs(over)
+                        else "")
                 notes.append(f"{record.number} is {fmt(abs(over))} {'too high' if over > 0 else 'too low'} in the "
-                             f"ledger (entry {posting.entry}); this figure is from the invoice.")
+                             f"ledger{both} (entry {posting.entry}); this figure is from the invoice.")
             if record.service_month and record.date and (record.service_month.year, record.service_month.month) != (
                     record.date.year, record.date.month):
                 notes.append(f"{record.vendor}'s bill covers {record.service_month:%B} usage.")
             if record.amounts_from == "ledger" and record.doc_file:
                 notes.append(f"{record.number or record.doc_file} could not be read reliably; amount from the ledger.")
         for finding in duplicates:
-            both = [record.number for record in records if record.key in finding.identity]
-            if len(both) >= 2:
-                notes.append(f"{both[0]} and {both[1]} look like the same invoice billed twice.")
+            pair = [record for record in records if record.key in finding.identity]
+            if len(pair) >= 2:
+                first, second = pair[0], pair[1]
+                each = ""
+                if first.spend is not None and (first.spend, first.total) == (second.spend, second.total):
+                    each = f" ({fmt(first.spend)} each before HST" + _with_tax(first.total, first.spend, first.other_tax,
+                                                                                 ", {} with HST") + ")"
+                notes.append(f"{first.number} and {second.number} look like the same invoice billed twice{each}.")
         if by_vendor:
             row.largest_vendor = max(by_vendor, key=by_vendor.get)
             row.largest_amount = by_vendor[row.largest_vendor]
         row.note = " ".join(dict.fromkeys([row.note] + notes)).strip()
+
+    # A document the controller left out changes a figure, so the reason is shown beside that figure.
+    for record in payables.set_aside:
+        if not record.set_aside.startswith("Excluded by the controller"):
+            continue
+        label = record.gl_accounts[0] if record.gl_accounts else ""
+        key = _code_of(label) or label
+        if key in rows:
+            amount = f" ({fmt(record.spend)} before HST)" if record.spend is not None else ""
+            reason = record.set_aside.rstrip(".") + "."
+            rows[key].note = f"{rows[key].note} {record.vendor} {record.number}{amount} is left out of this report. {reason}".strip()
 
     # Dana's standard rows first, in her order; anything new below them.
     ordered = [rows[key] for key in order if rows[key].standard]

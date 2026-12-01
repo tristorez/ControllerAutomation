@@ -1,8 +1,10 @@
 """The one-page vendor spend report, as a PDF for the operating partner.
 
-Same content and column order as the "Vendor spend report" tab in Dana's workbook. It is
-always exactly one page: the type shrinks a little first, then the exception list is
-shortened with a pointer to the workbook, until everything fits.
+Same content and column order as the "Vendor spend report" tab in Dana's workbook. Across the
+top, four figures say what the page holds for him: the month's vendor spend, the contract
+vendors billed above their contract, the next contract notice date, and the bank
+reconciliation. It is always exactly one page: the type shrinks a little first, then the
+exception list is shortened with a pointer to the workbook, until everything fits.
 """
 
 from __future__ import annotations
@@ -10,6 +12,7 @@ from __future__ import annotations
 import datetime as dt
 import io
 import re
+from decimal import Decimal
 from pathlib import Path
 
 from reportlab.lib import colors
@@ -20,16 +23,17 @@ from reportlab.lib.units import inch
 from reportlab.platypus import BaseDocTemplate, Frame, PageTemplate, Paragraph, Spacer, Table, TableStyle
 
 from ..dates import tidy
-from decimal import Decimal
-
+from ..models import Finding, SourceRef
 from ..money import ZERO, fmt
+from ..reconcile.contracts import ABOVE_FLAGS, ContractRow
 from ..results import MonthResult
 
 _DARK = colors.HexColor("#1F2937")       # text and the strong rules
 _ACCENT = colors.HexColor("#1D3A5F")     # title and the rule under it
 _RULE = colors.HexColor("#E4E7EC")       # light lines between rows
 _SHADE = colors.HexColor("#F2F4F7")      # header rows, total row, figures band
-_RED = colors.HexColor("#B42318")
+_RED = colors.HexColor("#B42318")        # above contract, or not reconciled
+_AMBER = colors.HexColor("#B54708")      # to watch: below contract, a notice date coming, a caveat
 _GREEN = colors.HexColor("#067647")
 _GREY = colors.HexColor("#667085")
 
@@ -38,6 +42,10 @@ _WIDTH = 10.1   # inches across the page between the margins; every table spans 
 # (body font size, most exceptions shown): tried in order until the report fits on one page.
 _FITS = [(8.0, 99), (7.5, 99), (7.25, 99), (7.0, 99), (7.0, 12), (6.75, 12), (6.5, 12), (6.5, 9), (6.0, 9), (6.0, 6),
          (5.5, 6), (5.5, 4)]
+
+# Items for the operating partner that the page already shows elsewhere: notice dates in the
+# figures across the top, a catch-up beside its vendor in the contract table.
+_SHOWN_ELSEWHERE = {"contract_notice_date", "contract_caught_up"}
 
 
 def write_report_pdf(result: MonthResult, out_dir: Path) -> Path:
@@ -64,6 +72,10 @@ def _clean(text) -> str:
     return text.encode("cp1252", "replace").decode("cp1252")
 
 
+def _hex(color) -> str:
+    return "#" + color.hexval()[2:]
+
+
 def _build(result: MonthResult, size: float, most_exceptions: int) -> tuple[bytes, int]:
     report = result.report
     body = ParagraphStyle("body", fontName="Helvetica", fontSize=size, leading=size * 1.25, textColor=_DARK)
@@ -73,13 +85,9 @@ def _build(result: MonthResult, size: float, most_exceptions: int) -> tuple[byte
     small = ParagraphStyle("small", parent=body, fontSize=size - 0.8, leading=(size - 0.8) * 1.22, textColor=_GREY)
     section = ParagraphStyle("section", parent=head, fontSize=size + 1, leading=(size + 1) * 1.2, textColor=_ACCENT)
 
-    def money(amount, flag: bool = False, bold: bool = False) -> Paragraph:
+    def money(amount, bold: bool = False) -> Paragraph:
         text = _clean(fmt(amount, "")) if amount is not None else ""
-        if flag and amount:
-            text = f'<font color="#B42318"><b>{text}</b></font>'
-        elif bold:
-            text = f"<b>{text}</b>"
-        return Paragraph(text, right)
+        return Paragraph(f"<b>{text}</b>" if bold and text else text, right)
 
     story = [
         Paragraph(_clean(report.title), ParagraphStyle("title", fontName="Helvetica-Bold", fontSize=size + 5,
@@ -98,10 +106,14 @@ def _build(result: MonthResult, size: float, most_exceptions: int) -> tuple[byte
     for row in report.contract_rows:
         rows.append([
             Paragraph(_clean(row.vendor), body), money(row.contract_amount), money(row.invoiced),
-            money(row.variance if row.variance is not None else None, flag=True) if row.variance else money(row.variance),
-            money(row.paid), Paragraph(_clean(_short_source(row.source_text())), small), Paragraph(_clean(row.note), body),
+            Paragraph(_variance(row), right), money(row.paid),
+            Paragraph(_clean(_refs(row.sources, contract_file=row.contract_file)), small), Paragraph(_clean(row.note), body),
         ])
-    story.append(_table(rows, [1.6, 0.9, 0.85, 0.9, 0.95, 2.55, 2.35], size))
+    if report.contract_rows:
+        rows.append([Paragraph("<b>Contract vendors</b>", body), "",
+                     money(sum((row.invoiced for row in report.contract_rows), ZERO), bold=True), "", "", "", ""])
+    story.append(_table(rows, [1.6, 0.9, 0.85, 0.9, 0.95, 2.2, 2.7], size, total_rows=1 if report.contract_rows else 0,
+                        shade_last=False))
     story.append(Spacer(1, 5))
 
     # ---- other spend by category
@@ -112,17 +124,17 @@ def _build(result: MonthResult, size: float, most_exceptions: int) -> tuple[byte
         count = str(row.count) if not row.without_document else f"{row.count} (+{row.without_document} with no invoice)"
         rows.append([
             Paragraph(_clean(row.label), body), money(row.invoiced), Paragraph(count, right),
-            Paragraph(_clean(row.largest_vendor), body), Paragraph(_clean(_short_source(row.source_text())), small),
+            Paragraph(_clean(row.largest_vendor), body), Paragraph(_clean(_category_source(row)), small),
             Paragraph(_clean(row.note), body),
         ])
     other = sum((row.invoiced for row in report.category_rows), ZERO)
     rows.append([Paragraph("<b>Other spend</b>", body), money(other, bold=True), "", "", "", ""])
-    rows.append([Paragraph("<b>Total vendor spend, with contract vendors</b>", body), money(report.report_spend, bold=True),
-                 "", "", Paragraph("Ties to the ledger: see the Bridge tab of the workbook", small), ""])
-    story.append(_table(rows, [1.6, 0.9, 0.85, 1.7, 2.65, 2.4], size, total_rows=2))
+    rows.append([Paragraph("<b>Total vendor spend</b>", body), money(report.report_spend, bold=True),
+                 "", "", "", Paragraph("Ties to the ledger: see the Bridge tab of the workbook.", small)])
+    story.append(_table(rows, [1.6, 0.9, 0.85, 1.7, 1.75, 3.3], size, total_rows=2))
     story.append(Spacer(1, 5))
 
-    # ---- exceptions
+    # ---- exceptions, and the operating partner's items the page does not already show
     shown = report.exceptions[:most_exceptions]
     story.append(Paragraph("Exceptions the controller needs to look at"
                            + (f" ({len(report.exceptions)})" if report.exceptions else ""), section))
@@ -130,16 +142,10 @@ def _build(result: MonthResult, size: float, most_exceptions: int) -> tuple[byte
         story.append(Paragraph("None this month.", body))
     lines = []
     for number, finding in enumerate(shown, 1):
-        source = _short_source(finding.source_text(), 70)
-        standing = ""
-        if finding.status != "New":
-            note = f': "{finding.note}"' if finding.note else ""
-            if len(note) > 150:
-                note = note[:147].rstrip() + '..."'
-            standing = f' <font color="#175CD3">{_clean(finding.status)}{_clean(note)}</font>'
-        lines.append([Paragraph(f'<font color="#667085"><b>{number}</b></font>', right),
-                      Paragraph(_clean(finding.title) + standing
-                                + (f' <font color="#667085">[{_clean(source)}]</font>' if source else ""), body)])
+        lines.append([Paragraph(f'<font color="#667085"><b>{number}</b></font>', right), _exception_line(finding, body)])
+    for finding in _for_information(report):
+        lines.append([Paragraph('<font color="#667085"><b>i</b></font>', right),
+                      _exception_line(finding, body, lead="<b>For information:</b> ")])
     if lines:
         table = Table(lines, colWidths=[0.22 * inch, (_WIDTH - 0.22) * inch])
         table.setStyle(TableStyle([
@@ -172,6 +178,44 @@ def _build(result: MonthResult, size: float, most_exceptions: int) -> tuple[byte
     return buffer.getvalue(), document.page
 
 
+def _variance(row: ContractRow) -> str:
+    """The above / (below) figure: red above the contract, amber below it, a dash at it.
+
+    A catch-up that nets an earlier month to nil is shown plainly: it is not a price above contract.
+    """
+    if row.variance is None:
+        return ""
+    if row.variance == ZERO:
+        return "–"
+    text = _clean(fmt(row.variance))
+    if row.flag in ABOVE_FLAGS:
+        return f'<font color="{_hex(_RED)}"><b>{text}</b></font>'
+    if row.flag == "below":
+        return f'<font color="{_hex(_AMBER)}"><b>{text}</b></font>'
+    return text
+
+
+def _exception_line(finding: Finding, style: ParagraphStyle, lead: str = "") -> Paragraph:
+    """One line of the list: what was found, how the controller has it, and where it came from."""
+    standing = ""
+    if finding.status != "New":
+        note = f': "{finding.note}"' if finding.note else ""
+        if len(note) > 150:
+            note = note[:147].rstrip() + '..."'
+        standing = f' <font color="#175CD3">{_clean(finding.status)}{_clean(note)}</font>'
+    source = _refs(finding.sources, limit=90)
+    return Paragraph(lead + _clean(finding.title) + standing
+                     + (f' <font color="#667085">[{_clean(source)}]</font>' if source else ""), style)
+
+
+def _for_information(report) -> list[Finding]:
+    """The operating partner's own items that are not exceptions and are not shown elsewhere on the page.
+
+    A document the controller left out is one: it changes a figure, so its reason must be on the page.
+    """
+    return [finding for finding in report.notes if finding.for_marcus and finding.rule not in _SHOWN_ELSEWHERE]
+
+
 def _rule(color, weight: float, space_before: float = 0, space_after: float = 0) -> Table:
     """A horizontal line across the page."""
     line = Table([[""]], colWidths=[_WIDTH * inch], rowHeights=[0.1])
@@ -189,7 +233,7 @@ def _figures(result: MonthResult, size: float) -> Table:
     figure = ParagraphStyle("figure", fontName="Helvetica-Bold", fontSize=size + 5, leading=size + 6.5, textColor=_DARK)
 
     def tile(value: str, caption: str, color=None) -> list:
-        shade = f' color="#{color.hexval()[2:]}"' if color is not None else ""
+        shade = f' color="{_hex(color)}"' if color is not None else ""
         return [Paragraph(f"<font{shade}>{_clean(value)}</font>", figure), Paragraph(caption, label)]
 
     tiles: list[tuple[float, list]] = []
@@ -198,19 +242,21 @@ def _figures(result: MonthResult, size: float) -> Table:
     if held:
         spend += (f": {fmt(report.report_spend - held)} from {invoices} invoices on file; {fmt(held)} booked with no "
                   f"invoice yet ({_clean(', '.join(waiting_for))})")
-    tiles.append((3.1, tile(fmt(report.report_spend), spend + ".")))
+    tiles.append((2.35, tile(fmt(report.report_spend), spend + ".")))
     if report.contract_rows:
-        off = _off_contract(report)
-        caption = ("Contract vendors billed off contract: " + "; ".join(off)) if off else "Contract vendors, all billed at their contract price"
-        tiles.append((2.95, tile(f"{len(off)} of {len(report.contract_rows)}", caption + ".", _RED if off else _GREEN)))
+        above = _above_contract(report)
+        tiles.append((3.2, tile(f"{len(above)} of {len(report.contract_rows)}", _contract_caption(report),
+                                 _RED if above else _GREEN)))
+    tiles.append((2.3, _notice_tile(report, tile)))
     if result.accounts:
         reconciled = sum(1 for account in result.accounts if account.reconciled)
-        caveat = _statement_caveat(result)
-        tiles.append((2.3, tile(f"{reconciled} of {len(result.accounts)}",
-                                 "Bank accounts reconciled" + (f"; {caveat}" if caveat else "") + ".",
-                                 _GREEN if reconciled == len(result.accounts) else _RED)))
-    tiles.append((1.4, tile(str(len(report.exceptions)), "Exceptions for the controller, listed below." if report.exceptions
-                            else "Exceptions for the controller.", _RED if report.exceptions else _GREEN)))
+        caveat = _statement_caveat(result, short=True)
+        everything = reconciled == len(result.accounts)
+        caption = "Bank accounts reconciled" + (f"; {caveat}" if caveat else "") + "."
+        caption += (f" {len(report.exceptions)} exception{'s' if len(report.exceptions) != 1 else ''} for the controller "
+                    "below." if report.exceptions else " No exceptions for the controller.")
+        tiles.append((2.25, tile(f"{reconciled} of {len(result.accounts)}", caption,
+                                _RED if not everything else (_AMBER if caveat else _GREEN))))
 
     gap = 0.1
     scale = (_WIDTH - gap * (len(tiles) - 1)) / sum(width for width, _ in tiles)
@@ -232,8 +278,72 @@ def _figures(result: MonthResult, size: float) -> Table:
     return band
 
 
-def _table(rows: list[list], widths_in_inches: list[float], size: float, total_rows: int = 0) -> Table:
-    """Rules between rows and none between columns; a shaded header, and the total row set apart."""
+def _above_contract(report) -> list[ContractRow]:
+    """Contract vendors billed above their contract this month. A catch-up for an earlier month is not one."""
+    return [row for row in report.contract_rows if row.flag in ABOVE_FLAGS]
+
+
+def _why_above(row: ContractRow) -> str:
+    """A contract vendor above its contract, in a few words (markup-safe)."""
+    vendor = _clean(row.vendor)
+    if row.flag == "price_rise":
+        return (f"{vendor}, a price rise with no signed amendment: {fmt(row.variance)} a month, "
+                f"{fmt(row.variance * 12)} a year")
+    if row.flag == "extra_charges":
+        return f"{vendor}, {fmt(row.variance)} of extra charges"
+    return f"{vendor}, {fmt(row.variance)}, billed twice for one month"
+
+
+def _contract_caption(report) -> str:
+    """What the contract figure counts, and the contract vendors to watch that it does not count (markup-safe)."""
+    above = _above_contract(report)
+    parts = [("Above contract: " + "; ".join(_why_above(row) for row in above) + ".") if above
+             else "No contract vendor billed above its contract price."]
+    below = [row for row in report.contract_rows if row.flag == "below"]
+    if below:
+        parts.append("Below: " + "; ".join(f"{_clean(row.vendor)} {fmt(-row.variance)}" for row in below)
+                     + (", a catch-up is expected." if any("catch-up" in row.note for row in below) else "."))
+    for row in report.contract_rows:
+        if row.flag == "caught_up":
+            parts.append(f"{_clean(row.vendor)}'s {fmt(abs(row.variance))} catches up an earlier month.")
+    return " ".join(parts)
+
+
+_NOTICE = re.compile(r"^(?P<vendor>.+?): the current term ends (?P<end>.+?) and (?P<what>renews for \d+ months|ends) "
+                     r"unless notice is given by (?P<deadline>.+)$")
+
+
+def _notice_tile(report, tile) -> list:
+    """The next date by which notice must be given on a contract, or none in the next 90 days."""
+    notices = sorted((finding for finding in report.notes if finding.rule == "contract_notice_date"),
+                     key=lambda finding: finding.facts.get("deadline", ""))
+    if not notices:
+        return tile("None", "No contract renewal or notice date in the next 90 days.")
+    first = notices[0]
+    try:
+        deadline = dt.date.fromisoformat(first.facts["deadline"])
+        value = f"{deadline:%b} {deadline.day}, {deadline.year}"
+    except (KeyError, ValueError):
+        value = "Due"
+    found = _NOTICE.match(first.title)
+    if found and found["what"].startswith("renews"):
+        caption = (f"Last day to give notice: {_clean(found['vendor'])}'s term ends {_clean(found['end'])} and "
+                   f"{found['what']}")
+    elif found:
+        caption = f"Last day to give notice: {_clean(found['vendor'])}'s term ends {_clean(found['end'])}"
+    else:
+        caption = _clean(first.title)
+    caption += f" at {fmt(first.amount)} a month." if first.amount else "."
+    later = [_NOTICE.match(finding.title) for finding in notices[1:]]
+    if later:
+        caption += " Also: " + "; ".join(f"{_clean(m['vendor'])} by {_clean(m['deadline'])}" if m else _clean(f.title)
+                                         for m, f in zip(later, notices[1:])) + "."
+    return tile(value, caption, _AMBER)
+
+
+def _table(rows: list[list], widths_in_inches: list[float], size: float, total_rows: int = 0,
+           shade_last: bool = True) -> Table:
+    """Rules between rows and none between columns; a shaded header, and the total rows set apart."""
     table = Table(rows, colWidths=[w * inch for w in widths_in_inches], repeatRows=1)
     style = [
         ("BACKGROUND", (0, 0), (-1, 0), _SHADE),
@@ -247,37 +357,54 @@ def _table(rows: list[list], widths_in_inches: list[float], size: float, total_r
     ]
     if total_rows:
         style.append(("LINEABOVE", (0, -total_rows), (-1, -total_rows), 0.9, _DARK))
-        style.append(("BACKGROUND", (0, -1), (-1, -1), _SHADE))
-        style.append(("LINEBELOW", (0, -1), (-1, -1), 0.9, _DARK))
+        if shade_last:
+            style.append(("BACKGROUND", (0, -1), (-1, -1), _SHADE))
+            style.append(("LINEBELOW", (0, -1), (-1, -1), 0.9, _DARK))
     table.setStyle(TableStyle(style))
     return table
 
 
-def _short_source(text: str, limit: int = 150) -> str:
-    """Sources without their folder names, fitted to a cell.
+def _ref(ref: SourceRef, contract_file: str | None = None) -> str:
+    """One source, as short as it can be and still be found: the file's own name and its page.
 
-    A reference is never cut in the middle. If they do not all fit, a bank line's wording is
-    dropped first (the file and page remain), then whole references, with a count of the rest.
+    In the contract table the vendor's own contract is simply "Contract". A bank line's wording
+    is left out: the line itself is already in the text it supports.
     """
-    pieces = []
-    for piece in text.split("; "):
-        if "/" in piece:
-            head, _, tail = piece.rpartition("/")
-            piece = (head.rsplit(" ", 1)[0] + " " if " " in head else "") + tail
-        pieces.append(piece.strip())
+    if ref.kind not in {"file", "bank"}:
+        return ref.label()
+    name = (ref.file or "").rsplit("/", 1)[-1] or "Bank statement"
+    if contract_file and ref.file == contract_file:
+        name = "Contract"
+    where = f" p. {ref.page}" if ref.page else ""      # a non-breaking space keeps "p. 1" on one line
+    extra = ""
+    if ref.kind == "file" and ref.locator and ref.locator != "Original agreement" and ref.locator not in name:
+        extra = f" ({ref.locator})"
+    return f"{name}{where}{extra}"
+
+
+def _refs(sources: list[SourceRef], contract_file: str | None = None, limit: int | None = None) -> str:
+    """Sources for one cell or line. With a limit, whole references are kept and the rest counted, never cut."""
+    pieces = list(dict.fromkeys(_ref(ref, contract_file) for ref in sources))
     joined = "; ".join(pieces)
-    if len(joined) <= limit:
+    if limit is None or len(joined) <= limit:
         return joined
-    # A bank reference reads "Bank statement <file>, page N: <the line>". The line is already in the title.
-    pieces = [re.sub(r"^Bank statement (.+?, page \d+): .*$", r"\1", piece) for piece in pieces]
     kept: list[str] = []
     for index, piece in enumerate(pieces):
-        rest = len(pieces) - index - 1
-        tail = f"; +{rest} more" if rest else ""
-        if kept and len("; ".join(kept + [piece])) + len(tail) > limit:
-            return "; ".join(kept) + f"; +{len(pieces) - index} more"
+        rest = len(pieces) - index
+        if kept and len("; ".join(kept + [piece])) + len(f"; +{rest - 1} more") > limit:
+            return "; ".join(kept) + f"; +{rest} more"
         kept.append(piece)
     return "; ".join(kept)
+
+
+def _category_source(row) -> str:
+    """Where a category's figure comes from: its rows of the invoice log, and any ledger entry with no invoice."""
+    parts = []
+    if row.count:
+        parts.append(f"Invoice log, account {row.code}" if row.code else "Invoice log")
+    if row.entries:
+        parts.append(("Ledger entry " if len(row.entries) == 1 else "Ledger entries ") + ", ".join(row.entries))
+    return "; ".join(parts)
 
 
 def _spend_split(result: MonthResult) -> tuple[int, Decimal, list[str]]:
@@ -288,21 +415,16 @@ def _spend_split(result: MonthResult) -> tuple[int, Decimal, list[str]]:
     return sum(1 for record in counted if record.doc_file), held, [record.vendor for record in no_document]
 
 
-def _off_contract(report) -> list[str]:
-    """Each contract vendor billed off contract, as 'Vendor 170.00 below' (markup-safe)."""
-    return [f"{_clean(row.vendor)} {fmt(abs(row.variance))} {'above' if row.variance > 0 else 'below'}"
-            for row in report.contract_rows if row.variance]
-
-
-def _statement_caveat(result: MonthResult) -> str:
+def _statement_caveat(result: MonthResult, short: bool = False) -> str:
     incomplete = sum(1 for finding in result.findings if finding.rule == "statement_incomplete")
     if incomplete == 1:
-        return "1 statement is missing a page; its entries are confirmed in total only"
+        return ("1 statement is missing a page (its entries agree in total)" if short else
+                "1 statement is missing a page; its entries are confirmed in total only")
     return f"{incomplete} statements are incomplete" if incomplete else ""
 
 
 def _headline(result: MonthResult) -> str:
-    """One sentence a non-accountant can read: what was spent, and what is off contract."""
+    """One sentence a non-accountant can read: what was spent, and what is above contract."""
     report = result.report
     invoices, held, waiting_for = _spend_split(result)
     if held:
@@ -313,11 +435,12 @@ def _headline(result: MonthResult) -> str:
         source = f", from {invoices} invoices"
     parts = [f"<b>Vendor spend for {_clean(result.month_label)}: {fmt(report.report_spend)} before HST</b>{source}."]
     if report.contract_rows:
-        off = _off_contract(report)
-        if off:
-            parts.append(f'<font color="#B42318"><b>{len(off)} of {len(report.contract_rows)} contract vendors are off contract:</b></font> {"; ".join(off)}.')
+        above = _above_contract(report)
+        if above:
+            parts.append(f'<font color="#B42318"><b>{len(above)} of {len(report.contract_rows)} contract vendors billed above '
+                         f'contract:</b></font> {"; ".join(_why_above(row) for row in above)}.')
         else:
-            parts.append(f"All {len(report.contract_rows)} contract vendors were billed at their contract price.")
+            parts.append("No contract vendor billed above its contract price.")
     reconciled = [account for account in result.accounts if account.reconciled]
     if result.accounts:
         caveat = _statement_caveat(result)
