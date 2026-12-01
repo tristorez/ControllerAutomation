@@ -1,8 +1,9 @@
 # Assumptions
 
 Where the files or the brief did not settle a question, I made the call below and kept going.
-Each one says what would change it. Items marked **Asked Dana** or **Asked Marcus** were put to
-them by email; each holds until they answer.
+Each one says what would change it. I put some of them to Dana and Marcus by email: those
+marked **Asked Marcus** hold until he answers, and **Dana answered** or **Marcus answered**
+records a reply.
 
 ## About the numbers on the report
 
@@ -16,15 +17,16 @@ them by email; each holds until they answer.
    contract files. Dana's "Contract vendors" tab is compared with them, not used in their
    place. That tab was missing both amendments. The contracts folder is taken as complete:
    the tool cannot know about an agreement nobody filed, such as a discount a vendor is not
-   applying. **Asked Dana** whether any price changes, side letters or vendor contracts are
-   missing from it.
+   applying. **Dana answered** that as far as she knows the folder is complete, and that
+   MedWaste's increase is the only change she knows of that is not in writing.
 4. **A verbal agreement is not a contract change.** MedWaste's contract says the price changes
    only by a signed written amendment. So 410 against 385 stays on the report as 25.00 above
    contract, with Dana's explanation beside it, until a signed amendment is in the contracts
    folder. The report calls it a price rise without a signed amendment, in red, and gives
-   what it adds up to over a year (300.00) if it continues. **Asked Dana** for anything in
-   writing. A letter or email from MedWaste would not change the price by itself: only an
-   amendment signed by both parties does (see 25).
+   what it adds up to over a year (300.00) if it continues. **Dana answered** that there is
+   nothing in writing: the rep told her the price went up from September. Only an amendment
+   signed by both parties would change it (see 25); a letter or email from MedWaste would not
+   by itself.
 5. **PawPrint's amendment applies to September.** It takes effect September 1, 2026 for
    periods beginning on or after that date, so the September invoice at 1,450 is 170.00
    below the 1,620 in force. I expect a catch-up invoice and suggest accruing 170.00.
@@ -33,7 +35,7 @@ them by email; each holds until they answer.
 ## About individual items
 
 7. **QF Plumbing** is shown from the ledger entry (1,275.00 plus HST) until the invoice
-   arrives. **Asked Dana** for it.
+   arrives. **Dana answered** that she has not found it yet and will send it when she does.
 8. **Lab invoice CDL-06120.** A sticky note covers its totals. The four line amounts add up to
    2,110.50 and the printed tax rate is 13%, which gives 2,384.87. That is exactly what was
    paid, so I treat it as the invoice total and the ledger entry of 2,884.87 as 500.00 too high.
@@ -50,7 +52,9 @@ them by email; each holds until they answer.
 11. **The operating statement is missing page 3 of 4.** The 20 ledger entries dated in the gap
     add up exactly to the jump in the running balance, to the statement's own total
     withdrawals and deposits, and to its item count. I treat them as cleared in total and
-    say they are not ticked line by line. **Asked Dana** for the full statement.
+    say they are not ticked line by line. **Dana answered** that the bank cannot provide the
+    full statement before the deadline, so September goes out this way. When it comes, it
+    takes the place of this copy and those 20 entries are ticked one by one.
 12. **August is reconciled, as Dana says.** The ledger's opening balances equal the bank's, so
     nothing is carried in from August. The unpaid invoices at August 31 are taken from her tab.
 13. **The 65,000 sweep to head office** is matched to its ledger entry like any transfer. The

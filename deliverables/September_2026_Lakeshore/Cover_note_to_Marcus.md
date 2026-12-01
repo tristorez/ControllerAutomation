@@ -21,7 +21,7 @@
 | Vendor | Contract price | Invoiced | Difference | What it means |
 |---|---:|---:|---:|---|
 | PawPrint Practice Software | 1,620.00 | 1,450.00 | (170.00) | The signed amendment raised the fee from September 1. They billed the old price. Expect a catch-up bill of 170.00; September's cost is understated by that much until it comes. |
-| MedWaste Solutions Canada | 385.00 | 410.00 | 25.00 | **Above contract.** The contract says the price changes only by a signed amendment. There is none on file. Dana says the rep told her in the summer that prices went up and she agreed. That is 300.00 a year if it continues. |
+| MedWaste Solutions Canada | 385.00 | 410.00 | 25.00 | **Above contract.** The contract says the price changes only by a signed amendment. There is none, and Dana confirms there is nothing in writing: the rep told her in the summer that prices went up from September, and she agreed. That is 300.00 a year if it continues. |
 | Lakeshore Property Holdings | 6,200.00 | 6,200.00 | 0.00 | At contract. The lease amendment raised rent from 6,000 on July 1. |
 | CleanSlate Janitorial Services | 920.00 | 920.00 | 0.00 | At contract. |
 | Brightline Equipment Leasing | 1,140.00 | 1,140.00 | 0.00 | At contract. |
@@ -37,8 +37,8 @@ November 1.
 
 1. **Card processing fees, bank fee and interest are not in the ledger** (1,894.27, 42.50 and
    18.44). They are on the bank statement. The entries are written out, ready to book.
-2. **A plumbing repair of 1,440.75 was paid with no invoice on file** (QF Plumbing). Dana
-   says she will dig it out.
+2. **A plumbing repair of 1,440.75 was paid with no invoice on file** (QF Plumbing). Dana has
+   not found it yet and will send it when she does.
 3. **A lab invoice was entered 500.00 too high** (Clearwater CDL-06120). The right amount was
    paid, so no money was lost, but lab fees are overstated by 442.48 and accounts payable by
    500.00. The correcting entry is ready to book. This report already uses the right figure.
@@ -46,7 +46,9 @@ November 1.
    both paid). Dana needs to ask them.
 5. **Page 3 of 4 of the operating bank statement is missing.** The 20 ledger entries that fall
    on that page add up exactly to the statement's own totals, so nothing looks wrong, but they
-   could not be checked line by line. Dana needs to download the full statement.
+   could not be checked line by line. The bank cannot supply the page before the deadline.
+   When the full statement comes, Dana puts it in place of this one and the tool checks those
+   entries one by one.
 
 ## How far to trust the numbers
 
@@ -61,10 +63,12 @@ statement was read once, on the computer, and proven line by line by its own run
 and totals. Nothing is calculated or matched by AI. The AI reading for the whole month cost
 about 25 cents.
 
-Four items are with Dana: the missing statement page, the QF Plumbing invoice, anything in
-writing for MedWaste's increase, and any agreements missing from the contracts folder. The
-rest are on the exception list for her to work through. None of them holds up this report:
-for each one I made an assumption and wrote it down (`docs/ASSUMPTIONS.md`).
+I asked Dana four questions, and she has answered them. Two items wait on a document: the
+missing statement page, which the bank cannot supply before the deadline, and the QF Plumbing
+invoice, which she is still looking for. MedWaste's increase has nothing in writing, and as
+far as she knows the contracts folder is complete. The rest are on the exception list for her
+to work through. None of them holds up this report: for each one I made an assumption and
+wrote it down (`docs/ASSUMPTIONS.md`).
 
 ## What happens next month
 
