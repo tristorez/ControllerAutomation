@@ -60,7 +60,9 @@ Marcus answered, it says so.
 ## Reading the files
 
 17. Scanned documents and contracts get a second reading from an AI service, about 25 cents per
-    clinic per month. *Marcus answered* that these files are made up, so they can be sent.
+    clinic per month. The help assistant in the tool (a chatbot) uses the same service, and its
+    cost is capped at $1.00 a day on each computer. *Marcus answered* that these files are made
+    up, so they can be sent.
     What to do with real documents is his call, on the call. The tool can also keep everything
     on Dana's computer.
 18. Amounts are in Canadian dollars, the tool's default currency (a setting), unless an invoice
