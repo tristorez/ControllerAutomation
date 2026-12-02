@@ -170,6 +170,29 @@ def test_a_question_is_answered_with_haiku_the_guides_in_a_cached_prefix_and_low
     assert conversation.shown == [("user", "How do I add an invoice that came late?"), ("assistant", reply.text)]
 
 
+def test_without_the_assumptions_the_assistant_answers_from_the_other_guides(tmp_path, here):
+    """The copy of the tool that is sent has no docs/ASSUMPTIONS.md (kept on main only, the user's decision of
+    2026-12-02). A guide that is not there is left out: the prompt is made, with the others, and a question goes."""
+    root = tmp_path / "tool"
+    for name, text in (("README.md", "# The tool\n"), ("docs/HELP.md", "# Help\n"), ("docs/RULES.md", "# Rules\n"),
+                       ("app/ui.py", "print('ui')\n")):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8")
+    assert "docs/ASSUMPTIONS.md" in helpbot.GUIDES and not (root / "docs" / "ASSUMPTIONS.md").exists()
+    files = helpbot.tool_files(root)
+    _, guides = helpbot.system_prompt(files)
+    assert all(f'<guide path="{name}">' in guides["text"] for name in ("docs/HELP.md", "docs/RULES.md", "README.md"))
+    assert "ASSUMPTIONS" not in guides["text"]
+    service = Service(_text("Use Fix it."))
+    real = helpbot.tool_files
+    try:
+        helpbot.tool_files = lambda root_=root: real(root_)
+        reply, _ = _ask(service, "What does Fix it do?")
+    finally:
+        helpbot.tool_files = real
+    assert reply.text == "Use Fix it." and "ASSUMPTIONS" not in service.bodies[0]
+
+
 def test_the_prompt_stays_in_haikus_lower_price_band():
     """Haiku's price is five times higher for a prompt over 100,000 tokens. A token is about 3.5 characters."""
     prompt = helpbot.system_prompt(helpbot.tool_files())
@@ -704,7 +727,7 @@ def test_the_guide_once_sent_as_a_pdf_is_in_help_and_nothing_names_the_old_file(
     import package
 
     assert not (REPO / "docs" / "HANDOVER.md").exists()
-    assert [pdf for _, pdf in package.HANDOVER_DOCUMENTS] == ["Read me first.pdf", "Assumptions.pdf"]
+    assert [pdf for _, pdf in package.HANDOVER_DOCUMENTS] == ["Read me first.pdf"]     # assumptions: on main, 2026-12-02
     shipped = [REPO / "README.md", REPO / "Start month-end tool.cmd", REPO / "Start month-end tool.command",
                *(REPO / "docs").glob("*.md"), *(REPO / "app").glob("*.py"), *(REPO / "monthend").rglob("*.py"),
                *(REPO / "tools").glob("*.py")]

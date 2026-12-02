@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import html
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -507,3 +508,31 @@ def make_pdf(text: str, source: str, target: Path) -> None:
     """Render, then check. Either the PDF holds every piece of the document, or the build stops."""
     expected = render(text, source, target)
     check(target, expected, source)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """``python tools/mdpdf.py docs/ASSUMPTIONS.md Assumptions.pdf``: one document to one PDF, checked as a build checks it.
+
+    This is how ``Assumptions.pdf`` at the top of the repository is remade after ``docs/ASSUMPTIONS.md``
+    changes (``tests/test_handover.py`` says so when they differ). Run it from the top of the repository.
+    """
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) != 2:
+        print("Usage: python tools/mdpdf.py <document.md> <file.pdf>", file=sys.stderr)
+        return 2
+    source, target = Path(args[0]), Path(args[1])
+    partial = target.with_name(f".{target.name}.partial")       # the PDF is replaced only once it is made and checked
+    try:
+        make_pdf(source.read_text(encoding="utf-8"), source.as_posix(), partial)
+        partial.replace(target)
+    except (CannotRender, OSError) as error:
+        partial.unlink(missing_ok=True)
+        said = str(error) if isinstance(error, CannotRender) else f"{error.strerror or error} ({error.filename or source})."
+        print(f"{said} {target} was not changed.", file=sys.stderr)
+        return 1
+    print(f"Made {target} from {source}.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

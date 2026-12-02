@@ -5,7 +5,7 @@
     python tools/package.py --system mac --out dist           # one system's zip only (what CI does)
     uv run --no-sync python tools/package.py --source DIR     # from a folder, to try a change before it is committed
 
-The whole build turns three Markdown documents into PDFs, with reportlab and pdfplumber, the
+The whole build turns ``docs/READ_ME_FIRST.md`` into a PDF, with reportlab and pdfplumber, the
 tool's own packages: run it with the tool's Python. ``uv run --no-sync`` (or ``.venv/bin/python``,
 ``.venv\\Scripts\\python`` on Windows) uses that Python as it is, without re-installing anything.
 ``--system`` builds one zip and needs only a plain Python.
@@ -21,17 +21,20 @@ does. What is built:
   never lets an older download replace a newer install). Both systems unzip into a folder
   named after the zip, so the zip has no folder of its own at the top (paths stay short
   enough for Windows).
-- ``ControllerAutomation_handover.zip``: ``git archive --format=zip --prefix=ControllerAutomation/``,
-  exactly as before, for anyone reading the code.
+- ``ControllerAutomation_handover.zip``: the commit's files under ``ControllerAutomation/``, for
+  anyone reading the code: all of them but those kept on main only (``ON_MAIN_ONLY``).
 - ``Harbourline month-end handover/``, and the same as ``Harbourline month-end handover.zip``: what
-  is sent to the client, by link (it is over 50 MB). ``Read me first.pdf`` and
-  ``Assumptions.pdf``, made from ``docs/READ_ME_FIRST.md`` and ``docs/ASSUMPTIONS.md`` at the
-  commit (the guide is no file here: it is the tool's own Help page, ``docs/HELP.md``, by the
-  user's decision of 2026-12-01); ``September 2026 results/``,
+  is sent to the client, by link (it is over 50 MB). ``Read me first.pdf``, made from
+  ``docs/READ_ME_FIRST.md`` at the commit (the guide is no file here: it is the tool's own Help
+  page, ``docs/HELP.md``, by the user's decision of 2026-12-01); ``September 2026 results/``,
   the commit's own ``deliverables/September_2026_Lakeshore/`` files copied byte for byte, except
   the cover note, which is not sent; the two system zips; and ``Source code.zip``, the source zip.
   A document the PDF maker cannot render in full stops the build, naming the line
   (``tools/mdpdf.py``).
+
+The assumptions are kept on main only (the user's decision of 2026-12-02): ``docs/ASSUMPTIONS.md``
+and, made from it, ``Assumptions.pdf`` at the top of the repository are left out of everything a
+build makes, the handover folder, its zip and every zip in it (``ON_MAIN_ONLY``, in ``to_send``).
 
 The files come from ``git archive``, so nothing uncommitted or ignored gets in. Every file in a
 zip is dated at the commit, so building the same commit again, on any computer, gives the same
@@ -81,8 +84,13 @@ TOOL_FOLDER = "Tool files"
 HANDOVER = "Harbourline month-end handover"
 HANDOVER_DOCUMENTS = [                      # Markdown at the commit -> PDF in the handover folder
     ("docs/READ_ME_FIRST.md", "Read me first.pdf"),
-    ("docs/ASSUMPTIONS.md", "Assumptions.pdf"),
 ]
+# The assumptions, kept on main only (the user's decision, 2026-12-02: "handover shouldnt include assumptions").
+# Both are committed, so GitHub and ``git archive`` have them; every build leaves them out of all it makes (to_send).
+# Not an export-ignore, which would take them out of ``git archive`` as well. The PDF is made from the Markdown with
+# ``python tools/mdpdf.py docs/ASSUMPTIONS.md Assumptions.pdf``; tests/test_handover.py holds the one to the other.
+PDF_ON_MAIN = [("docs/ASSUMPTIONS.md", "Assumptions.pdf")]
+ON_MAIN_ONLY = ("Assumptions.pdf", "docs/ASSUMPTIONS.md")
 RESULTS_FOLDER = "deliverables/"
 NOT_SENT = ("Cover_note",)                  # results files left out of what is sent (the user's decision, 2026-12-01)
 MADE = f".{HANDOVER}.made"                 # in the build folder: the files the last build put in the handover
@@ -190,6 +198,11 @@ def files_from_git(ref: str) -> list[Entry]:
 
 SKIPPED = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", "workspace", "scratch", ".DS_Store", ".env",
            BUILD_FOLDER, HANDOVER, f"{HANDOVER}.zip"}       # a build from a folder never takes in an earlier build
+
+
+def to_send(files: list[Entry]) -> list[Entry]:
+    """The files a build may put in what it makes: every one but those kept on main only (``ON_MAIN_ONLY``)."""
+    return [entry for entry in files if entry.name not in ON_MAIN_ONLY]
 
 
 def files_from_folder(folder: Path) -> list[Entry]:
@@ -421,7 +434,7 @@ def finish_handover(home: Path, work: Path, staging: Path, system_zips: dict[str
 def build(out: Path | None = None, ref: str | None = None, source: Path | None = None, cache: Path | None = None,
           systems: list[str] | None = None, source_zip: bool = True, handover: bool | None = None) -> list[Path]:
     """Build the zips. With no system named (and not from a folder), the source zip and the handover folder too."""
-    files = files_from_folder(source) if source else files_from_git(ref or "HEAD")
+    files = to_send(files_from_folder(source) if source else files_from_git(ref or "HEAD"))
     home, out = places(out)
     stamp, built = zip_stamp(files), built_time(files)
     cache = cache or out
@@ -440,14 +453,12 @@ def build(out: Path | None = None, ref: str | None = None, source: Path | None =
             target = out / SYSTEMS[system]["zip"]
             write_zip(target, entries, stamp)
             made.append(target)
-        if source_zip and not source:
+        if (source_zip and not source) or (handover and source):     # from the files to send, as the zips are
             target = out / SOURCE_ZIP
-            subprocess.run(["git", "archive", "--format=zip", f"--prefix={SOURCE_PREFIX}", "-o", str(target),
-                            ref or "HEAD"], cwd=REPO, check=True)
-            made.append(target)
-        elif handover and source:           # trying a change from a folder: its own source zip, made the same way
-            write_zip(out / SOURCE_ZIP, [Entry(SOURCE_PREFIX + entry.name, entry.data, entry.executable)
-                                         for entry in files], stamp)
+            write_zip(target, [Entry(SOURCE_PREFIX + entry.name, entry.data, entry.executable) for entry in files],
+                      stamp)
+            if not source:                  # from a folder, it is made only to go in the handover folder
+                made.append(target)
     except BaseException:
         if staging is not None:
             shutil.rmtree(staging, ignore_errors=True)

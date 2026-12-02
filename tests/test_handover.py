@@ -21,8 +21,19 @@ import mdpdf  # noqa: E402
 import package  # noqa: E402
 from test_launcher import fake_uv  # noqa: E402
 
+# The assumptions are kept on main only (the user's decision, 2026-12-02): the copy of the tool that is sent, its
+# source zip included, has neither docs/ASSUMPTIONS.md nor Assumptions.pdf, so the tests that read them stand aside.
+on_main_only = pytest.mark.skipif(not (REPO / "docs" / "ASSUMPTIONS.md").is_file(),
+                                  reason="the assumptions are on main, and not in the copy of the tool that is sent")
+DOCUMENTS = ([name for name, _ in package.HANDOVER_DOCUMENTS]
+             + [pytest.param(name, marks=on_main_only) for name, _ in package.PDF_ON_MAIN])
 
-@pytest.mark.parametrize("document", [name for name, _ in package.HANDOVER_DOCUMENTS])
+
+def _about_assumptions(names) -> list[str]:
+    return [name for name in names if "assumptions" in name.lower()]
+
+
+@pytest.mark.parametrize("document", DOCUMENTS)
 def test_each_document_sent_is_rendered_whole(document, tmp_path):
     text = (REPO / document).read_text(encoding="utf-8")
     target = tmp_path / "out.pdf"
@@ -107,7 +118,7 @@ def test_a_wrapped_line_that_begins_with_a_number_stays_in_its_paragraph():
     assert "13. That rule" in blocks[0].text
 
 
-@pytest.mark.parametrize("document", [name for name, _ in package.HANDOVER_DOCUMENTS])
+@pytest.mark.parametrize("document", DOCUMENTS)
 def test_no_heading_is_left_alone_at_the_foot_of_a_page(document, tmp_path):
     import pdfplumber
 
@@ -150,7 +161,7 @@ def test_the_handover_folder_holds_what_was_agreed_and_the_results_as_committed(
     package.build(out, source=REPO, cache=cache, handover=True)
     folder = out / package.HANDOVER
     top = sorted(path.name for path in folder.iterdir())
-    assert top == sorted(["Read me first.pdf", "Assumptions.pdf",       # the guide is Help, in the tool
+    assert top == sorted(["Read me first.pdf",       # the guide is Help, in the tool; the assumptions are on main only
                           "September 2026 results", "Month-end tool for Windows.zip", "Month-end tool for Mac.zip",
                           "Source code.zip"])
     results = folder / "September 2026 results"
@@ -164,12 +175,18 @@ def test_the_handover_folder_holds_what_was_agreed_and_the_results_as_committed(
     for spec in package.SYSTEMS.values():
         with zipfile.ZipFile(folder / spec["zip"]) as archive:
             assert not any(n.startswith("Tool files/deliverables/") for n in archive.namelist())
+            assert not _about_assumptions(archive.namelist())               # kept on main only, 2026-12-02
     with zipfile.ZipFile(folder / "Source code.zip") as archive:
         assert all(n.startswith(package.SOURCE_PREFIX) for n in archive.namelist())
+        assert not _about_assumptions(archive.namelist())
         assert f"{package.SOURCE_PREFIX}deliverables/September_2026_Lakeshore/Cover_note_to_Marcus.md" in archive.namelist()
+        in_source = {n[len(package.SOURCE_PREFIX):] for n in archive.namelist()}
+    tree = {entry.name for entry in package.files_from_folder(REPO)}
+    assert in_source == tree - set(package.ON_MAIN_ONLY)                      # all the rest, as it is
     with zipfile.ZipFile(out / f"{package.HANDOVER}.zip") as archive:
         in_zip = sorted(archive.namelist())
     assert in_zip == sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file())
+    assert not _about_assumptions(in_zip)
 
 
 def test_a_file_put_in_the_folder_by_someone_stops_the_build_and_is_kept(tmp_path, monkeypatch):
@@ -231,21 +248,19 @@ def test_a_build_that_stops_leaves_the_earlier_folder_and_zip_as_they_were(tmp_p
     folder, handover_zip = out / package.HANDOVER, out / f"{package.HANDOVER}.zip"
     before = sorted((p.relative_to(folder).as_posix(), p.read_bytes()) for p in folder.rglob("*") if p.is_file())
     zip_before = handover_zip.read_bytes()
-    real = mdpdf.make_pdf
     calls = []
 
-    def second_fails(text, source, target):
+    def it_fails(text, source, target):          # the folder's one PDF since 2026-12-02 (the assumptions are on main)
         calls.append(source)
-        if len(calls) == 2:
-            raise mdpdf.CannotRender(f"{source} line 7: a quotation ('>') is not understood.")
-        real(text, source, target)
+        raise mdpdf.CannotRender(f"{source} line 7: a quotation ('>') is not understood.")
 
-    monkeypatch.setattr(mdpdf, "make_pdf", second_fails)
+    monkeypatch.setattr(mdpdf, "make_pdf", it_fails)
     with pytest.raises(SystemExit, match="Nothing was changed"):
         package.build(out, source=REPO, cache=cache, handover=True)
     after = sorted((p.relative_to(folder).as_posix(), p.read_bytes()) for p in folder.rglob("*") if p.is_file())
     assert after == before and handover_zip.read_bytes() == zip_before
     assert not [p.name for p in out.iterdir() if ".partial" in p.name or ".earlier" in p.name], "nothing half made"
+    assert calls == ["docs/READ_ME_FIRST.md"]
 
 
 def test_a_document_that_cannot_be_rendered_stops_the_handover(tmp_path, monkeypatch):
@@ -323,3 +338,127 @@ def test_add_files_never_offers_the_handover_or_the_build_folder_as_a_month(tmp_
     shutil.copy(REPO / "September_2026_Lakeshore" / "GL_Export_Sep2026.xlsx", tmp_path / "September_2026_Lakeshore")
     found = [Path(folder).name for folder in _ui()._month_folders(str(tmp_path))]
     assert found == ["September_2026_Lakeshore"]
+
+
+
+# --------------------------------------------------------------------------- the assumptions, on main only
+
+# The user's decisions, 2026-12-02: the short list of assumptions is on main as a PDF, at the top of the repository,
+# and the handover does not include the assumptions at all. Being committed, the PDF can fall behind
+# docs/ASSUMPTIONS.md: these tests hold it to the Markdown, and say how to remake it.
+ON_MAIN = REPO / package.PDF_ON_MAIN[0][1]
+REMAKE = "uv run --no-sync python tools/mdpdf.py docs/ASSUMPTIONS.md Assumptions.pdf"
+
+
+def _as_read(path: Path) -> list[tuple[float, float, str]]:
+    """What a reader sees: each page's size and its text. (The bytes differ at each making: the PDF dates itself.)"""
+    import pdfplumber
+
+    with pdfplumber.open(path) as pdf:
+        return [(float(page.width), float(page.height), page.extract_text() or "") for page in pdf.pages]
+
+
+def _made_now(tmp_path: Path, markdown: str | None = None) -> Path:
+    target = tmp_path / "made-now.pdf"
+    text = (REPO / "docs" / "ASSUMPTIONS.md").read_text(encoding="utf-8") if markdown is None else markdown
+    mdpdf.make_pdf(text, "docs/ASSUMPTIONS.md", target)
+    return target
+
+
+@on_main_only
+def test_the_assumptions_pdf_on_main_reads_as_docs_assumptions_md_does_now(tmp_path):
+    assert package.PDF_ON_MAIN == [("docs/ASSUMPTIONS.md", "Assumptions.pdf")]
+    assert set(package.ON_MAIN_ONLY) == {"docs/ASSUMPTIONS.md", "Assumptions.pdf"}
+    assert ON_MAIN.is_file(), f"Assumptions.pdf is not at the top of the repository. Make it, from there: {REMAKE}"
+    assert _as_read(ON_MAIN) == _as_read(_made_now(tmp_path)), (
+        "Assumptions.pdf at the top of the repository no longer reads as docs/ASSUMPTIONS.md does. Remake it, from "
+        f"the top of the repository, and commit it with the change: {REMAKE}")
+
+
+@on_main_only
+@pytest.mark.parametrize("change", [("capped", "limited"), ("$1.00", "$2.00"), ("\n## ", "\n## Extra\n\nNew.\n\n## ")])
+def test_one_word_changed_in_the_assumptions_is_caught(tmp_path, change):
+    text = (REPO / "docs" / "ASSUMPTIONS.md").read_text(encoding="utf-8")
+    old, new = change
+    assert old in text
+    assert _as_read(ON_MAIN) != _as_read(_made_now(tmp_path, text.replace(old, new, 1)))
+
+
+@on_main_only
+def test_the_remake_command_makes_it_and_never_leaves_it_half_made(tmp_path):
+    target = tmp_path / "Assumptions.pdf"
+    assert mdpdf.main([str(REPO / "docs" / "ASSUMPTIONS.md"), str(target)]) == 0
+    assert _as_read(target) == _as_read(ON_MAIN)
+    before = target.read_bytes()
+    (tmp_path / "broken.md").write_text("# Assumptions\n\n> a quotation is not understood\n", encoding="utf-8")
+    assert mdpdf.main([str(tmp_path / "broken.md"), str(target)]) == 1
+    assert mdpdf.main([str(tmp_path / "missing.md"), str(target)]) == 1
+    assert target.read_bytes() == before                                   # the PDF there is left as it was
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["Assumptions.pdf", "broken.md"]
+    assert mdpdf.main(["only-one-argument.md"]) == 2
+
+
+@on_main_only
+def test_a_pdf_at_the_top_of_the_tool_is_nothing_to_the_tool():
+    from test_app import _ui
+
+    from monthend import helpbot
+
+    assert ON_MAIN.is_file()
+    offered = _ui()._month_folders(str(REPO))                                  # what Add files offers on a first start
+    assert all(Path(folder).is_dir() for folder in offered)
+    assert "September_2026_Lakeshore" in [Path(folder).name for folder in offered]
+    files = helpbot.tool_files(REPO)                                           # what the help assistant may read
+    assert "Assumptions.pdf" not in files and not any(name.endswith(".pdf") for name in files)
+    assert "cannot be read" in helpbot.run_tool("read_file", {"path": "Assumptions.pdf"}, files)
+    hits = helpbot.run_tool("search_files", {"text": "Assumptions"}, files).splitlines()
+    assert hits and not any(hit.startswith("Assumptions.pdf") for hit in hits)
+
+
+@on_main_only
+def test_a_build_over_one_that_held_the_assumptions_takes_them_out_and_does_not_stop(tmp_path, monkeypatch):
+    """What the user saw on 2026-12-02: the earlier build's Assumptions.pdf still in the folder. A build takes it out."""
+    cache = fake_uv(tmp_path, monkeypatch)
+    out = tmp_path / "out"
+    with monkeypatch.context() as earlier:                                      # as the builds before 2026-12-02 did
+        earlier.setattr(package, "HANDOVER_DOCUMENTS", package.HANDOVER_DOCUMENTS + package.PDF_ON_MAIN)
+        earlier.setattr(package, "ON_MAIN_ONLY", ())
+        package.build(out, source=REPO, cache=cache, handover=True)
+    assert (out / package.HANDOVER / "Assumptions.pdf").is_file()
+    package.build(out, source=REPO, cache=cache, handover=True)
+    folder = out / package.HANDOVER
+    assert not _about_assumptions(path.name for path in folder.rglob("*"))
+    for name in [spec["zip"] for spec in package.SYSTEMS.values()] + ["Source code.zip"]:
+        with zipfile.ZipFile(folder / name) as archive:
+            assert not _about_assumptions(archive.namelist()), name
+    with zipfile.ZipFile(out / f"{package.HANDOVER}.zip") as archive:
+        assert not _about_assumptions(archive.namelist())
+    assert not list(out.glob(f".{package.HANDOVER}.earlier-*"))                 # the earlier folder is not kept
+
+
+def test_a_build_from_a_commit_leaves_the_assumptions_out_of_every_zip_and_keeps_the_rest(tmp_path, monkeypatch):
+    """From a commit that holds both (as main does): no zip carries either; the source zip is the rest of the tree."""
+    from test_bugs_install_g2 import a_commit, a_small_tool, stand_in_uv
+
+    cache, _ = stand_in_uv(tmp_path, monkeypatch)
+    monkeypatch.setattr("test_bugs_install_g2.a_small_tool", lambda folder: _with_assumptions(a_small_tool(folder)))
+    repository = a_commit(tmp_path, monkeypatch)
+    committed = sorted(path.relative_to(repository).as_posix() for path in repository.rglob("*")
+                       if path.is_file() and ".git" not in path.relative_to(repository).parts)
+    assert {"Assumptions.pdf", "docs/ASSUMPTIONS.md", "docs/RULES.md"} <= set(committed)
+    made = package.build(tmp_path / "out", ref="HEAD", cache=cache, systems=["mac", "windows"], source_zip=True)
+    for path in made:
+        with zipfile.ZipFile(path) as archive:
+            assert not _about_assumptions(archive.namelist()), path.name
+    with zipfile.ZipFile(tmp_path / "out" / package.SOURCE_ZIP) as archive:
+        in_source = sorted(n[len(package.SOURCE_PREFIX):] for n in archive.namelist())
+    assert in_source == [name for name in committed if name not in package.ON_MAIN_ONLY]
+
+
+def _with_assumptions(folder: Path) -> Path:
+    (folder / "docs").mkdir()
+    (folder / "docs" / "ASSUMPTIONS.md").write_text("# Assumptions\n\n1. One.\n", encoding="utf-8")
+    (folder / "docs" / "RULES.md").write_text("# Rules\n", encoding="utf-8")
+    (folder / "Assumptions.pdf").write_bytes(b"%PDF-1.4 stand-in")
+    return folder
+

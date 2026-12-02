@@ -40,12 +40,20 @@ left to the AI reader alone; macOS 12 and older cannot run it.
 
 **What is sent to the client: one folder, by link.** `uv run --no-sync python tools/package.py`
 writes `Harbourline month-end handover/` at the top of the repository, and the same as a zip
-(over 50 MB, so it travels by link): a one-page *Read me first* and the short list of assumptions as
-PDFs (made from `docs/READ_ME_FIRST.md` and `docs/ASSUMPTIONS.md` at that
-commit, and refused, naming the line, if any part of them cannot be rendered), September's
+(over 50 MB, so it travels by link): a one-page *Read me first* as a PDF (made from
+`docs/READ_ME_FIRST.md` at that commit, and refused, naming the line, if any part of it cannot be
+rendered), September's
 results copied as committed from `deliverables/` without the cover note, the two zips below,
 and the source zip. The guide for the person closing the month is not a file in that folder: it
 is the tool's own **Help** page (`docs/HELP.md`), from installing the tool to closing each month.
+
+**The assumptions: on main only.** [`docs/ASSUMPTIONS.md`](docs/ASSUMPTIONS.md) and, made from it,
+[`Assumptions.pdf`](Assumptions.pdf) at the top of the repository are kept on main (and so on GitHub)
+only: the build leaves both out of everything it makes, the handover folder and every zip in it
+(the user's decision of 2026-12-02). In a copy of the tool from those zips they are not there, and
+the tests that read them stand aside. After changing `docs/ASSUMPTIONS.md`, remake the PDF from the
+top of the repository with `uv run --no-sync python tools/mdpdf.py docs/ASSUMPTIONS.md Assumptions.pdf`
+and commit both: a test fails, naming that command, while the two read differently.
 
 **For the person closing the month: one zip per system.** The same run writes `Month-end tool
 for Mac.zip` and `Month-end tool for Windows.zip`, and the source zip
@@ -185,7 +193,7 @@ the month's files ─► intake ─► readers ─► self-checks ─► linking
 | `app/ui.py` | The web app's screens. |
 | `tools/` | `package.py` builds the zips and the handover folder; `mdpdf.py` turns the documents sent into PDFs, or refuses. |
 | `tests/` | More than 160 tests. September is the golden month; `make_october.py` builds a second month with the situations a second month brings; `test_review_fixes.py` holds the cases two outside reviews turned up; `test_no_hard_stops.py` the ways a gap in the tool could stop the month's work. |
-| `docs/` | [`HELP.md`](docs/HELP.md), the guide for Dana, shown in the app as its Help page with the pictures in `help_images/`; [`ASSUMPTIONS.md`](docs/ASSUMPTIONS.md), the short list sent to the client, and [`RULES.md`](docs/RULES.md), the rules behind it in detail; [`READ_ME_FIRST.md`](docs/READ_ME_FIRST.md), the first page of the handover folder; [`HOSTING.md`](docs/HOSTING.md), a plan for later. |
+| `docs/` | [`HELP.md`](docs/HELP.md), the guide for Dana, shown in the app as its Help page with the pictures in `help_images/`; [`ASSUMPTIONS.md`](docs/ASSUMPTIONS.md), the short list of assumptions, on main only (see above), and [`RULES.md`](docs/RULES.md), the rules behind it in detail; [`READ_ME_FIRST.md`](docs/READ_ME_FIRST.md), the first page of the handover folder; [`HOSTING.md`](docs/HOSTING.md), a plan for later. |
 | `September_2026_Lakeshore/` | The month's files, as received. |
 
 ## Tests
