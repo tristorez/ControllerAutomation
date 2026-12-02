@@ -4,6 +4,10 @@ name: tests
 
 on:
   push:
+    # Not on main. main only ever moves to a commit whose run on build has already passed, so a run
+    # there would test the same files a second time.
+    branches-ignore:
+      - main
   workflow_dispatch:
 
 jobs:
