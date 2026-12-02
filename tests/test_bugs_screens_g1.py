@@ -16,7 +16,8 @@ from pathlib import Path
 
 import pytest
 
-from monthend import service
+from monthend import files, service
+from monthend import settings as settings_module
 from monthend.models import InvoiceDoc
 from monthend.results import InventoryRow, MonthResult
 from monthend.settings import get_settings
@@ -95,18 +96,33 @@ def test_a_decision_that_cannot_be_saved_just_now_says_so_and_the_page_stays(own
     assert any(str(m.value).startswith("**All ") for m in at.markdown)        # the rest of the page is there
 
 
-def test_a_month_folder_with_a_file_that_cannot_be_copied_says_which_and_keeps_nothing(own, tmp_path):
+def _held(path: Path):
+    """The error a file gives while another program holds it (or it is not downloaded yet), on any system."""
+    return PermissionError(13, "The process cannot access the file because it is being used by another process", str(path))
+
+
+def test_a_month_folder_with_a_file_that_cannot_be_copied_says_which_and_keeps_nothing(own, tmp_path, monkeypatch):
     folder = tmp_path / "September_2026_Lakeshore"
     shutil.copytree(SEPTEMBER, folder)
     locked = folder / "invoices" / "scan0017.pdf"
-    os.chmod(locked, 0o000)               # another program has it, or it is not downloaded yet
+    real_copytree, real_copy2 = shutil.copytree, shutil.copy2
+
+    def copy2(src, dst, *args, **kwargs):           # another program has it, or it is not downloaded yet
+        if Path(src).resolve() == locked.resolve():
+            raise _held(src)
+        return real_copy2(src, dst, *args, **kwargs)
+
+    def copytree(src, dst, *args, **kwargs):
+        if len(args) < 3 and "copy_function" not in kwargs:     # the outer call; copytree passes it on to sub-folders
+            kwargs["copy_function"] = copy2
+        return real_copytree(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "copytree", copytree)
+    monkeypatch.setattr(shutil, "copy2", copy2)
     runs = set((own.workspace / "runs").iterdir())
-    try:
-        at = _open("run_page", how="path")
-        at.text_input(key="folder-path").input(str(folder)).run()
-        at.button(key="run-month").click().run()
-    finally:
-        os.chmod(locked, 0o644)
+    at = _open("run_page", how="path")
+    at.text_input(key="folder-path").input(str(folder)).run()
+    at.button(key="run-month").click().run()
     assert not at.exception, [str(e.value) for e in at.exception]
     assert "scan0017.pdf could not be copied into the tool's own folder" in _said(at)
     assert set((own.workspace / "runs").iterdir()) == runs           # no half-made copy is left behind
@@ -117,30 +133,35 @@ def test_a_reading_switch_that_cannot_be_saved_says_so_and_shows_what_still_hold
     folder = tmp_path / "settings"
     folder.mkdir()
     (folder / ".env").write_text("MONTHEND_CURRENCY=CAD\n", encoding="utf-8")
-    # The folder cannot be written to: a settings file is saved whole, by a new file taking the old one's place.
-    os.chmod(folder, 0o555)
+
+    def write_private(path, text):                  # the settings file is held by another program
+        raise _held(path)
+
+    monkeypatch.setattr(settings_module, "write_private", write_private)
     monkeypatch.setenv("MONTHEND_SETTINGS_FOLDER", str(folder))
     for name in ("MONTHEND_USE_AI", "MONTHEND_CURRENCY"):    # put back as they were after the test, whatever the page did
         monkeypatch.setenv(name, "1")
         monkeypatch.delenv(name)
-    try:
-        at = _open("setup_page")
-        next(t for t in at.toggle if t.label.startswith("AI reader")).set_value(False).run()
-    finally:
-        os.chmod(folder, 0o755)
+    at = _open("setup_page")
+    next(t for t in at.toggle if t.label.startswith("AI reader")).set_value(False).run()
     assert not at.exception, [str(e.value) for e in at.exception]
     assert "The switch could not be saved" in _said(at)
     assert next(t for t in at.toggle if t.label.startswith("AI reader")).value is True     # still on, as it is
     assert get_settings().ai_enabled
 
 
-def test_a_month_that_could_not_be_opened_for_a_moment_opens_when_it_can(own):
+def test_a_month_that_could_not_be_opened_for_a_moment_opens_when_it_can(own, monkeypatch):
     result = own.workspace / "clinics" / "lakeshore-clinic" / "months" / "2026-09" / "result.json"
-    os.chmod(result, 0o000)               # held by another program for a moment
-    try:
-        at = _open("review_page", month_choice=MONTH)
-    finally:
-        os.chmod(result, 0o644)
+    real_read_text, holding = files.read_text, [True]
+
+    def read_text(path, *args, **kwargs):           # held by another program for a moment
+        if holding[0] and Path(path).resolve() == result.resolve():
+            raise _held(path)
+        return real_read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(files, "read_text", read_text)
+    at = _open("review_page", month_choice=MONTH)
+    holding[0] = False                    # the other program lets go
     said = " ".join(str(element.value) for element in list(at.info) + list(at.warning))
     assert "could not be opened just now" in said and "No month has been processed" not in said
     at.run()                              # it reads again: nothing about the file has changed
