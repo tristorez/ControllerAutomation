@@ -75,8 +75,8 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
     local_contracts: dict[str, Contract | None] = {}
     for item in contract_items:
         try:
-            local_contracts[item.name] = read_contract_text(item.pages, item.name, sha=item.sha, customer_hint=customer) \
-                if item.pages else None
+            local_contracts[item.name] = read_contract_text(item.pages, item.name, sha=item.sha, customer_hint=customer,
+                                                            reader=item.read_by) if item.pages else None
         except Exception:
             local_contracts[item.name] = None
 
@@ -230,6 +230,11 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
             ]
         if contract is not None and item.name not in ai_contracts and not settings.ai_enabled:
             contract.reading_note = "Read by the pattern reader only; the AI reader is switched off in settings."
+        if contract is not None and item.name not in ai_contracts:
+            # An amendment on a scan taken as signed on the date it states: say so where the reading is described.
+            taken = [term.note for term in contract.terms if term.signed_on is not None and term.note]
+            if taken:
+                contract.reading_note = " ".join([contract.reading_note, *taken]).strip()
         if contract is None:
             out.findings.append(Finding(
                 rule="contract_unreadable", family="inputs", scope="document",

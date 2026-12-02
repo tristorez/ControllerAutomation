@@ -315,7 +315,7 @@ def test_the_windows_start_file_checks_that_uv_runs_and_keeps_what_it_says():
     blocked = lines.index(":blocked")
     said = " ".join(line[len("echo "):] for line in lines[blocked + 2:blocked + 5])
     assert said == BLOCKED_WINDOWS and lines[blocked + 5] == "goto :wait"
-    assert "echo If it is connected, send %PYLOG%." in lines
+    assert 'echo If it is connected, send "%PYLOG%".' in lines      # quoted: a profile folder may hold an "&"
 
 
 # --------------------------------------------------------------------------- the client's PDFs and guide

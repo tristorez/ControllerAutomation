@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 
-from ..dates import parse_date
+from ..dates import day_text, parse_date
 from ..models import ORIGINAL_AGREEMENT, Contract, ContractTerm
 from ..money import parse_money
 from ..names import same_vendor
@@ -30,6 +30,9 @@ _APPLIES_FROM = re.compile(
 # 'Signed by both parties on June 14, 2026.' A deadline ('return it signed on or before October 31') is not a signing.
 _SIGNED = re.compile(r"signed\s+(?:by\s+both\s+parties\s+)?on\s+(?!(?:or\s+)?(?:before|prior|after|by)\b)(.{0,40})",
                      re.IGNORECASE)
+# The same, saying in so many words that both parties signed: what decides on a scan, where ink signatures can't be read.
+_SIGNED_BY_BOTH = re.compile(r"signed\s+by\s+both\s+parties\s+on\s+(?!(?:or\s+)?(?:before|prior|after|by)\b)(.{0,40})",
+                             re.IGNORECASE)
 # 'replacing $385.00 with $410.00 per month', 'increased from $385.00 to $410.00': the new price is the second.
 _NEW_PRICE = re.compile(
     r"(?:replac\w*\s+\$\s?[\d,]+(?:\.\d{2})?(?:\s+(?:per|a)\s+month)?\s+with"
@@ -61,9 +64,14 @@ _NUMBER_WORDS = {
 }
 
 
-def read_contract_text(pages: list[Page], file: str, sha: str = "", customer_hint: str = "") -> Contract:
+def read_contract_text(pages: list[Page], file: str, sha: str = "", customer_hint: str = "", reader: str = "") -> Contract:
+    """``reader`` is how the file's words were read ("text", "ocr:<engine>", "text+ocr:<engine>"): an amendment
+    read from a scan or a photo is judged as one (see ``_signed_on``)."""
     contract = Contract(file=file, sha=sha, reader="text")
     texts = [page.text() for page in pages]
+    # Pages read from a picture: the whole file by OCR, a scanner's own OCR behind a scan, or a scanned page in a
+    # typed file, whose words carry the OCR engine's line numbers (a text layer's do not).
+    pictured = [reader.startswith("ocr:") or page.hidden or any(word.line >= 0 for word in page.words) for page in pages]
     whole = "\n".join(texts)
     flat = re.sub(r"\s+", " ", whole)
 
@@ -77,6 +85,7 @@ def read_contract_text(pages: list[Page], file: str, sha: str = "", customer_hin
 
     # Split into the original agreement and each amendment. An amendment starts at a heading that says so.
     sections: list[tuple[str, int, str]] = []      # (label, page, text)
+    section_pages: list[list[int]] = []
     for number, text in enumerate(texts, 1):
         lines = [line.strip() for line in text.splitlines() if line.strip()]
         heading = next((line for line in lines[:3] if line.isupper() or _AMENDMENT_HEADING.search(line)), lines[0] if lines else "")
@@ -95,11 +104,13 @@ def read_contract_text(pages: list[Page], file: str, sha: str = "", customer_hin
         if is_amendment or not sections:
             label = _tidy_label(heading) if is_amendment else ORIGINAL_AGREEMENT
             sections.append((label, number, text))
+            section_pages.append([number])
         else:
             label, page, earlier = sections[-1]
             sections[-1] = (label, page, earlier + "\n" + text)
+            section_pages[-1].append(number)
 
-    for label, page, text in sections:
+    for (label, page, text), numbers in zip(sections, section_pages):
         body = re.sub(r"\s+", " ", text)
         amounts = ((_NEW_PRICE.findall(body) if label != ORIGINAL_AGREEMENT else [])
                    or _PER_MONTH.findall(body) or _MONTHLY.findall(body))
@@ -114,7 +125,10 @@ def read_contract_text(pages: list[Page], file: str, sha: str = "", customer_hin
         if amount is None or effective is None:
             contract.problems.append(f"{label}: the monthly amount or the date it applies from could not be read.")
             continue
-        signed_on, note = _signed_on(label, text, body)
+        # Its signature blocks are on a scan or a photo when every page that holds one was read from a picture.
+        on_blocks = [number for number in numbers if _OPENING.search(texts[number - 1])]
+        scanned = bool(on_blocks) and all(pictured[number - 1] for number in on_blocks)
+        signed_on, note = _signed_on(label, text, body, scanned)
         contract.terms.append(ContractTerm(
             amount=amount, effective=effective, label=label, page=page, signed_on=signed_on, note=note,
         ))
@@ -151,7 +165,7 @@ def read_contract_text(pages: list[Page], file: str, sha: str = "", customer_hin
     return contract
 
 
-def _signed_on(label: str, text: str, body: str):
+def _signed_on(label: str, text: str, body: str, scanned: bool = False):
     """(date signed, what is missing) for one part of a contract.
 
     An amendment counts only once both parties have signed it, so its signature blocks are
@@ -159,6 +173,10 @@ def _signed_on(label: str, text: str, body: str):
     by both parties on ...' typed above a blank line, or 'return it signed on or before ...').
     A sentence giving the signing date is used only where the blocks cannot settle it: there
     are none, or every party has signed and the lines carry no dates.
+
+    On a scan or a photo (``scanned``) a line signed in ink reads as blank, so there a line that
+    looks blank does not decide: 'Signed by both parties on <date>' does, and the note says so.
+    A deadline ('return it signed on or before ...') never counts as a signing.
     """
     stated = _SIGNED.search(body)
     stated_on = parse_date(stated.group(1)) if stated else None
@@ -167,6 +185,10 @@ def _signed_on(label: str, text: str, body: str):
     signed_on, note = _signature_blocks(text)
     if signed_on is None and note in ("", _UNDATED) and stated_on is not None:
         return stated_on, ""
+    if signed_on is None and note not in ("", _UNDATED) and scanned and (both := _SIGNED_BY_BOTH.search(body)):
+        if said_on := parse_date(both.group(1)):
+            return said_on, (f"The signature lines can't be read on a scan; the amendment says it was signed by both "
+                             f"parties on {day_text(said_on)}, which is taken as its signing date.")
     return signed_on, note
 
 

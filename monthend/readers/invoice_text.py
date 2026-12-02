@@ -39,9 +39,11 @@ _OWN_NUMBER = re.compile(
 def _number(rows: list[list[Word]]) -> str | None:
     """The document's number: under an invoice's own label if it has one, else under a reference or document label.
 
-    A number printed in groups ('Invoice No. 2026 0042') is read whole, as printed: the groups of
-    digits that follow it on its row a word's space apart, up to the first that is not digits.
-    Read as '2026' alone, two of one vendor's invoices would look like the same one billed twice.
+    A number printed in groups after a year ('Invoice No. 2026 0042') is read whole, as printed: the
+    groups of two to six digits that follow it on its row a word's space apart, up to the first that
+    is not one. Read as '2026' alone, two of one vendor's invoices would look like the same one billed
+    twice. Only a year opens such a number: 'Invoice No. 10234 4471' is invoice 10234, with a customer
+    number set a space after it.
     """
     texts = [row_text(row) for row in rows]
     everything = "\n".join(texts)
@@ -49,7 +51,7 @@ def _number(rows: list[list[Word]]) -> str | None:
     if not found:
         return None
     number = found.group(1).upper()
-    if not number.isdigit():
+    if not re.fullmatch(r"(?:19|20)\d{2}", number):
         return number
     start = 0
     for row, text in zip(rows, texts):
@@ -60,7 +62,7 @@ def _number(rows: list[list[Word]]) -> str | None:
                 if offset + len(word.text) == found.end(1):
                     previous = word
                     for after in row[index + 1:]:
-                        if not after.text.isdigit() or after.x0 - previous.x1 > max(after.height, previous.height):
+                        if not re.fullmatch(r"\d{2,6}", after.text) or after.x0 - previous.x1 > max(after.height, previous.height):
                             break
                         number += " " + after.text
                         previous = after

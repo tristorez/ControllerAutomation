@@ -88,7 +88,7 @@ if "%STATUS%"=="0" exit /b 0
 if "%STATUS%"=="3" goto :stopped
 echo.
 echo The tool could not start. Send whoever supports the tool the lines above, or the file
-echo %LOCALAPPDATA%\MonthEndTool\logs\start.log
+echo "%LOCALAPPDATA%\MonthEndTool\logs\start.log"
 goto :wait
 
 :stopped
@@ -126,7 +126,7 @@ echo The first start needs the internet to download what the tool runs on (about
 echo Check that this computer is connected and start the tool again. On a company network, IT
 echo may need to allow github.com, pypi.org and files.pythonhosted.org.
 if "%PYLOG%"=="nul" goto :wait
-echo If it is connected, send %PYLOG%.
+echo If it is connected, send "%PYLOG%".
 goto :wait
 
 :blocked
