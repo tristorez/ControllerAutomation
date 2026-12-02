@@ -71,9 +71,17 @@ def fix_for(finding: Finding) -> Fix | None:
 
 def file_to_replace(finding: Finding, fix: Fix, ledger_file: str, names: set[str]) -> str:
     """Which of the month's files a fix puts something in place of: the ledger export, the exception's own
-    document, or nothing ("") for a document that is only added."""
+    document, or nothing ("") for a document that is only added. (A file that holds other invoices too is never
+    put in place of whole: see ``holds_several``.)"""
     if fix.kind == "ledger":
         return ledger_file
     if fix.kind == "replace":
         return next((ref.file for ref in finding.sources if ref.file and ref.file in names), "")
     return ""
+
+
+def holds_several(file: str, documents) -> bool:
+    """True when the month reads more than one invoice from ``file`` (among ``documents``, the later ones are named
+    "file#p<page>"). A corrected invoice put in place of such a file would take the others out of the month with it,
+    so the app does not offer it: the invoice's figures are entered from the corrected copy instead."""
+    return any(name.startswith(f"{file}#p") for name in documents)

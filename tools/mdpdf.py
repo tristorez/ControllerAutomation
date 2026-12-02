@@ -282,6 +282,9 @@ def inline(text: str, source: str, number: int) -> str:
         if re.search(r"\[\^|\]\[", part):
             raise CannotRender(f"{source} line {number}: a footnote or a link by reference is not understood.")
         part = re.sub(r"\\([\\`*_{}\[\]()#+\-.!|])", lambda m: f"\x00{ord(m.group(1))}\x00", part)
+        if re.search(r"\*{3,}|_{3,}", part):
+            raise CannotRender(f"{source} line {number}: three or more * or _ in a row are not understood. Use ** for "
+                               "bold and * for italic, one at a time.")
         part = html.escape(part, quote=False)
         part = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)",
                       lambda m: f'<link href="{html.escape(m.group(2))}" color="#1F4E79">{m.group(1)}</link>', part)
@@ -336,14 +339,23 @@ def render(text: str, source: str, target: Path) -> list[tuple[int, str, str]]:
     width = letter[0] - 4 * cm
     expected: list[tuple[int, str, str]] = []
 
+    def paragraph(markup: str, style, line: int):
+        """A paragraph of the PDF, or CannotRender naming the line if reportlab cannot read its markup."""
+        try:
+            return Paragraph(markup, style)
+        except ValueError as error:
+            raise CannotRender(f"{source} line {line}: its bold, italic or link marks do not open and close in "
+                               "order. Close the one opened last first.") from error
+
     def table(block: Block, width: float):
         rows, shown = [], []
         for r, row in enumerate(block.rows):
             paragraphs, seen = [], []
             for c, text in enumerate(row):
-                markup = inline(text, source, block.line + (r + 1 if r else 0))
+                line = block.line + (r + 1 if r else 0)
+                markup = inline(text, source, line)
                 style = head if r == 0 else (cell_right if block.align[c] == "RIGHT" else cell)
-                paragraphs.append(Paragraph(markup, style))
+                paragraphs.append(paragraph(markup, style, line))
                 seen.append(plain(markup))
                 if seen[-1].strip():
                     expected.append((block.line, f"cell {block.line} {r}", seen[-1]))
@@ -381,7 +393,7 @@ def render(text: str, source: str, target: Path) -> list[tuple[int, str, str]]:
         for block in block_list:
             if block.kind in {"heading", "paragraph"}:
                 markup = inline(block.text, source, block.line)
-                made.append(Paragraph(markup, headings[block.level] if block.kind == "heading" else body))
+                made.append(paragraph(markup, headings[block.level] if block.kind == "heading" else body, block.line))
                 expected.append((block.line, "text", plain(markup)))
             elif block.kind == "code":
                 shown = "\n".join(_wrap(line) for line in block.code)

@@ -71,20 +71,22 @@ def find_clinic_memory(settings: Settings, ledger: Ledger, inventory: Inventory,
     If that name has no memory yet, the bank account numbers on this month's statements are
     tried: they do not change when an export words the clinic differently ("Lakeshore" for
     "Lakeshore Clinic"), and losing last month's memory would quietly drop every carried item
-    and every decision Dana made. Either way the run says what it is built on.
+    and every decision Dana made. Only the number each statement is for counts, never one it
+    merely mentions (a transfer to another clinic's account). Either way the run says what it is
+    built on.
     """
     named = clinic_memory(settings, ledger.clinic or ledger.entity or "clinic")
     if named.load_profile() is not None or named.could_not_read("profile.json"):
         return named                    # (a profile there but unreadable is still this clinic's: it is said later)
     store = named.store
     known = clinics_in(store)
-    texts = [item.text for item in inventory.of("statement")]
+    own = _statement_accounts(inventory)
     matches = []
     for key in known:
         remembered = ClinicMemory(store, key)
         profile = remembered.load_profile()
-        numbers = [number for number in (profile.statement_accounts if profile else {}) if len(number) >= 6]
-        if any(number in text for number in numbers for text in texts):
+        numbers = {number for number in (profile.statement_accounts if profile else {}) if len(number) >= 6}
+        if numbers & own:
             matches.append(remembered)
     if len(matches) == 1:
         found = matches[0]
@@ -108,6 +110,17 @@ def find_clinic_memory(settings: Settings, ledger: Ledger, inventory: Inventory,
             sources=[SourceRef(kind="file", file=ledger.file)],
         ))
     return named
+
+
+def _statement_accounts(inventory: Inventory) -> set[str]:
+    """The account number each of this month's statements is for, as printed in its heading."""
+    numbers = set()
+    for item in inventory.of("statement"):
+        try:
+            numbers.add(read_statement(item.pages, item.name, item.read_by).account)
+        except Exception:           # a statement that cannot be read names no account: it is said when it is read
+            continue
+    return numbers - {""}
 
 
 def run_month(source: Path | str, settings: Settings, progress: Progress | None = None,
@@ -735,9 +748,13 @@ class _SecondReader:
         if not self.switched_on:
             return None
         saved = self.cache.get(item.sha, self.kept_as, PROMPT_VERSION) if item.sha else None
-        if saved is not None:
+        try:
+            kept = BankStatement.model_validate(saved).model_copy(update={"file": item.name}) if saved is not None else None
+        except ValueError:          # a saved reading of another shape (damaged, or an older version's): read again
+            kept = None
+        if kept is not None:
             self.from_saved += 1
-            return BankStatement.model_validate(saved).model_copy(update={"file": item.name})
+            return kept
         if not self.ai.enabled:
             return None
         try:
@@ -1228,15 +1245,14 @@ def _one_contract_per_vendor(read_now: list[Contract]) -> list[Contract]:
 
 
 def _hold_unsigned_amendments(contract: Contract) -> None:
-    """A price change counts only once it is signed, where the contract says so.
+    """A price change counts only once it is signed by both parties, whatever the contract's own wording.
 
     An amendment that shows no signing date is moved off the contract's prices to its list of
-    unsigned changes, so a paper nobody has signed can never quietly clear an invoice that is
-    above the contract. All five of September's contracts require a signed amendment, and both
+    unsigned changes, so a paper nobody (or only one side) has signed can never quietly clear an
+    invoice that is above the contract. This holds whether or not the reader found a clause asking
+    for a written amendment. All five of September's contracts carry that clause, and both
     amendments on file then carried their signing dates.
     """
-    if not contract.needs_written_amendment:
-        return
     for term in [term for term in contract.terms if not term.is_original and term.signed_on is None]:
         contract.terms.remove(term)
         if term.price not in {held.price for held in contract.unsigned}:

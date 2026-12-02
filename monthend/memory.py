@@ -22,6 +22,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import re
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal, Protocol
@@ -75,8 +76,17 @@ class LocalStore:
     def append_line(self, key: str, line: str) -> None:
         path = self._path(key)
         path.parent.mkdir(parents=True, exist_ok=True)
+        # A line cut short (the computer stopped mid-write) has no line break after it: the new line must not join it.
+        cut_short = False
+        try:
+            with open(path, "rb") as handle:
+                if handle.seek(0, 2):
+                    handle.seek(-1, 2)
+                    cut_short = handle.read(1) != b"\n"
+        except FileNotFoundError:
+            pass
         with open(path, "a", encoding="utf-8") as handle:
-            handle.write(line.rstrip("\n") + "\n")
+            handle.write(("\n" if cut_short else "") + line.rstrip("\n") + "\n")
 
     def read_bytes(self, key: str) -> bytes | None:
         return files.read_bytes(self._path(key))
@@ -92,6 +102,9 @@ class LocalStore:
 
     def local_path(self, key: str) -> Path:
         return self._path(key)
+
+
+_MONTH_FOLDER = re.compile(r"\d{4}-\d{2}")
 
 
 # --------------------------------------------------------------------------- shapes
@@ -196,10 +209,26 @@ class ClinicMemory:
     def _key(self, *parts: str) -> str:
         return "/".join((self.base,) + parts)
 
-    def _text(self, key: str) -> str | None:
-        """A file's text, or None when there is none or it cannot be read (said in ``problems``)."""
+    def _text(self, key: str, lenient: bool = False) -> str | None:
+        """A file's text, or None when there is none or it cannot be read (said in ``problems``).
+
+        A file whose bytes are not text (damaged) is kept as ``<name>.damaged`` like one that cannot
+        be understood. ``lenient``: for the decisions log, which is only ever added to, a damaged
+        character is read as a mark, so one bad line does not hide the others.
+        """
         try:
-            return self.store.read_text(key)
+            try:
+                return self.store.read_text(key)
+            except UnicodeDecodeError:
+                data = self.store.read_bytes(key)
+                if data is None:
+                    return None
+                if lenient:
+                    return data.decode("utf-8", errors="replace")
+                self.unreadable.add(key)
+                self._keep_damaged(key, data)
+                self._unreadable(key, ValueError("part of it is not text"), kept=True)
+                return None
         except OSError as error:      # there, but not readable now: never the same as missing
             self.unreadable.add(key)
             self._unreadable(key, error, now=True)
@@ -220,13 +249,18 @@ class ClinicMemory:
             return parse(text)
         except (ValueError, TypeError) as error:
             self.unreadable.add(key)
-            try:
-                if self._text(key + ".damaged") != text:
-                    self.store.write_text(key + ".damaged", text)
-            except OSError:
-                pass
+            self._keep_damaged(key, text.encode("utf-8"))
             self._unreadable(key, error, kept=True)
             return None
+
+    def _keep_damaged(self, key: str, data: bytes) -> None:
+        """Keep a damaged file's bytes as ``<name>.damaged``, for whoever supports the tool, before anything can write
+        over it. The copy is only looked at, never reported on: a copy that cannot be opened is not a new problem."""
+        try:
+            if self.store.read_bytes(key + ".damaged") != data:
+                self.store.write_bytes(key + ".damaged", data)
+        except OSError:
+            pass
 
     def could_not_read(self, *parts: str) -> bool:
         """True when this file of the memory is there but could not be read this time: it must not be saved over."""
@@ -276,7 +310,7 @@ class ClinicMemory:
         """The latest completed workbook from a month before ``before``. Never the month's own: a re-run must not build on itself."""
         if not isinstance(self.store, LocalStore):
             return None
-        for month in sorted((name for name in self.store.list(self._key("months")) if name < before), reverse=True):
+        for month in sorted((name for name in self._month_folders() if name < before), reverse=True):
             path = self.store.local_path(self._key("months", month, "workbook.xlsx"))
             if path.exists():
                 return path
@@ -285,8 +319,13 @@ class ClinicMemory:
     # ---- snapshots
 
     def months(self) -> list[str]:
-        return [name for name in self.store.list(self._key("months"))
+        return [name for name in self._month_folders()
                 if "snapshot.json" in self.store.list(self._key("months", name))]
+
+    def _month_folders(self) -> list[str]:
+        """The folders under ``months`` named as a month is ("2026-09"). A copy made beside one ("2026-09 copy", as
+        Finder names a duplicate) is not a month: it would sort after the real one and be built on in its place."""
+        return [name for name in self.store.list(self._key("months")) if _MONTH_FOLDER.fullmatch(name)]
 
     def snapshot(self, month: str) -> Snapshot | None:
         return self._load(self._key("months", month, "snapshot.json"), Snapshot.model_validate_json)
@@ -327,7 +366,8 @@ class ClinicMemory:
         self.store.append_line(self._key("decisions.jsonl"), decision.model_dump_json())
 
     def log(self) -> list[Decision]:
-        text = self._text(self._key("decisions.jsonl")) or ""
+        # Read leniently: a character damaged in one line must not hide the rest of the log.
+        text = self._text(self._key("decisions.jsonl"), lenient=True) or ""
         entries = []
         for line in text.splitlines():
             if line.strip():
@@ -369,8 +409,8 @@ def clinics_in(store: Store) -> list[str]:
     def has_profile(name: str) -> bool:
         try:
             return bool(store.read_text(f"{name}/profile.json"))
-        except OSError:
-            return True       # there, but not readable now: still a clinic the tool knows
+        except (OSError, ValueError):
+            return True       # there, but not readable now (or damaged): still a clinic the tool knows
     return [name for name in store.list("") if has_profile(name)]
 
 

@@ -101,12 +101,17 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
         if not settings.ai_enabled:
             break                  # switched off: no AI reading at all, saved or new
         saved = cache.get(item.sha, _ai_key(kind, settings), PROMPT_VERSION) if item.sha else None
-        if saved is not None:
+        try:
+            kept = ((InvoiceDoc if kind == "invoice" else Contract).model_validate(saved).model_copy(update={"file": item.name})
+                    if saved is not None else None)
+        except ValueError:          # a saved reading of another shape (damaged, or an older version's): read again
+            kept = None
+        if kept is not None:
             out.ai_from_cache += 1
             if kind == "invoice":
-                ai_invoices[item.name] = InvoiceDoc.model_validate(saved).model_copy(update={"file": item.name})
+                ai_invoices[item.name] = kept
             else:
-                ai_contracts[item.name] = Contract.model_validate(saved).model_copy(update={"file": item.name})
+                ai_contracts[item.name] = kept
         elif item.sha and (kind, item.sha) in same_file:
             same_file[(kind, item.sha)].append(item)
         else:

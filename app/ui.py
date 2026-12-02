@@ -24,6 +24,7 @@ import io
 import itertools
 import os
 import re
+import shutil
 import sys
 import tempfile
 import threading
@@ -39,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # so `monthend
 
 from monthend import __version__, currency, launcher, service  # noqa: E402
 from monthend.dates import day_text, key_label, month_key, next_month_key  # noqa: E402
-from monthend.fixes import Fix, file_to_replace, fix_for  # noqa: E402
+from monthend.fixes import Fix, file_to_replace, fix_for, holds_several  # noqa: E402
 from monthend.intake import KIND_LABELS, is_system_file  # noqa: E402
 from monthend.models import ACCEPTED, TO_LOOK_AT, WAITING, SourceRef, status_label  # noqa: E402
 from monthend.models import STATUSES as STATES  # noqa: E402
@@ -208,15 +209,26 @@ def money_column(label: str, help: str | None = None):
     return st.column_config.NumberColumn(label, format="accounting", help=help)
 
 
+class _NotOpened(Exception):
+    """A month's saved result that is not there, or could not be read: never kept by the cache below, because one
+    that could not be opened just now (another program holding it) opens next time, with nothing about it changed."""
+
+
 @st.cache_resource(max_entries=12, show_spinner=False)
-def _load(workspace: str, clinic_key: str, month: str, stamp: int) -> MonthResult | None:
-    return service.load_result(get_settings(workspace=workspace), clinic_key, month)
+def _load(workspace: str, clinic_key: str, month: str, stamp: int) -> MonthResult:
+    result = service.load_result(get_settings(workspace=workspace), clinic_key, month)
+    if result is None:
+        raise _NotOpened
+    return result
 
 
 def load(clinic_key: str, month: str) -> MonthResult | None:
     path = settings().workspace / "clinics" / clinic_key / "months" / month / "result.json"
     stamp = path.stat().st_mtime_ns if path.exists() else 0
-    return _load(str(settings().workspace), clinic_key, month, stamp)
+    try:
+        return _load(str(settings().workspace), clinic_key, month, stamp)
+    except _NotOpened:
+        return None
 
 
 def current() -> MonthResult | None:
@@ -230,7 +242,10 @@ def need_month(title: str, step: str | None = None) -> MonthResult | None:
     if result is None:
         heading(None, title, step)
         choice = st.session_state.get("month_choice")
-        if choice and service.result_unreadable(settings(), *choice):
+        if choice and service.result_busy(settings(), *choice):
+            st.warning(f"**{clinic_name(choice[0])}, {_month_name(choice[1])} could not be opened just now:** another "
+                       "program may be using its saved results, so try again in a moment.", icon=":material/warning:")
+        elif choice and service.result_unreadable(settings(), *choice):
             st.warning(f"**{clinic_name(choice[0])}, {_month_name(choice[1])} cannot be opened:** its saved results could "
                        "not be read (damaged, or saved by a different version of the tool). Your decisions and explanations are "
                        "kept separately and are safe. Add the month's files again to process it afresh.",
@@ -340,8 +355,8 @@ def exclusion_controls(result: MonthResult, file: str, key: str, focus: tuple[st
     if file in excluded:
         st.warning(f"{md(document_name(file))} is left out of the month. Reason: {md(excluded[file])}",
                    icon=":material/block:")
-        if st.button("Put it back", key=f"include-{key}", icon=":material/undo:", disabled=gone):
-            service.include_document(settings(), result, file, user=user())
+        if st.button("Put it back", key=f"include-{key}", icon=":material/undo:", disabled=gone) and saved(
+                lambda: service.include_document(settings(), result, file, user=user())):
             hold_focus(*focus)
             update_month(result, "The document is back in the month.")
         return
@@ -355,14 +370,10 @@ def exclusion_controls(result: MonthResult, file: str, key: str, focus: tuple[st
             return
         with st.form(f"exclude-{key}"):
             reason = st.text_input("Reason *", placeholder="e.g. The vendor sent this invoice twice.")
-            if st.form_submit_button("Leave it out and update the month"):
-                try:
-                    service.exclude_document(settings(), result, file, reason, user=user())
-                except ValueError as error:
-                    st.error(str(error))
-                else:
-                    hold_focus(*focus)
-                    update_month(result, "The document has been left out.")
+            if st.form_submit_button("Leave it out and update the month") and saved(
+                    lambda: service.exclude_document(settings(), result, file, reason, user=user())):
+                hold_focus(*focus)
+                update_month(result, "The document has been left out.")
 
 
 def document_name(file: str) -> str:
@@ -392,8 +403,8 @@ def correction_controls(result: MonthResult, file: str, key: str, focus: tuple[s
     if corrected is not None:
         st.info(f"**Your figures are used for this invoice,** not the tool's reading. Reason: {md(corrected.note)}",
                 icon=":material/edit_note:")
-        if st.button("Go back to the tool's reading", key=f"uncorrect-{key}", icon=":material/undo:", disabled=gone):
-            service.undo_correction(settings(), result, file, user=user())
+        if st.button("Go back to the tool's reading", key=f"uncorrect-{key}", icon=":material/undo:",
+                     disabled=gone) and saved(lambda: service.undo_correction(settings(), result, file, user=user())):
             hold_focus(*focus)
             update_month(result, "The tool's own reading is used again.")
         return
@@ -419,16 +430,12 @@ def correction_controls(result: MonthResult, file: str, key: str, focus: tuple[s
             total = left.text_input("Total", value=start.get("total", ""))
             reason = st.text_input("Reason (prints on the report) *",
                                    placeholder="e.g. The total is under a sticky note; these are the figures on the paper.")
-            if st.form_submit_button("Use these figures and update the month"):
-                try:
-                    figures = service.check_figures(subtotal, tax, other, total, date=date, number=number, vendor=vendor,
-                                                    need_vendor=document is None)
-                    service.correct_document(settings(), result, file, figures, reason, user=user())
-                except ValueError as error:
-                    st.error(str(error))
-                else:
-                    hold_focus(*focus)
-                    update_month(result, "Your figures are used for this invoice.")
+            if st.form_submit_button("Use these figures and update the month") and saved(
+                    lambda: service.correct_document(settings(), result, file, service.check_figures(
+                        subtotal, tax, other, total, date=date, number=number, vendor=vendor,
+                        need_vendor=document is None), reason, user=user()), what="Your figures"):
+                hold_focus(*focus)
+                update_month(result, "Your figures are used for this invoice.")
 
 
 def contract_controls(result: MonthResult, contract, key: str, focus: tuple[str, str]) -> None:
@@ -441,8 +448,8 @@ def contract_controls(result: MonthResult, contract, key: str, focus: tuple[str,
                 f"{dt.date.fromisoformat(record.figures['effective']):%b %d, %Y}.** Reason: {md(record.note)} It shows "
                 "beside the price read from the contract, on the report and in the workbook, and changes no figure.",
                 icon=":material/edit_note:")
-        if st.button("Take the record back", key=f"unprice-{key}", icon=":material/undo:", disabled=gone):
-            service.take_back_contract_price(settings(), result, contract.vendor, user=user())
+        if st.button("Take the record back", key=f"unprice-{key}", icon=":material/undo:", disabled=gone) and saved(
+                lambda: service.take_back_contract_price(settings(), result, contract.vendor, user=user())):
             hold_focus(*focus)
             update_month(result, "Your record of the price is taken back.")
     else:
@@ -465,15 +472,11 @@ def contract_controls(result: MonthResult, contract, key: str, focus: tuple[str,
                                                  value=f"{in_force.effective:%Y-%m-%d}" if in_force else "")
                     reason = st.text_input("Reason (prints on the report)",
                                            placeholder="e.g. Page 2 of the signed agreement says 1,280.00, not 1,820.00.")
-                    if st.form_submit_button("Record this price and update the month"):
-                        try:
-                            service.record_contract_price(settings(), result, contract.vendor, amount, effective, reason,
-                                                          user=user())
-                        except ValueError as error:
-                            st.error(str(error))
-                        else:
-                            hold_focus(*focus)
-                            update_month(result, "Your price is recorded beside the price read.")
+                    if st.form_submit_button("Record this price and update the month") and saved(
+                            lambda: service.record_contract_price(settings(), result, contract.vendor, amount, effective,
+                                                                  reason, user=user()), what="Your price"):
+                        hold_focus(*focus)
+                        update_month(result, "Your price is recorded beside the price read.")
     if contract.sha:
         exclusion_controls(result, contract.file, key=f"cx-{key}", focus=focus)
 
@@ -545,6 +548,40 @@ def heading(result: MonthResult | None, title: str, step: str | None = None, sho
     toast = st.session_state.pop("toast", None)
     if toast:
         st.toast(toast[0], icon=":material/check_circle:", duration=toast[1])
+
+
+def cannot_save(what: str) -> str:
+    """A change the tool could not write to a file of its own, in one sentence: never Python's own words."""
+    return f"{what} could not be saved: another program may be using the file, so try again in a moment."
+
+
+def cannot_copy(error: OSError) -> str:
+    """Files the tool could not copy into its own folder, in one sentence, naming the first one that failed."""
+    name = ""
+    if isinstance(error, shutil.Error) and error.args and isinstance(error.args[0], list) and error.args[0]:
+        first = error.args[0][0]
+        name = PurePosixPath(str(first[0]).replace("\\", "/")).name if isinstance(first, tuple) and first else ""
+    elif isinstance(getattr(error, "filename", None), str) and not Path(error.filename).is_relative_to(settings().workspace):
+        name = PurePosixPath(error.filename.replace("\\", "/")).name     # one of her files, not the tool's own
+    if name:
+        return f"{name} could not be copied into the tool's own folder: another program may be using it, so try again in a moment."
+    return ("The files could not be copied into the tool's own folder: another program may be using one of them, so try "
+            "again in a moment.")
+
+
+def saved(change, what: str = "Your change", icon: str | None = None) -> bool:
+    """Make a change (``change``, a call to ``service``); True when it is saved. When it is refused (its reason, in the
+    service's words) or a file it writes cannot be written just now (``cannot_save``), the screen says so where the
+    control is, and the rest of the page is drawn as usual."""
+    try:
+        change()
+    except ValueError as error:
+        st.error(str(error), icon=icon)
+        return False
+    except OSError:
+        st.error(cannot_save(what), icon=icon)
+        return False
+    return True
 
 
 def notify(message: str, long: bool = False) -> None:
@@ -1047,12 +1084,16 @@ def file_mix(names: list[str]) -> str:
 
 def start(config, source: Path | None, uploads) -> None:
     """Start a run in the background and follow it on this screen. How files are read is chosen on the Set up page."""
-    refresh = st.session_state.pop("refresh_next", False)          # for the next run only
     # The run reads the tool's own copy of the files, so where they came from can change afterwards.
-    if source is None:
-        run_id, source = service.stash_uploads(config, [(item.name, item.getvalue()) for item in uploads])
-    else:
-        run_id, source = service.stash_folder(config, source)
+    try:
+        if source is None:
+            run_id, source = service.stash_uploads(config, [(item.name, item.getvalue()) for item in uploads])
+        else:
+            run_id, source = service.stash_folder(config, source)
+    except OSError as error:
+        st.error(cannot_copy(error), icon=":material/error:")
+        return
+    refresh = st.session_state.pop("refresh_next", False)          # for the next run only
     service.start_run(config, source, run_id=run_id, refresh=refresh)    # the AI and OCR switches are in config
     st.session_state["run"] = run_id
     st.rerun()
@@ -1213,14 +1254,20 @@ def just_processed(result: MonthResult) -> None:
 # --------------------------------------------------------------------------- a file added or replaced later
 
 
-def fix_controls(result: MonthResult, finding) -> None:
+def fix_controls(result: MonthResult, finding) -> bool:
     """The file that clears this exception, when a file can: chosen here with an explanation, then the month is
-    processed again with it."""
+    processed again with it. True when a file is asked for."""
     fix = fix_for(finding)
     if fix is None:
-        return
+        return False
     names = {row.name for row in result.inventory}
     replaces = file_to_replace(finding, fix, result.ledger_file, names)
+    if fix.kind == "replace" and replaces and holds_several(
+            replaces, [d.file for d in result.documents + result.failed_documents]):
+        # Put in place of whole, the file would take its other invoices out of the month with it.
+        st.caption(f"{md(PurePosixPath(replaces).name)} holds other invoices too, so it is not replaced whole: enter "
+                   "this invoice's figures from the corrected copy below instead.")
+        return False
     if fix.kind == "replace" and not replaces:          # its document is not among the month's files: add one
         fix = Fix("add", fix.label.replace("Replace with", "Add"), fix.what)
     st.markdown(f"**{fix.label}**")
@@ -1235,6 +1282,7 @@ def fix_controls(result: MonthResult, finding) -> None:
                     button=fix.label, explain=True)
     st.caption("The month is processed again in seconds, and your explanations are kept. So are the files as they "
                "were, so this can be undone on the Add files page.")
+    return True
 
 
 def month_files(result: MonthResult | None) -> None:
@@ -1266,7 +1314,12 @@ def month_files(result: MonthResult | None) -> None:
                 last = result.changes[-1]
                 what = (f"Back to {last.replaced} in place of {', '.join(last.added)}" if last.replaced else
                         f"Back to the files before {', '.join(last.added)} was added")
-                process_files(result, service.start_run(settings(), earlier), what)
+                try:
+                    run_id = service.start_run(settings(), earlier)
+                except OSError:
+                    st.error(cannot_save("Going back to the earlier files"), icon=":material/error:")
+                else:
+                    process_files(result, run_id, what)
 
 
 def add_and_process(result: MonthResult, key: str, replaces: str, many: bool, button: str, explain: bool = False) -> None:
@@ -1295,8 +1348,12 @@ def add_and_process(result: MonthResult, key: str, replaces: str, many: bool, bu
     try:
         run_id, source = service.add_files(settings(), result, [(item.name, item.getvalue()) for item in picked],
                                            replaces=replaces, user=user(), note=note)
-    except (ValueError, FileNotFoundError) as error:
+    except ValueError as error:
         st.error(str(error), icon=":material/error:")
+        return
+    except OSError as error:      # the month's files gone (said in the service's words), or a copy that failed
+        gone_now = isinstance(error, FileNotFoundError) and error.errno is None
+        st.error(str(error) if gone_now else cannot_copy(error), icon=":material/error:")
         return
     names = ", ".join(item.name for item in picked)
     process_files(result, service.start_run(settings(), source, run_id=run_id),
@@ -1408,10 +1465,8 @@ def decide(result: MonthResult, finding, exceptions: list, index: int, status: s
             st.caption(":orange[:material/warning:] Saving is off until the month's files are added again.")
         if st.form_submit_button("Mark as waiting on someone" if waiting else "Accept as is", type="primary", disabled=gone,
                                  icon=CHOICE_ICON[WAIT if waiting else ACCEPT], key=f"save-{status.lower()}"):
-            try:
-                service.save_review(settings(), result, finding.identity, status, note, user=user())
-            except ValueError as error:
-                st.error(str(error), icon=":material/error:")
+            if not saved(lambda: service.save_review(settings(), result, finding.identity, status, note, user=user()),
+                         what="Your decision", icon=":material/error:"):
                 return
             hold_focus("exceptions", following.identity if following else finding.identity)
             done = "Marked as waiting on someone." if waiting else "Accepted as is."
@@ -1462,12 +1517,11 @@ def fix_it(result: MonthResult, finding) -> None:
     """Every way to fix the exception here: the file that clears it first, when one does, then what can be done to
     the documents it is about. Each asks for an explanation or a reason, and processes the month again."""
     focus = ("exceptions", finding.identity)
-    fix_controls(result, finding)
+    asked = fix_controls(result, finding)
     documents = finding_documents(result, finding)
     contract = finding_contract(result, finding) if finding.family == "contracts" else None
     unread = unread_file(finding)
-    if fix_for(finding) is not None and (documents or unread or contract is not None
-                                         or finding.rule == "contract_left_out"):
+    if asked and (documents or unread or contract is not None or finding.rule == "contract_left_out"):
         st.caption("Or, if a document itself is the problem:")
     for position, document in enumerate(documents):
         exclusion_controls(result, document, key=f"x{position}-{finding.identity}", focus=focus)
@@ -1959,14 +2013,24 @@ def keep_choice(name: str, box: str) -> None:
 def save_switch(name: str, box: str, what: str) -> None:
     """Save a reading switch on the Set up page as a setting of this computer: it holds for every run until changed."""
     on = bool(st.session_state[box])
-    service.save_switch(name, on)
+    try:
+        service.save_switch(name, on)
+    except OSError:
+        st.session_state[box] = not on              # the switch shows what still holds
+        st.session_state["notice"] = cannot_save("The switch")
+        return
     notify(f"{what} switched {'on' if on else 'off'}. This holds for every run on this computer until it is changed here.")
 
 
 def save_currency() -> None:
     """Save the Default currency chosen on the Set up page as a setting of this computer."""
     code = st.session_state["currency-box"]
-    service.save_currency(code)
+    try:
+        service.save_currency(code)
+    except OSError:
+        st.session_state["currency-box"] = settings().currency      # the box shows what still holds
+        st.session_state["notice"] = cannot_save("The default currency")
+        return
     notify(f"The default currency is now {code} ({currency.name(code)}). It holds for every run on this computer until it "
            "is changed here; a month already processed changes when it is processed again.", long=True)
 
@@ -2015,6 +2079,8 @@ def setup_page() -> None:
                     path = service.save_api_key(key)
                 except ValueError as error:
                     st.error(str(error))
+                except OSError:
+                    st.error(cannot_save("The key"))
                 else:
                     notify(f"Saved to {path}. It stays on this computer and is never written to a workbook or a report.",
                            long=True)

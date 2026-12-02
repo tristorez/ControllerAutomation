@@ -27,7 +27,9 @@ _APPLIES_FROM = re.compile(
     r"(?:payable\s+from|takes?\s+effect\s+(?:on|from)|effective\s+(?:on|from|as\s+of)?|with\s+effect\s+from|applies\s+from|beginning)\s+(.{0,40})",
     re.IGNORECASE,
 )
-_SIGNED = re.compile(r"signed\s+(?:by\s+both\s+parties\s+)?on\s+(.{0,40})", re.IGNORECASE)
+# 'Signed by both parties on June 14, 2026.' A deadline ('return it signed on or before October 31') is not a signing.
+_SIGNED = re.compile(r"signed\s+(?:by\s+both\s+parties\s+)?on\s+(?!(?:or\s+)?(?:before|prior|after|by)\b)(.{0,40})",
+                     re.IGNORECASE)
 # 'replacing $385.00 with $410.00 per month', 'increased from $385.00 to $410.00': the new price is the second.
 _NEW_PRICE = re.compile(
     r"(?:replac\w*\s+\$\s?[\d,]+(?:\.\d{2})?(?:\s+(?:per|a)\s+month)?\s+with"
@@ -112,12 +114,7 @@ def read_contract_text(pages: list[Page], file: str, sha: str = "", customer_hin
         if amount is None or effective is None:
             contract.problems.append(f"{label}: the monthly amount or the date it applies from could not be read.")
             continue
-        signed = _SIGNED.search(body)
-        signed_on, note = None, ""
-        if signed:
-            signed_on = parse_date(signed.group(1))
-        elif label != ORIGINAL_AGREEMENT:
-            signed_on, note = _signature_blocks(text)      # an amendment counts only once both parties have signed
+        signed_on, note = _signed_on(label, text, body)
         contract.terms.append(ContractTerm(
             amount=amount, effective=effective, label=label, page=page, signed_on=signed_on, note=note,
         ))
@@ -152,6 +149,28 @@ def read_contract_text(pages: list[Page], file: str, sha: str = "", customer_hin
     if not contract.vendor:
         contract.problems.append("The vendor's name could not be read from this contract.")
     return contract
+
+
+def _signed_on(label: str, text: str, body: str):
+    """(date signed, what is missing) for one part of a contract.
+
+    An amendment counts only once both parties have signed it, so its signature blocks are
+    judged first: a blank line in them leaves it unsigned whatever its sentences say ('signed
+    by both parties on ...' typed above a blank line, or 'return it signed on or before ...').
+    A sentence giving the signing date is used only where the blocks cannot settle it: there
+    are none, or every party has signed and the lines carry no dates.
+    """
+    stated = _SIGNED.search(body)
+    stated_on = parse_date(stated.group(1)) if stated else None
+    if label == ORIGINAL_AGREEMENT:
+        return stated_on, ""
+    signed_on, note = _signature_blocks(text)
+    if signed_on is None and note in ("", _UNDATED) and stated_on is not None:
+        return stated_on, ""
+    return signed_on, note
+
+
+_UNDATED = "Every party has signed, but not every signature is dated."
 
 
 def _signature_blocks(text: str):
@@ -200,7 +219,7 @@ def _signature_blocks(text: str):
         return None, f"Signed by {' and '.join(f'the {party}' for party in signed)} only; {lines_blank}"
     dates = [when for _, _, when in blocks if when]
     if len(dates) < len(blocks):
-        return None, "Every party has signed, but not every signature is dated."
+        return None, _UNDATED
     return max(dates), ""
 
 

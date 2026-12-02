@@ -8,13 +8,14 @@ as not used, with the reason.
 
 from __future__ import annotations
 
+import posixpath
 import re
 import tempfile
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from .cache import ReadingCache, file_hash, pages_from_json, pages_to_json
+from .cache import ReadingCache, file_hash, pages_to_json
 from .readers import office, ocr
 from .readers.ledger import looks_like_ledger
 from .readers.statement import looks_like_statement
@@ -85,12 +86,14 @@ def is_system_file(relative: PurePosixPath) -> bool:
     )
 
 
-def unzip_safely(archive: Path, destination: Path, refused: list[tuple[str, str]] | None = None) -> Path:
+def unzip_safely(archive: Path, destination: Path, refused: list[tuple[str, str]] | None = None,
+                 leave_out: str = "") -> Path:
     """Extract a zip, refusing any entry that would land outside the destination folder.
 
     A file in it that cannot be taken out (protected with a password, damaged, or named in a way
     this computer does not allow) is skipped, and named with the reason in ``refused``, so one
-    such file never stops the month. A zip that cannot be opened at all raises.
+    such file never stops the month. A zip that cannot be opened at all raises. ``leave_out``: the
+    name of one file in it not to take out (a file being replaced, see ``service.add_files``).
     """
     destination.mkdir(parents=True, exist_ok=True)
     root = destination.resolve()
@@ -99,7 +102,7 @@ def unzip_safely(archive: Path, destination: Path, refused: list[tuple[str, str]
             if member.is_dir():
                 continue
             relative = PurePosixPath(member.filename.replace("\\", "/"))
-            if is_system_file(relative):
+            if is_system_file(relative) or (leave_out and posixpath.normpath(str(relative)) == leave_out):
                 continue
             if member.flag_bits & 0x1:
                 if refused is not None:
@@ -399,9 +402,9 @@ def read_words(path: Path, sha: str, cache: ReadingCache, use_ocr: bool = True,
             return "text", typed, ""
         return _scanners_own_reading(typed, no_engine) or (
             "", [], f"A scan or photo, and {no_engine}; it needs the AI reader.")
-    cached = cache.get(sha, f"ocr-{engine}", _OCR_VERSION)
+    cached = cache.get_pages(sha, f"ocr-{engine}", _OCR_VERSION)
     if cached is not None:
-        pages, used = pages_from_json(cached), engine
+        pages, used = cached, engine
     else:
         try:
             pages, used = ocr.ocr_file(path, engine)
@@ -464,10 +467,8 @@ def _typed_and_scanned(path: Path, sha: str, cache: ReadingCache, typed: list[Pa
                                         "so only the typed pages were read on this computer.")
         return "text", typed, ""
     key = f"ocr-pages-{engine}"
-    cached = cache.get(sha, key, _OCR_VERSION)
-    if cached is not None:
-        read = pages_from_json(cached)
-    else:
+    read = cache.get_pages(sha, key, _OCR_VERSION)
+    if read is None:
         try:
             read, _ = ocr.ocr_pdf_pages(path, short, engine)
         except Exception as error:

@@ -124,11 +124,36 @@ def carry_over_settings(old: Path, new: Path) -> bool:
         return True
 
 
+writing = threading.RLock()     # one write of a settings file at a time; hold it across a read and its write
+
+
 def write_private(path: Path, text: str) -> None:
-    """Write a file only its owner can read: it may hold a key."""
-    handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(handle, "w", encoding="utf-8") as file:
-        file.write(text)
+    """Write a file only its owner can read (it may hold a key), whole or not at all.
+
+    The text goes into a new owner-only file beside it, which then takes the old one's place: a
+    write that fails (a full disk, say) leaves the file as it was, and a file that others could
+    read before (one made by hand) is owner-only after.
+    """
+    with writing:
+        temporary = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            temporary.unlink()              # left by a write that was cut off
+        except FileNotFoundError:
+            pass
+        handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8") as file:
+                file.write(text)
+                file.flush()
+                os.fsync(file.fileno())
+            os.chmod(temporary, 0o600)
+            os.replace(temporary, path)
+        except BaseException:
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+            raise
 
 
 def load_env() -> None:

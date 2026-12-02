@@ -112,16 +112,33 @@ def _progress(stage: str, done: int, total: int, detail: str) -> None:
         print(f"  {stage}...", flush=True)
 
 
+def _not_a_month(path: Path) -> str:
+    """Why ``path`` cannot be a month's files, in a sentence; "" when it is a folder or a zip."""
+    if path.is_dir() or (path.is_file() and path.suffix.lower() == ".zip"):
+        return ""
+    if path.exists():
+        return f"{path} is a single file: give the folder that holds the month's files, or a zip of it."
+    return f"There is no folder or zip at {path}: check the path and try again."
+
+
 def _preflight(args) -> int:
     import tempfile
 
+    problem = _not_a_month(args.folder)
+    if problem:
+        print(f"Cannot list this month's files. {problem}", file=sys.stderr)
+        return 1
     settings = get_settings(workspace=args.workspace)
     cache = ReadingCache(settings.workspace / "readings")
     # A zip is unpacked into a folder of its own that is removed afterwards. A fixed folder would
     # still hold the last zip's files, and two months looked at in a row would be listed as one.
     with tempfile.TemporaryDirectory(prefix="monthend-preflight-") as staging:
-        inventory = take_inventory(args.folder, cache, staging=Path(staging), progress=_progress,
-                                   use_ocr=settings.ocr_enabled)
+        try:
+            inventory = take_inventory(args.folder, cache, staging=Path(staging), progress=_progress,
+                                       use_ocr=settings.ocr_enabled)
+        except CannotOpenFiles as error:
+            print(f"Cannot list this month's files. {error}", file=sys.stderr)
+            return 1
         print(f"\nFiles in {args.folder}:\n")
         for kind, label in KIND_LABELS.items():
             items = inventory.of(kind)
@@ -140,6 +157,10 @@ def _preflight(args) -> int:
 def _run(args) -> int:
     from .service import run_now
 
+    problem = _not_a_month(args.folder)
+    if problem:
+        print(f"Cannot run this month. {problem}", file=sys.stderr)
+        return 1
     settings = get_settings(workspace=args.workspace, ai_enabled=False if args.no_ai else None,
                             ocr_enabled=False if args.no_ocr else None)
     try:
@@ -161,7 +182,7 @@ def _run(args) -> int:
         for name in ("report", "workbook"):
             if name in written:
                 _open_file(written[name])
-    return 0
+    return 1 if "errors" in written else 0      # an output that could not be written is not a finished month
 
 
 def _latest(settings):

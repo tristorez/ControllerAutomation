@@ -24,6 +24,8 @@ import time
 import traceback
 import uuid
 import zipfile
+import zlib
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -33,7 +35,7 @@ from . import currency, files
 from .cache import file_hash
 from .dates import parse_date
 from .engine import STORED_OUTPUTS, NoLedgerError, clinic_memory, memory_of, remember_outputs, run_month
-from .intake import CannotOpenFiles, is_system_file
+from .intake import CannotOpenFiles, is_system_file, unzip_safely
 from .memory import Decision, LocalStore, clinics_in
 from .models import ACCEPTED, WAITING, status_now
 from .money import fmt, parse_money
@@ -96,6 +98,13 @@ def load_result(settings: Settings, clinic: str, month: str) -> MonthResult | No
         return None
 
 
+def result_busy(settings: Settings, clinic: str, month: str) -> bool:
+    """True when a month's saved result is there but could not be opened just now (another program holding it, say).
+    Nothing is wrong with it: it opens again once that program lets go."""
+    memory = clinic_memory(settings, clinic)
+    return memory.result_json(month) is None and memory.could_not_read("months", month, "result.json")
+
+
 def result_unreadable(settings: Settings, clinic: str, month: str) -> bool:
     """True when a month has a saved result that cannot be read: damaged, or saved by a version of the tool that
     wrote it differently. Processing the month's files again replaces it."""
@@ -143,12 +152,26 @@ def exclude_document(settings: Settings, result: MonthResult, file: str, reason:
     return _record(settings, result, user, kind="exclusion", identity=sha, note=printable(reason).strip(), title=title)
 
 
+def _named(items, file: str, name_of, folders_may_differ: bool = False):
+    """The one of ``items`` that ``file`` names: the one called exactly that; failing that, the only one whose name
+    without its folder is ``file`` (or, with ``folders_may_differ``, is ``file``'s without its folder). None when no
+    item, or more than one, has that name: a file added later may share its name with one in another folder
+    (scanners use scan0013.pdf again), and the two are never taken for each other."""
+    items = list(items)
+    exact = next((item for item in items if name_of(item) == file), None)
+    if exact is not None:
+        return exact
+    bare = Path(file).name if folders_may_differ else file
+    found = [item for item in items if Path(name_of(item)).name == bare]
+    return found[0] if len(found) == 1 else None
+
+
 def _file_to_leave_out(result: MonthResult, file: str) -> tuple[str, str]:
     """(hash, what it is in words) for an invoice or a contract file of this month that can be left out."""
-    document = next((d for d in result.documents if d.file == file or Path(d.file).name == file), None)
+    document = _named(result.documents, file, lambda d: d.file)
     if document is not None and document.sha:
         return document.sha, f"{document.vendor} {document.number} ({document.file})".strip()
-    contract = next((c for c in result.contracts if c.sha and (c.file == file or Path(c.file).name == file)), None)
+    contract = _named((c for c in result.contracts if c.sha), file, lambda c: c.file)
     if contract is not None:
         return contract.sha, f"Contract file {contract.file} ({contract.vendor})"
     raise ValueError(f"No document called {file} is in this month's results.")
@@ -159,8 +182,9 @@ def include_document(settings: Settings, result: MonthResult, file: str, user: s
     try:
         sha, _ = _file_to_leave_out(result, file)
     except ValueError:
-        sha = next((finding.facts.get("sha", "") for finding in result.findings if finding.rule == "contract_left_out"
-                    and any(ref.file == file or Path(ref.file or "").name == file for ref in finding.sources)), "")
+        left_out = [(finding.facts.get("sha", ""), ref.file) for finding in result.findings
+                    if finding.rule == "contract_left_out" for ref in finding.sources if ref.file]
+        sha = (_named(left_out, file, lambda pair: pair[1]) or ("", ""))[0]
         if sha not in memory_of(settings, result).exclusions():
             raise
     _record(settings, result, user, kind="exclusion_removed", identity=sha, title=file)
@@ -213,10 +237,10 @@ def check_figures(subtotal: str, tax: str, other_tax: str, total: str, date: str
 def _file_sha(settings: Settings, result: MonthResult, file: str) -> str:
     """The hash a correction is filed under: the invoice's own (each invoice in a file of several has its own), or,
     for a file the tool could not read, the file's."""
-    for document in result.documents + result.failed_documents:
-        if document.sha and (document.file == file or Path(document.file).name == file):
-            return document.sha
-    row = next((row for row in result.inventory if row.name == file or Path(row.name).name == file), None)
+    document = _named((d for d in result.documents + result.failed_documents if d.sha), file, lambda d: d.file)
+    if document is not None:
+        return document.sha
+    row = _named(result.inventory, file, lambda row: row.name)
     if row is not None and row.sha:
         return row.sha
     path = source_path(settings, result, file)
@@ -345,6 +369,17 @@ def where_now(settings: Settings, saved: str | Path) -> Path:
     return path
 
 
+@contextmanager
+def _kept_only_if_whole(folder: Path):
+    """Around filling a new run folder: one that cannot be filled whole (a file another program holds, a disk that is
+    full) is removed again, and the error goes on to the screen, which says so. Only the tool's own new folder."""
+    try:
+        yield
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+
+
 def new_run_folder(settings: Settings) -> tuple[str, Path]:
     """A fresh folder for a run. Uploaded files go in its ``inputs`` folder."""
     run_id = f"{dt.datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
@@ -470,9 +505,10 @@ def stash_uploads(settings: Settings, files: list[tuple[str, bytes]]) -> tuple[s
     """Put uploaded files in a new run folder and return (run id, what to run): the folder, or the zip if that is all there is."""
     run_id, folder = new_run_folder(settings)
     inputs = folder / "inputs"
-    for name, data in files:
-        parts = [part for part in PurePosixPath(name.replace("\\", "/")).parts if part not in {"", ".", "..", "/"}]
-        _put_new(inputs.joinpath(*parts) if parts else inputs / "file", data)
+    with _kept_only_if_whole(folder):
+        for name, data in files:
+            parts = [part for part in PurePosixPath(name.replace("\\", "/")).parts if part not in {"", ".", "..", "/"}]
+            _put_new(inputs.joinpath(*parts) if parts else inputs / "file", data)
     only = [path for path in inputs.rglob("*") if path.is_file()]
     if len(only) == 1 and only[0].suffix.lower() == ".zip":
         return run_id, only[0]
@@ -487,10 +523,11 @@ def stash_folder(settings: Settings, source: Path) -> tuple[str, Path]:
     """
     run_id, folder = new_run_folder(settings)
     target = folder / "inputs" / source.name
-    if source.is_dir():
-        shutil.copytree(source, target)
-    else:
-        shutil.copy2(source, target)
+    with _kept_only_if_whole(folder):
+        if source.is_dir():
+            shutil.copytree(source, target)
+        else:
+            shutil.copy2(source, target)
     return run_id, target
 
 
@@ -502,10 +539,11 @@ CHANGES_FILE = "changes.json"       # in a run's folder: the files added or repl
 
 def _name_in_zip(member: zipfile.ZipInfo) -> str:
     """The name a zip's file is read by once the zip is unpacked, or "" for one the month never reads: a folder, a
-    system file, or a name that would land outside the folder (``intake.unzip_safely`` skips those too)."""
+    system file, a file protected with a password, or a name that would land outside the folder
+    (``intake.unzip_safely`` skips those too)."""
     name = posixpath.normpath(member.filename.replace("\\", "/"))
-    if (member.is_dir() or name in {".", ".."} or name.startswith(("/", "../")) or PureWindowsPath(name).drive
-            or is_system_file(PurePosixPath(name))):
+    if (member.is_dir() or member.flag_bits & 0x1 or name in {".", ".."} or name.startswith(("/", "../"))
+            or PureWindowsPath(name).drive or is_system_file(PurePosixPath(name))):
         return ""
     return name
 
@@ -518,8 +556,12 @@ def _month_hashes(source: Path) -> dict[str, str]:
         with zipfile.ZipFile(archive) as bundle:
             for member in bundle.infolist():
                 name = _name_in_zip(member)
-                if name:
-                    found.setdefault(hashlib.sha256(bundle.read(member)).hexdigest(), f"{prefix}{name}")
+                try:
+                    data = bundle.read(member) if name else None
+                except (OSError, RuntimeError, ValueError, zipfile.BadZipFile, EOFError, zlib.error):
+                    continue        # a file in it that cannot be taken out: the month does not read it either
+                if data is not None:
+                    found.setdefault(hashlib.sha256(data).hexdigest(), f"{prefix}{name}")
 
     if source.is_file():
         from_zip(source, "")
@@ -544,27 +586,6 @@ def _holds(source: Path, name: str) -> bool:
             return any(_name_in_zip(member) == name for member in bundle.infolist())
     target = (source / name).resolve()
     return target.is_file() and source.resolve() in target.parents
-
-
-def _unzip_except(archive: Path, destination: Path, leave_out: str) -> Path:
-    """Unpack a month given as a zip into a new run's copy, as ``intake.unzip_safely`` does, without ``leave_out``.
-
-    The file being replaced is simply not copied: nothing is deleted, here or anywhere else.
-    """
-    destination.mkdir(parents=True, exist_ok=True)
-    root = destination.resolve()
-    with zipfile.ZipFile(archive) as bundle:
-        for member in bundle.infolist():
-            name = _name_in_zip(member)
-            if not name or name == leave_out:
-                continue
-            target = (destination / Path(*PurePosixPath(name).parts)).resolve()
-            if root not in target.parents:
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with bundle.open(member) as data, open(target, "wb") as sink:
-                shutil.copyfileobj(data, sink)
-    return destination
 
 
 def _run_folder_of(source: Path) -> Path | None:
@@ -618,21 +639,22 @@ def add_files(settings: Settings, result: MonthResult, chosen: list[tuple[str, b
 
     run_id, folder = new_run_folder(settings)
     inputs = folder / "inputs"
-    if source.is_dir():
-        left_out = (source / replaces).resolve() if replaces else None
-        root = inputs / source.name
-        shutil.copytree(source, root, ignore=lambda where, names: [
-            name for name in names if left_out is not None and (Path(where) / name).resolve() == left_out])
-    else:
-        root = _unzip_except(source, inputs / source.stem, leave_out=replaces)
-    added = []
-    for name, data in chosen:
-        target = _put_new(root / ADDED_FOLDER / (PurePosixPath(name.replace("\\", "/")).name or "file"), data)
-        added.append(target.relative_to(root).as_posix())
-    change = FileChange(at=f"{dt.datetime.now():%Y-%m-%d %H:%M}", by=user or current_user(), added=added,
-                        replaced=replaces, based_on=str(source), note=printable(note).strip())
-    history = file_changes(source) + [change]
-    files.write_text(folder / CHANGES_FILE, json.dumps([c.model_dump() for c in history], indent=1))
+    with _kept_only_if_whole(folder):
+        if source.is_dir():
+            left_out = (source / replaces).resolve() if replaces else None
+            root = inputs / source.name
+            shutil.copytree(source, root, ignore=lambda where, names: [
+                name for name in names if left_out is not None and (Path(where) / name).resolve() == left_out])
+        else:       # the file being replaced is simply not taken out: nothing is deleted, here or anywhere else
+            root = unzip_safely(source, inputs / source.stem, leave_out=replaces)
+        added = []
+        for name, data in chosen:
+            target = _put_new(root / ADDED_FOLDER / (PurePosixPath(name.replace("\\", "/")).name or "file"), data)
+            added.append(target.relative_to(root).as_posix())
+        change = FileChange(at=f"{dt.datetime.now():%Y-%m-%d %H:%M}", by=user or current_user(), added=added,
+                            replaced=replaces, based_on=str(source), note=printable(note).strip())
+        history = file_changes(source) + [change]
+        files.write_text(folder / CHANGES_FILE, json.dumps([c.model_dump() for c in history], indent=1))
     return run_id, root
 
 
@@ -665,18 +687,24 @@ def output_problems(settings: Settings, result: MonthResult) -> dict[str, dict[s
 
 
 def source_path(settings: Settings, result: MonthResult, file: str | None) -> Path | None:
-    """Where a source document is on this computer, if it still is: this month's files first, then earlier months'."""
+    """Where a source document is on this computer, if it still is: this month's files first, then earlier months'.
+
+    Found by its name (see ``_named``). Once a month has a file of that name, an earlier month's file stands in for it
+    only if it is the same file, byte for byte: scanners and phones use the same names month after month.
+    """
     if not file:
         return None
     file = re.sub(r"#p\d+$", "", file)        # the second invoice in a file is that file, at a later page
     seen = 0
+    same: str | None = None                   # the content of the file of that name, once a month has one
     current: MonthResult | None = result
     while current is not None and seen < 12:
-        for row in current.inventory:
-            if row.path and (row.name == file or Path(row.name).name == Path(file).name):
-                path = where_now(settings, row.path)
-                if path.exists():
-                    return path
+        row = _named((row for row in current.inventory if row.path), file, lambda row: row.name, folders_may_differ=True)
+        if row is not None and (same is None or (row.sha and row.sha == same)):
+            path = where_now(settings, row.path)
+            if path.exists():
+                return path
+            same = row.sha if same is None else same
         seen += 1
         earlier = current.previous_month
         current = load_result(settings, current.clinic_key or current.clinic, earlier) if earlier else None
@@ -781,17 +809,18 @@ def save_setting(name: str, value: str) -> Path:
     Never to the memory, the outputs or the repository. The file is in the computer's
     settings folder for applications, which is not synced, and only its owner can read it.
     """
-    from .settings import OLD_SETTINGS, settings_file, write_private
+    from .settings import OLD_SETTINGS, settings_file, write_private, writing
 
     path = settings_file()
-    # The first time, an earlier version's file (in the tool's folder) is carried across whole.
-    start = path if path.exists() or os.environ.get("MONTHEND_SETTINGS_FOLDER", "").strip() else OLD_SETTINGS
-    lines = start.read_text(encoding="utf-8").splitlines() if start.exists() else []
-    lines = [line for line in lines if _setting_name(line) != name]
-    lines.append(f"{name}={value}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    write_private(path, "\n".join(lines) + "\n")
-    os.environ[name] = value
+    with writing:       # a save read between another's read and write would lose the other's setting
+        # The first time, an earlier version's file (in the tool's folder) is carried across whole.
+        start = path if path.exists() or os.environ.get("MONTHEND_SETTINGS_FOLDER", "").strip() else OLD_SETTINGS
+        lines = start.read_text(encoding="utf-8").splitlines() if start.exists() else []
+        lines = [line for line in lines if _setting_name(line) != name]
+        lines.append(f"{name}={value}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_private(path, "\n".join(lines) + "\n")
+        os.environ[name] = value
     return path
 
 

@@ -330,9 +330,12 @@ def tidy_installs(keep: Path, out: Output) -> None:
     """Remove earlier installed versions that are not running, and leftovers from an interrupted install.
 
     Only the tool's own folders: named for a version, with the mark ``install`` leaves, or an
-    install's unfinished copy whose start has ended. Anything else in the folder is left alone.
+    install's unfinished copy whose start has ended. Anything else in the folder is left alone,
+    and so is the version the fixed start file (what the shortcuts run) names: it may be newer
+    than the copy started this time, and the next start uses it.
     """
     running = read_json(running_file()).get("root", "")
+    named = start_file_version()
     try:
         folders = list(installs_folder().iterdir())
     except OSError:
@@ -340,7 +343,7 @@ def tidy_installs(keep: Path, out: Output) -> None:
     for folder in folders:
         if folder.is_symlink() or not folder.is_dir():
             continue
-        if folder.resolve() == keep.resolve() or (running and str(folder) == running):
+        if folder.resolve() == keep.resolve() or (running and str(folder) == running) or folder.name == named:
             continue
         partial = PARTIAL_NAME.match(folder.name)
         installed = INSTALL_NAME.match(folder.name) and (folder / ".installed").is_file()
@@ -465,6 +468,27 @@ def running_tool() -> dict | None:
     return None
 
 
+def wait_for_silent_tool(out: Output) -> dict | None:
+    """The note names the tool, but it does not answer: it is still starting, or busy. Wait for it to answer.
+
+    A start that was closed part way leaves its tool starting on its own. Its note is never just
+    forgotten: that would leave it running, unseen, beside a second one. If it has not answered
+    by the time a tool must have started, it is stuck, and it is closed so a fresh one can start.
+    """
+    info = read_json(running_file())
+    if not info or not is_the_tool(info):
+        return None
+    out.say("The month-end tool is already starting. It will open in your browser.")
+    deadline = time.time() + SERVER_WAIT_SECONDS
+    while time.time() < deadline and pid_alive(_number(info, "pid")):
+        if answers(_number(info, "port")):
+            return info
+        time.sleep(1)
+    out.note("the running tool never answered: closing it")
+    stop_tool(info)
+    return None
+
+
 def month_in_progress(memory: Path) -> bool:
     """A month is being processed: a run's progress note says so, and was written recently (a crash leaves an old one)."""
     now = time.time()
@@ -526,39 +550,60 @@ def forget_running(pid: int | None = None) -> None:
 
 
 class StartLock:
-    """Only one start at a time: a second double-click waits for the first instead of starting a second tool."""
+    """Only one start at a time: a second double-click waits for the first instead of starting a second tool.
+
+    The lock is the system's own lock on the file ``start.lock``, held while the start runs. The
+    system lets go of it when the start ends however it ends (a closed window, a crash, a restart),
+    so it is never left behind, and no process number is ever taken for a start that has ended.
+    The file itself stays: deleting a lock file is what lets two starts each think they hold it.
+    """
 
     def __init__(self):
-        self.held = False
+        self.handle: int | None = None
 
     def __enter__(self) -> bool:
         path = lock_file()
         path.parent.mkdir(parents=True, exist_ok=True)
-        for _ in range(2):
-            try:
-                handle = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            except FileExistsError:
-                holder = read_json(path)
-                young = time.time() - float(holder.get("at", 0) or 0) < 30 * 60
-                if young and pid_alive(_number(holder, "pid")):
-                    return False
-                try:
-                    path.unlink()                 # left by a start that is no longer running
-                except OSError:
-                    return False
-                continue
-            with os.fdopen(handle, "w", encoding="utf-8") as file:
-                json.dump({"pid": os.getpid(), "at": time.time()}, file)
-            self.held = True
-            return True
-        return False
+        try:
+            handle = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)   # not passed on to the programs a start runs
+        except OSError:
+            return True                   # no lock to be had here (the folder was just checked): go ahead
+        try:
+            if WINDOWS:
+                import msvcrt
+
+                msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)           # the first byte, from the start of the file
+            else:
+                import fcntl
+
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (BlockingIOError, PermissionError):                   # another start holds it
+            os.close(handle)
+            return False
+        except OSError:
+            pass                          # a folder that cannot be locked (some network drives): go ahead, unlocked
+        self.handle = handle
+        return True
 
     def __exit__(self, *exc) -> None:
-        if self.held:
-            try:
-                lock_file().unlink()
-            except OSError:
-                pass
+        if self.handle is None:
+            return
+        try:
+            if WINDOWS:
+                import msvcrt
+
+                os.lseek(self.handle, 0, os.SEEK_SET)
+                msvcrt.locking(self.handle, msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass                          # closing the file lets go of the lock all the same
+        os.close(self.handle)
+        self.handle = None
+
+
+def start_under_way() -> bool:
+    """Another start holds the start lock."""
+    with StartLock() as mine:
+        return not mine
 
 
 def wait_for_other_start(seconds: float = 600) -> dict | None:
@@ -568,8 +613,7 @@ def wait_for_other_start(seconds: float = 600) -> dict | None:
         info = running_tool()
         if info:
             return info
-        holder = read_json(lock_file())
-        if not holder or not pid_alive(_number(holder, "pid")):
+        if not start_under_way():
             return running_tool()
         time.sleep(1)
     return None
@@ -985,6 +1029,16 @@ def write_stub(root: Path) -> Path:
     return stub
 
 
+def start_file_version() -> str:
+    """The installed version the fixed start file starts (its folder's name under ``app``), or "" if none."""
+    try:
+        text = (state_folder() / START_NAME).read_bytes().decode("latin-1")     # the names in it are plain ASCII
+    except OSError:
+        return ""
+    found = re.search(r"[\\/]app[\\/]([0-9a-f]{12})[\\/]" + re.escape(START_NAME), text)
+    return found.group(1) if found else ""
+
+
 WINDOWS_SHORTCUTS = r"""
 $shell = New-Object -ComObject WScript.Shell
 foreach ($folder in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))) {
@@ -1111,7 +1165,7 @@ def _start(uv: str, from_download: bool, out: Output) -> int:
     if installed:
         uv = _own_uv(root) or uv
     version = fingerprint(root)
-    info = running_tool()
+    info = running_tool() or wait_for_silent_tool(out)
     if info:
         if info.get("fingerprint") == version:
             out.say("The month-end tool is already open. Showing it in your browser.")
@@ -1123,6 +1177,8 @@ def _start(uv: str, from_download: bool, out: Output) -> int:
             out.say("An earlier copy of the tool is processing a month, so it stays open. This copy is used the "
                     "next time the tool starts.")
             open_browser(info["url"], out)
+            if installed:
+                refresh_shortcuts(root, out)      # so the next start, from the shortcuts, is this copy
             return EXIT_OK
         out.say("Closing the earlier copy of the tool.")
         stop_tool(info)

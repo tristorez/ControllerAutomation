@@ -34,13 +34,24 @@ class ReadingCache:
         return self.folder / f"{sha[:32]}.{safe}.json"
 
     def get(self, sha: str, reader: str, version: str):
+        """The saved reading, or None: none saved, or one that cannot be read (damaged), which is then read afresh."""
         if self.refresh:
             return None
         path = self._path(sha, reader, version)
         try:
             text = files.read_text(path)
             return json.loads(text) if text is not None else None
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError):       # ValueError: not JSON, or not even text
+            return None
+
+    def get_pages(self, sha: str, reader: str, version: str) -> list[Page] | None:
+        """A saved OCR reading as pages, or None when there is none or it is not in the shape the tool saves."""
+        saved = self.get(sha, reader, version)
+        if not isinstance(saved, list):
+            return None
+        try:
+            return pages_from_json(saved)
+        except (KeyError, IndexError, TypeError, ValueError):
             return None
 
     def put(self, sha: str, reader: str, version: str, payload) -> None:

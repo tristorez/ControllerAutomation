@@ -39,23 +39,29 @@ def write_workbook(result: MonthResult, template: Path | None, out_dir: Path) ->
     """Write the completed workbook and return its path."""
     out_dir.mkdir(parents=True, exist_ok=True)
     book = load_workbook(str(template)) if template and Path(template).exists() else _blank_book()
-    roles: dict[str, Worksheet] = {}
+    found: dict[str, tuple[Worksheet, int]] = {}      # role -> Dana's tab and the row of its headings
     for sheet in list(book.worksheets):
-        role, _, _ = role_of(sheet)
-        if role == "open_payables" and role in roles:
+        role, header_row, _ = role_of(sheet)
+        if role == "open_payables" and sheet.title == _list_title(result):
+            continue    # this month's own list, from an earlier run of this month: it is made afresh below
+        if role == "open_payables" and role in found:
             # A workbook completed by the tool holds two lists. Only the later one opens this
             # month; the earlier one stays in the earlier month's workbook.
-            book.remove(roles[role])
-        if role and (role not in roles or role == "open_payables"):
-            roles[role] = sheet
-    style = _HeaderStyle(next(iter(roles.values()), None))
+            book.remove(found[role][0])
+        if role and (role not in found or role == "open_payables"):
+            found[role] = (sheet, header_row)
+    style = _HeaderStyle(*next(iter(found.values()), (None, 1)))
 
-    _contract_tab(roles.get("contract_vendors") or book.create_sheet("Contract vendors"), result, style)
-    _invoice_log(roles.get("invoice_log") or book.create_sheet("Invoice log"), result, style)
-    _open_payables(book, roles.get("open_payables"), result, style)
-    _bank_rec(roles.get("bank_rec") or book.create_sheet("Bank rec"), result, style)
+    def tab(role: str, title: str) -> tuple[Worksheet, int]:
+        """Dana's tab for ``role`` and its heading row; a new tab, headed in row 1, when her workbook has none."""
+        return found.get(role) or (book.create_sheet(title), 1)
+
+    _contract_tab(*tab("contract_vendors", "Contract vendors"), result, style)
+    _invoice_log(*tab("invoice_log", "Invoice log"), result, style)
+    _open_payables(book, found.get("open_payables", (None, 0))[0], result, style)
+    _bank_rec(*tab("bank_rec", "Bank rec"), result, style)
     # The report tab is the operating partner's report itself, so what Dana checks is what he gets.
-    fill_report_sheet(roles.get("report") or book.create_sheet("Vendor spend report"), result)
+    fill_report_sheet(tab("report", "Vendor spend report")[0], result)
     _exceptions_tab(_fresh(book, "Exceptions"), result, style)
     _entries_tab(_fresh(book, "Entries to book"), result, style)
     _bridge_tab(_fresh(book, "Bridge"), result, style)
@@ -70,8 +76,8 @@ def write_workbook(result: MonthResult, template: Path | None, out_dir: Path) ->
 class _HeaderStyle:
     """The look of Dana's own heading rows, copied from her workbook so new tabs match."""
 
-    def __init__(self, sheet: Worksheet | None):
-        cell = sheet["A1"] if sheet is not None else None
+    def __init__(self, sheet: Worksheet | None, header_row: int = 1):
+        cell = sheet.cell(row=header_row, column=1) if sheet is not None else None
         usable = cell is not None and cell.fill is not None and cell.fill.fill_type
         self.font = copy.copy(cell.font) if usable else HEADER_FONT
         self.fill = copy.copy(cell.fill) if usable else HEADER_FILL
@@ -94,9 +100,23 @@ def _fresh(book: Workbook, title: str) -> Worksheet:
     return book.create_sheet(title)
 
 
-def _clear(sheet: Worksheet, from_row: int) -> None:
-    if sheet.max_row >= from_row:
-        sheet.delete_rows(from_row, sheet.max_row - from_row + 1)
+def _clear(sheet: Worksheet, header_row: int) -> None:
+    """Make room for the tool's table, from Dana's heading row down; the rows above it (a title) stay as she has them.
+
+    Cells merged there are split first: a merged cell cannot be written, and openpyxl leaves a merge
+    in place when the rows under it are deleted, so it would cover whichever row is written there next.
+    """
+    for merged in list(sheet.merged_cells.ranges):
+        if merged.max_row >= header_row:
+            sheet.unmerge_cells(str(merged))
+    if sheet.max_row > header_row:
+        sheet.delete_rows(header_row + 1, sheet.max_row - header_row)
+
+
+def _list_title(result: MonthResult) -> str:
+    """The name of this month's tab of unpaid invoices: "Open payables Sep 30"."""
+    title = f"Open payables {result.period_end:%b} {result.period_end.day}" if result.period_end else "Open payables"
+    return title[:31]
 
 
 def _put(sheet: Worksheet, row: int, column: int, value, number_format: str | None = None, wrap: bool = False, font=None):
@@ -122,12 +142,12 @@ def _widths(sheet: Worksheet, widths: list[float], first_column: int = 1) -> Non
 # --------------------------------------------------------------------------- Dana's tabs
 
 
-def _contract_tab(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -> None:
+def _contract_tab(sheet: Worksheet, header: int, result: MonthResult, style: _HeaderStyle) -> None:
     labels = ["Vendor", "What it covers", "Contract start", "Monthly amount per contract (before HST)",
               "Amendment on file?", "Amended amount", "Effective", "GL account", "Source", "Note"]
-    style.apply(sheet, 1, labels)
-    _clear(sheet, 2)
-    row_number = 2
+    _clear(sheet, header)
+    style.apply(sheet, header, labels)
+    row_number = header + 1
     for row in result.report.contract_rows:
         contract = next((c for c in result.contracts if same_vendor(c.vendor, row.vendor)), None)
         terms = sorted(contract.terms, key=lambda t: t.effective) if contract else []
@@ -155,13 +175,13 @@ def _contract_tab(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) ->
     _widths(sheet, [34, 52, 14, 20, 14, 14, 12, 26, 60, 50])
 
 
-def _invoice_log(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -> None:
+def _invoice_log(sheet: Worksheet, header: int, result: MonthResult, style: _HeaderStyle) -> None:
     labels = ["Invoice date", "Vendor", "Invoice no.", "GL account", "Subtotal", "HST", "Other tax", "Total",
               "Contract vendor?", "Amount per contract", "Above / (below) contract", "Paid on (bank date)", "Amount paid",
               "Source file", "Notes"]
-    style.apply(sheet, 1, labels)
-    _clear(sheet, 2)
-    row_number = 2
+    _clear(sheet, header)
+    style.apply(sheet, header, labels)
+    row_number = header + 1
     documents = {}
     for document in result.documents:
         documents.setdefault(document.file, document)      # the first, if a file was read twice
@@ -219,7 +239,7 @@ def _invoice_log(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -> 
             _put(sheet, row_number, 15, record.set_aside, wrap=True)
             row_number += 1
     _widths(sheet, [13, 34, 14, 26, 12, 11, 10, 12, 10, 12, 13, 13, 12, 34, 70])
-    sheet.freeze_panes = "A2"
+    sheet.freeze_panes = f"A{header + 1}"
 
 
 def _open_payables(book: Workbook, earlier: Worksheet | None, result: MonthResult, style: _HeaderStyle) -> None:
@@ -227,22 +247,28 @@ def _open_payables(book: Workbook, earlier: Worksheet | None, result: MonthResul
     # Last month's list: show what happened to each item.
     if earlier is not None:
         _, header_row, _ = role_of(earlier)
-        base = earlier.max_column + 1
-        if str(earlier.cell(row=header_row, column=earlier.max_column).value or "").strip().lower() != "payment entry":
+        last_column = earlier.max_column
+        marked = str(earlier.cell(row=header_row, column=last_column).value or "").strip().lower() == "payment entry"
+        # Marked already by an earlier run of this month (its completed workbook is the template): marked again
+        # from this run, in the same columns.
+        base = last_column - 2 if marked else last_column + 1
+        if not marked:
             style.apply(earlier, header_row, ["Paid on (bank date)", "Amount paid", "Payment entry"], first_column=base)
             _widths(earlier, [16, 16, 16], first_column=base)
-            for row in range(header_row + 1, earlier.max_row + 1):
-                number = str(earlier.cell(row=row, column=2).value or "").strip()
-                paid = payables.opening_paid.get(number)
-                if not paid:
-                    continue
-                last = max(paid, key=lambda a: a.bank_date or a.ledger_date)
-                _put(earlier, row, base, last.bank_date or last.ledger_date, DATE)
-                _put(earlier, row, base + 1, sum((a.amount for a in paid), ZERO), MONEY)
-                _put(earlier, row, base + 2, ", ".join(a.payment_entry for a in paid))
+        for row in range(header_row + 1, earlier.max_row + 1):
+            if marked:
+                for column in range(base, base + 3):
+                    earlier.cell(row=row, column=column).value = None
+            number = str(earlier.cell(row=row, column=2).value or "").strip()
+            paid = payables.opening_paid.get(number)
+            if not paid:
+                continue
+            last = max(paid, key=lambda a: a.bank_date or a.ledger_date)
+            _put(earlier, row, base, last.bank_date or last.ledger_date, DATE)
+            _put(earlier, row, base + 1, sum((a.amount for a in paid), ZERO), MONEY)
+            _put(earlier, row, base + 2, ", ".join(a.payment_entry for a in paid))
 
-    title = f"Open payables {result.period_end:%b} {result.period_end.day}" if result.period_end else "Open payables"
-    sheet = _fresh(book, title[:31])
+    sheet = _fresh(book, _list_title(result))
     if earlier is not None:
         book.move_sheet(sheet, offset=book.index(earlier) + 1 - book.index(sheet))
     style.apply(sheet, 1, ["Vendor", "Invoice no.", "Invoice date", "Total (including HST)", "Due", "Notes"])
@@ -289,11 +315,11 @@ def _open_payables(book: Workbook, earlier: Worksheet | None, result: MonthResul
     _widths(sheet, [60, 14, 13, 20, 13, 50])
 
 
-def _bank_rec(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -> None:
-    style.apply(sheet, 1, ["Account", "Bank date", "Bank description", "Withdrawal", "Deposit", "GL entry", "GL amount",
-                           "Status (Matched / Exception)", "Reason"])
-    _clear(sheet, 2)
-    row_number = 2
+def _bank_rec(sheet: Worksheet, header: int, result: MonthResult, style: _HeaderStyle) -> None:
+    _clear(sheet, header)
+    style.apply(sheet, header, ["Account", "Bank date", "Bank description", "Withdrawal", "Deposit", "GL entry",
+                                "GL amount", "Status (Matched / Exception)", "Reason"])
+    row_number = header + 1
     for account in result.accounts:
         for row in account.rows:
             _put(sheet, row_number, 1, account.title)
@@ -334,7 +360,7 @@ def _bank_rec(sheet: Worksheet, result: MonthResult, style: _HeaderStyle) -> Non
         _put(sheet, row_number, 8, "NOT RECONCILED", font=FLAG_FONT)
         _put(sheet, row_number, 9, "Not reconciled this month: the Exceptions tab says why.", wrap=True)
     _widths(sheet, [30, 12, 52, 13, 13, 18, 13, 22, 80])
-    sheet.freeze_panes = "A2"
+    sheet.freeze_panes = f"A{header + 1}"
 
 
 def _explanation(finding) -> str:
