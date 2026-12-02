@@ -27,6 +27,19 @@ _NUMBER = re.compile(
     r"|num[ée]ro\s+de\s+facture|facture\s*(?:n[o°º]\.?|#))\s*[:#]?\s*([A-Za-z0-9][A-Za-z0-9\-/]*\d[A-Za-z0-9\-/]*)",
     re.IGNORECASE,
 )
+# The same, under the invoice's own labels only: an invoice number is taken over a reference or document
+# number printed above it ('Reference No.: PO-7781', then 'Invoice No.: 10234').
+_OWN_NUMBER = re.compile(
+    r"(?:(?:invoice|bill|credit\s*(?:note|memo))\s*(?:number|no\.?|num\.?|#)"
+    r"|num[ée]ro\s+de\s+facture|facture\s*(?:n[o°º]\.?|#))\s*[:#]?\s*([A-Za-z0-9][A-Za-z0-9\-/]*\d[A-Za-z0-9\-/]*)",
+    re.IGNORECASE,
+)
+
+
+def _number(text: str) -> str | None:
+    """The document's number: under an invoice's own label if it has one, else under a reference or document label."""
+    found = _OWN_NUMBER.search(text) or _NUMBER.search(text)
+    return found.group(1).upper() if found else None
 _TAX_NUMBER = re.compile(r"\b(\d{5})\s?(\d{4})\s?R\s?T\s?([0-9O]{4})\b", re.IGNORECASE)
 _BILL_TO = re.compile(r"\b(bill(?:ed)?\s+to|invoice\s+to|sold\s+to|customer|service\s+address|client|factur[ée]r?\s+[àa])(?=\W|$)", re.IGNORECASE)
 
@@ -61,8 +74,7 @@ def split_invoices(pages: list[Page]) -> list[list[Page]]:
     number, totalled = None, False
     for page in pages:
         texts = [row_text(row) for row in page.rows()]
-        found = _NUMBER.search("\n".join(texts))
-        here = found.group(1).upper() if found else None
+        here = _number("\n".join(texts))
         if groups and here and number and here != number and totalled:
             groups.append([page])
             number, totalled = here, False
@@ -93,8 +105,8 @@ def read_invoice(pages: list[Page], file: str, reader: str, sha: str = "", home:
         return doc
     doc.vendor = _vendor(rows)
     doc.currency, doc.currency_note = currency.from_text(texts, home)
-    if m := _NUMBER.search(everything):
-        doc.number = m.group(1).upper().rstrip("-/")
+    if number := _number(everything):
+        doc.number = number.rstrip("-/")
     if m := _TAX_NUMBER.search(everything):
         doc.vendor_tax_number = f"{m.group(1)} {m.group(2)} RT{m.group(3).upper().replace('O', '0')}"
     doc.date = _labelled_date(texts, r"invoice date|billing date|bill date|date of issue|issue date|date issued")
@@ -127,8 +139,21 @@ def finish(doc: InvoiceDoc) -> None:
 
 
 
+_INVOICE_TITLE = re.compile(r"^\s*(?:(?:tax|sales)\s+)?invoice\s*$|^\s*facture\s*$", re.IGNORECASE)
+
+
 def _kind(texts: list[str]) -> str:
-    head = "\n".join(texts[:8])
+    """What the paper is, from its first rows. A row that is only a title decides it: a paper headed
+    INVOICE is an invoice whatever its header mentions ('As per Quote Q-2231', 'Past due amount: 0.00'),
+    unless another row is the title of something else ('PAST DUE', 'PAID IN FULL' stamped on it)."""
+    head_rows = texts[:8]
+    head = "\n".join(head_rows)
+    credit_note = _KINDS[0][1]
+    if credit_note.search(head):
+        return "credit_note"
+    if any(_INVOICE_TITLE.match(text) for text in head_rows) and not any(
+            pattern.fullmatch(text.strip()) for _, pattern in _KINDS[1:] for text in head_rows):
+        return "invoice"
     for kind, pattern in _KINDS:
         if pattern.search(head):
             return kind
@@ -244,6 +269,7 @@ def _table_and_totals(doc: InvoiceDoc, rows: list[list[Word]], texts: list[str],
 
     # The totals block itself.
     leftovers: list[str] = []
+    totals: list[Decimal] = []
     for row, text in zip(rows[anchor:], texts[anchor:]):
         amounts = _amounts(row)
         value = parse_money(amounts[-1].text) if amounts else None
@@ -258,8 +284,15 @@ def _table_and_totals(doc: InvoiceDoc, rows: list[list[Word]], texts: list[str],
             leftovers.append(_extra_words(row, None))
         elif _TOTAL.match(text):
             if value is not None:
-                doc.total = value
+                totals.append(value)
             leftovers.append(_extra_words(row, _TOTAL.match(text).end()))
+    # The last total-like row, unless an earlier one is the subtotal plus tax and the last is not: under
+    # 'Total 226.00' may come 'Payment received (226.00)' and 'Balance due 0.00', which is not what was billed.
+    if totals:
+        subtotal = doc.subtotal if doc.subtotal is not None else doc.lines_total
+        billed = (subtotal + sum(tax.amount for tax in doc.taxes)
+                  if subtotal is not None and all(tax.amount is not None for tax in doc.taxes) else None)
+        doc.total = billed if billed is not None and billed in totals else totals[-1]
     note = " ".join(piece for piece in leftovers if piece).strip()
     if re.search(r"[A-Za-z]{2}", note):
         doc.annotations.append(f"Words written or stuck over the totals: \"{note}\"")

@@ -277,7 +277,9 @@ class _Paragraph:
                 self._walk(child, hidden=_on(child.find(f"{W}rPr"), f"{W}vanish"))
             elif tag == f"{W}t":
                 if not hidden:
-                    self.parts.append(child.text or "")
+                    # Control characters in the text itself are cleaned here, so the only form feed left in
+                    # ``text`` is a page break's own.
+                    self.parts.append(printable(child.text or ""))
             elif tag in (f"{W}tab", f"{W}ptab"):
                 self.parts.append("\t")
             elif tag in (f"{W}br", f"{W}cr"):
@@ -297,15 +299,17 @@ class _Paragraph:
 
     @property
     def text(self) -> str:
-        return printable("".join(self.parts))
+        """The paragraph's text, with "\\n" at each line break and "\\f" at each page break."""
+        return "".join(self.parts)
 
 
 class _WordFile:
-    def __init__(self, bundle: zipfile.ZipFile, relations: dict[str, str]):
+    def __init__(self, bundle: zipfile.ZipFile, relations: dict[str, str], in_cell: bool = False):
         self.bundle = bundle
         self.relations = relations
         self.page = _Typesetter()
         self.pictures: list[str] = []
+        self.in_cell = in_cell     # a table cell's text: a page break in it is set as a line break
 
     # ---- blocks
 
@@ -325,7 +329,8 @@ class _WordFile:
         if paragraph.page_break_before:
             self.page.page_break()
         self.pictures += [self.relations[rid] for rid in paragraph.pictures if rid in self.relations]
-        for number, chunk in enumerate(paragraph.text.split("\f")):
+        text = paragraph.text.replace("\f", "\n") if self.in_cell else paragraph.text
+        for number, chunk in enumerate(text.split("\f")):
             if number:
                 self.page.page_break()
             for line in chunk.split("\n"):
@@ -393,7 +398,7 @@ class _WordFile:
                 left, right = edges[min(column, columns)], edges[min(column + span, columns)]
                 column += span
                 # Each cell is set on its own, then the lines of the row's cells are put side by side.
-                inner = _WordFile(self.bundle, self.relations)
+                inner = _WordFile(self.bundle, self.relations, in_cell=True)
                 inner.blocks(cell, left + CELL_PAD, max(right - CELL_PAD, left + CELL_PAD + 4 * CHAR))
                 self.pictures += inner.pictures
                 words = [word for page in inner.page.pages for word in page.words]
@@ -737,7 +742,8 @@ def _shown(value, number_format: str | None, money: bool = False) -> str:
     if isinstance(value, dt.time):
         return value.strftime("%H:%M")
     if isinstance(value, (int, float, Decimal)):
-        number = Decimal(str(value)) if isinstance(value, float) else Decimal(value)
+        # To Excel's own 15 digits: a total worked out by a formula is saved as 65.300000000000011, shown as 65.3.
+        number = Decimal(f"{value:.15g}") if isinstance(value, float) else Decimal(value)
         if money and (number_format or "General").strip().lower() in {"general", ""} and number.as_tuple().exponent >= -2:
             return f"{number:.2f}"
         return _number(number, number_format or "General")
@@ -819,6 +825,7 @@ _COLUMN_OF_NUMBERS = re.compile(r"^(?:invoice|inv\.?|bill|document|reference|ref
 _TOTAL_DUE = re.compile(r"^(?:total(?:\s+(?:due|amount\s+due|payable|claimed|to\s+pay))?|amount\s+due|balance\s+due|grand\s+total|"
                         r"invoice\s+total|montant\s+d[uû]|total\s+[àa]\s+payer|solde\s+d[uû])\b", re.IGNORECASE)
 _AN_AMOUNT = re.compile(r"\d[.,']?\d*[.,]\d{2}(?!\d)")
+_A_NUMBER = re.compile(r"^[A-Za-z0-9][\w\-/]*\d[\w\-/]*$")     # one invoice number in its column: 'INV-1042', '10234'
 
 
 def why_not_one_invoice(layout: Layout) -> str:
@@ -831,13 +838,22 @@ def why_not_one_invoice(layout: Layout) -> str:
     numbered = any(_LABELLED_NUMBER.match(piece) for line in pieces for piece in line) or any(
         _NUMBER_LABEL.match(here) and re.search(r"\d", after) for line in pieces for here, after in zip(line, line[1:]))
     totalled = any(_TOTAL_DUE.match(piece) and _AN_AMOUNT.search(" ".join(line)) for line in pieces for piece in line)
-    # A table with a column of invoice numbers, row after row, lists invoices: it is not one.
+    # A table with a column of invoice numbers, row after row, lists invoices: it is not one. One invoice's own
+    # row of headings ('Invoice # | Date | Customer ID | Terms') has a single number under it, then its item table.
     listing = False
     for index, line in enumerate(lines):
-        if len(line) >= 3 and any(_COLUMN_OF_NUMBERS.match(cell.strip(" :")) for cell in line):
-            if sum(1 for after in lines[index + 1:index + 8] if len(after) >= 3) >= 2:
-                listing = True
-                break
+        column = next((at for at, cell in enumerate(line) if _COLUMN_OF_NUMBERS.match(cell.strip(" :"))), None)
+        if len(line) < 3 or column is None:
+            continue
+        numbers = set()
+        for after in lines[index + 1:index + 8]:
+            if len(after) >= 2 and not any(re.search(r"\d", cell) for cell in after):
+                break            # the headings of another table: the one under these has ended
+            if len(after) >= 3 and column < len(after) and _A_NUMBER.match(after[column]):
+                numbers.add(after[column].upper())
+        if len(numbers) >= 2:
+            listing = True
+            break
     if listing and not statement:
         return ("It lists several invoices in a table (a column of invoice numbers), so it is taken for a working paper or "
                 "a report, not a bill, and is not counted.")

@@ -141,7 +141,7 @@ def _unpack_folder(staging: Path | None) -> Path:
 
 
 def take_inventory(source: Path, cache: ReadingCache, staging: Path | None = None, progress=None,
-                   use_ocr: bool = True) -> Inventory:
+                   use_ocr: bool = True, within: str = "") -> Inventory:
     """List and classify every file under ``source`` (a folder or a zip).
 
     ``use_ocr`` False is local OCR switched off in settings: scans and photos are not read here.
@@ -178,7 +178,8 @@ def take_inventory(source: Path, cache: ReadingCache, staging: Path | None = Non
             inside: list[tuple[str, str]] = []
             try:
                 inner = unzip_safely(path, _unpack_folder(staging), inside)
-                nested = take_inventory(inner, cache, staging=staging, progress=None, use_ocr=use_ocr)
+                nested = take_inventory(inner, cache, staging=staging, progress=None, use_ocr=use_ocr,
+                                        within=f"{within}/{relative.with_suffix('')}".strip("/"))
             except Exception as error:      # a zip that cannot be opened is one file not used, not the end of the month
                 inventory.items.append(Item(path=path, name=str(relative), sha="", kind="other",
                                             note=(f"A zip that could not be opened ({_short(error)}): it may be damaged or "
@@ -194,7 +195,7 @@ def take_inventory(source: Path, cache: ReadingCache, staging: Path | None = Non
         if progress:
             progress("Looking at files", index, len(files), str(relative))
         try:
-            inventory.items.append(_classify(path, str(relative), cache, use_ocr))
+            inventory.items.append(_classify(path, str(relative), cache, use_ocr, folder=within))
         except Exception as error:   # one unreadable file must never stop the month
             inventory.items.append(Item(path=path, name=str(relative), sha="", kind="other",
                                         note=f"Could not be opened: {error}"))
@@ -204,10 +205,11 @@ def take_inventory(source: Path, cache: ReadingCache, staging: Path | None = Non
 # --------------------------------------------------------------------------- classifying
 
 
-def _classify(path: Path, name: str, cache: ReadingCache, use_ocr: bool = True) -> Item:
+def _classify(path: Path, name: str, cache: ReadingCache, use_ocr: bool = True, folder: str = "") -> Item:
+    """What one file is. ``folder``: where the zip it came out of sits ("invoices/photos" for invoices/photos.zip)."""
     suffix = path.suffix.lower()
     sha = file_hash(path)
-    hint = _folder_hint(name)
+    hint = _folder_hint(f"{folder}/{name}" if folder else name)
 
     if suffix in _SPREADSHEETS:
         unopened = _cannot_open(path)
@@ -215,10 +217,11 @@ def _classify(path: Path, name: str, cache: ReadingCache, use_ocr: bool = True) 
             return Item(path, name, sha, "other",
                         note=(f"{SPREADSHEET_UNOPENED} ({unopened}): it may be damaged, or protected with a password. "
                               "If it matters, save or export it again and add the new copy."))
-        if looks_like_ledger(path):
-            return Item(path, name, sha, "ledger", read_by="spreadsheet")
+        # The workbook first: one the tool completed has a tab of entries to book, headed like a ledger.
         if _looks_like_tracking_workbook(path):
             return Item(path, name, sha, "workbook", read_by="spreadsheet")
+        if looks_like_ledger(path):
+            return Item(path, name, sha, "ledger", read_by="spreadsheet")
         # A vendor may send its invoice as a spreadsheet: it is read like a typed PDF, if it says it is one.
         sent = _office_item(path, name, sha, cache, use_ocr)
         if sent.kind in {"invoice", "contract"}:
@@ -257,7 +260,10 @@ def _classify(path: Path, name: str, cache: ReadingCache, use_ocr: bool = True) 
         return Item(path, name, sha, kind, read_by=read_by, pages=pages, note=note)
 
     if suffix == ".csv":
-        # Ledger exports often come as CSV. Any other CSV is listed, not used.
+        # Ledger exports often come as CSV. The bank's download of an account's activity is used to check the items
+        # in transit. Any other CSV is listed, not used.
+        if _looks_like_bank_download(path):
+            return Item(path, name, sha, "other", read_by="spreadsheet", note=BANK_DOWNLOAD)
         if looks_like_ledger(path):
             return Item(path, name, sha, "ledger", read_by="spreadsheet")
         return Item(path, name, sha, "other", read_by="spreadsheet",
@@ -529,6 +535,31 @@ def _folder_hint(name: str) -> str:
     if re.search(r"statement|bank", folders):
         return "statement"
     return ""
+
+
+BANK_DOWNLOAD = "The bank's download of an account's activity: used to say which items in transit went through."
+
+
+def _looks_like_bank_download(path: Path) -> bool:
+    """The bank's download of one account's activity, with the balance after each line.
+
+    Its columns can be named as a ledger's are (Date, Account Number, Debit, Credit), but every
+    row is for the one bank account, it carries a running balance, and no account is named.
+    """
+    import csv
+
+    from .reconcile.bank import read_later_activity
+
+    try:
+        with open(path, newline="", encoding="utf-8-sig") as handle:
+            headings = [(heading or "").strip().lower() for heading in next(csv.reader(handle), [])]
+    except (OSError, UnicodeDecodeError, csv.Error):
+        return False
+    named = any("account" in heading and ("name" in heading or "description" in heading) for heading in headings)
+    if named or not any("balance" in heading for heading in headings):
+        return False
+    accounts = {account for account, *_ in read_later_activity(path)}
+    return len(accounts) == 1 and "" not in accounts
 
 
 def _cannot_open(path: Path) -> str:

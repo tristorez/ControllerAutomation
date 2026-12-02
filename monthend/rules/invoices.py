@@ -130,7 +130,7 @@ def invoice_findings(
             findings.append(Finding(
                 rule="not_an_invoice", family="invoices", scope="document",
                 severity="action" if doc.kind == "reminder" else "info",
-                identity=f"not_an_invoice:{doc.sha[:16] or doc.file}",
+                identity=f"not_an_invoice:{doc.short_id or doc.file}",
                 title=f"{short} is {_NOT_INVOICE[doc.kind]} ({doc.vendor or 'vendor not read'}); it was not logged",
                 suggestion=("Check the reminder against what has been paid." if doc.kind == "reminder" else ""),
                 sources=[doc.ref()],
@@ -140,7 +140,7 @@ def invoice_findings(
         if doc.problems:
             findings.append(Finding(
                 rule="reading_not_reliable", family="invoices", scope="document",
-                identity=f"reading_not_reliable:{doc.sha[:16] or doc.file}",
+                identity=f"reading_not_reliable:{doc.short_id or doc.file}",
                 facts={"problems": " ".join(doc.problems)},
                 title=f"{who}: the document could not be read reliably ({short})",
                 detail=" ".join(doc.problems) + (
@@ -153,7 +153,7 @@ def invoice_findings(
             if doc.missing_receipts:
                 findings.append(Finding(
                     rule="receipt_missing", family="invoices", scope="document",
-                    identity=f"receipt_missing:{vendor_key(doc.vendor)}:{doc.sha[:16] or doc.file}",
+                    identity=f"receipt_missing:{vendor_key(doc.vendor)}:{doc.short_id or doc.file}",
                     facts={"items": "; ".join(doc.missing_receipts)},
                     title=f"{who}: the expense claim has no receipt for {'; '.join(doc.missing_receipts)}",
                     detail="Without a receipt the expense is unsupported, and no HST can be claimed on it.",
@@ -566,11 +566,18 @@ def _against_danas_log(records: list[InvoiceRecord], workbook: TrackingWorkbook 
     findings: list[Finding] = []
     if workbook is None:
         return findings
-    by_number = {norm_number(r.number): r for r in records if r.number}
+    by_number: dict[str, list[InvoiceRecord]] = {}
+    for r in records:
+        if r.number:
+            by_number.setdefault(norm_number(r.number), []).append(r)
     for row in workbook.invoice_log:
         if row.invoice_date is None or not (ledger.period_start <= row.invoice_date <= ledger.period_end):
             continue
-        record = by_number.get(norm_number(row.number))
+        # Two vendors can both send an INV-1001: the row is that number from its own vendor. The number
+        # alone decides only when one invoice has it (Dana may write a vendor's name her own way).
+        candidates = by_number.get(norm_number(row.number), [])
+        own = [r for r in candidates if same_payee(row.vendor, r.vendor)]
+        record = own[-1] if own else (candidates[0] if len(candidates) == 1 else None)
         if record is None:
             findings.append(Finding(
                 rule="logged_without_document", family="invoices", scope="document",

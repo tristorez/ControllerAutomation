@@ -114,15 +114,22 @@ def same_payee(text: str | None, name: str | None, at: float = 0.5) -> bool:
     return same_vendor(text, name) or payee_score(text, name) >= at
 
 
+def _singular(word: str) -> str:
+    """'services' -> 'service', 'labs' -> 'lab': one paper may print a name in the plural, another in the singular."""
+    return word[:-1] if len(word) >= 4 and word.endswith("s") and not word.endswith("ss") else word
+
+
 def same_vendor(a: str | None, b: str | None) -> bool:
-    """True when two vendor names are the same company, ignoring form words and punctuation."""
+    """True when two vendor names are the same company, ignoring form words, punctuation and a plural."""
     key_a, key_b = vendor_key(a), vendor_key(b)
     if not key_a or not key_b:
         return False
     if key_a == key_b:
         return True
+    words_a, words_b = [_singular(w) for w in key_a.split("-")], [_singular(w) for w in key_b.split("-")]
+    if words_a == words_b:
+        return True
     # One name may be a shortened form of the other ("Atlas Animal Health" / "... Distribution").
-    words_a, words_b = key_a.split("-"), key_b.split("-")
     shorter, longer = sorted((words_a, words_b), key=len)
     if len(shorter) >= 2 and longer[: len(shorter)] == shorter:
         return True

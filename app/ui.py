@@ -335,9 +335,11 @@ def files_gone(result: MonthResult) -> bool:
     return not service.where_now(settings(), result.source).exists()
 
 
-def hold_focus(list_name: str, identity: str) -> None:
-    """After a change re-sorts a list, open the same item again, not whatever now sits in its row."""
+def hold_focus(list_name: str, identity: str, position: int | None = None) -> None:
+    """After a change re-sorts a list, open the same item again, not whatever now sits in its row. ``position``: which
+    of two items with one identity (two identical bank fees on one day) it is, while the list stays as it is."""
     st.session_state[f"{list_name}-focus"] = identity
+    st.session_state[f"{list_name}-at"] = position
     st.session_state[f"{list_name}-version"] = st.session_state.get(f"{list_name}-version", 0) + 1
 
 
@@ -1369,9 +1371,21 @@ def process_files(result: MonthResult, run_id: str, what: str) -> None:
     st.switch_page(pages()["run"])
 
 
-def go_to(identity: str) -> None:
-    """A button's callback: show this exception."""
+def go_to(identity: str, position: int | None = None) -> None:
+    """A button's callback: show this exception (the one at ``position`` in the list, when two share an identity)."""
     st.session_state["exceptions-focus"] = identity
+    st.session_state["exceptions-at"] = position
+
+
+def on_show(exceptions: list) -> int:
+    """Where the exception on show is in the list. By its identity, so a change that re-sorts the list keeps it; and
+    by its place when two share one (two identical bank fees on one day), so each can be opened and Next moves on."""
+    identities = [f.identity for f in exceptions]
+    focus = st.session_state.get("exceptions-focus")
+    if focus not in identities:
+        focus = next((f.identity for f in exceptions if f.status == TO_LOOK_AT), identities[0])
+    at = st.session_state.get("exceptions-at")
+    return at if isinstance(at, int) and 0 <= at < len(identities) and identities[at] == focus else identities.index(focus)
 
 
 def one_at_a_time(result: MonthResult, exceptions: list):
@@ -1381,19 +1395,16 @@ def one_at_a_time(result: MonthResult, exceptions: list):
     workbook's order and with its numbers.
     """
     identities = [f.identity for f in exceptions]
-    focus = st.session_state.get("exceptions-focus")
-    if focus not in identities:
-        focus = next((f.identity for f in exceptions if f.status == TO_LOOK_AT), identities[0])
-    index = identities.index(focus)
+    index = on_show(exceptions)
     finding = exceptions[index]
     with st.container(border=True, key="current-exception"):
         with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
             st.button("Previous", key="previous", icon=":material/arrow_back:", disabled=index == 0,
-                      on_click=go_to, args=(identities[max(index - 1, 0)],))
+                      on_click=go_to, args=(identities[max(index - 1, 0)], max(index - 1, 0)))
             st.markdown(f"**No. {index + 1}** of {len(exceptions)}", width="content")
             st.button("Next", key="next", icon=":material/arrow_forward:", icon_position="right",
                       disabled=index == len(exceptions) - 1, on_click=go_to,
-                      args=(identities[min(index + 1, len(identities) - 1)],))
+                      args=(identities[min(index + 1, len(identities) - 1)], min(index + 1, len(identities) - 1)))
         st.markdown(f"#### {md(finding.title)}")
         with st.container(horizontal=True, gap="small"):
             st.badge(status_label(finding.status), color=STATE_COLOUR.get(finding.status, "gray"),
@@ -1452,7 +1463,9 @@ def what_next(result: MonthResult, finding, exceptions: list, index: int) -> Non
 def decide(result: MonthResult, finding, exceptions: list, index: int, status: str) -> None:
     """Record the exception as Waiting or Accepted, with the controller's explanation, which is required. Saving opens
     the next one still to look at."""
-    following = next((f for f in exceptions[index + 1:] + exceptions[:index] if f.status == TO_LOOK_AT), None)
+    order = list(range(index + 1, len(exceptions))) + list(range(index))
+    at = next((position for position in order if exceptions[position].status == TO_LOOK_AT), None)
+    following = exceptions[at] if at is not None else None
     gone = files_gone(result)
     waiting = status == WAITING
     with st.form(f"decide-{status}-{finding.identity}", border=False):
@@ -1468,7 +1481,7 @@ def decide(result: MonthResult, finding, exceptions: list, index: int, status: s
             if not saved(lambda: service.save_review(settings(), result, finding.identity, status, note, user=user()),
                          what="Your decision", icon=":material/error:"):
                 return
-            hold_focus("exceptions", following.identity if following else finding.identity)
+            hold_focus("exceptions", following.identity if following else finding.identity, at if following else index)
             done = "Marked as waiting on someone." if waiting else "Accepted as is."
             update_month(result, f"{done} Next: {short(following.title)}" if following else
                          f"{done} Nothing is left to look at.")
@@ -1586,13 +1599,14 @@ def exception_list(exceptions: list, current) -> None:
     opens it."""
     identities = [f.identity for f in exceptions]
     version = st.session_state.get("exception-list", 0)
-    key = f"exception-list-{current.identity}-{version}"
+    shown = on_show(exceptions)
+    key = f"exception-list-{shown}-{current.identity}-{version}"
 
     def opened() -> None:
         selection = st.session_state[key]["selection"]
         rows = [cell[0] for cell in selection.get("cells", [])] or selection.get("rows", [])
         if rows:
-            go_to(identities[rows[0]])
+            go_to(identities[rows[0]], rows[0])
         st.session_state["exception-list"] = version + 1       # a fresh list, with the one now on show selected
 
     st.markdown(f"**All {plural(len(exceptions), 'exception')}**")
@@ -1602,7 +1616,7 @@ def exception_list(exceptions: list, current) -> None:
          for position, f in enumerate(exceptions, 1)],
         hide_index=True, width="stretch", placeholder="", key=key, on_select=opened,
         selection_mode=["single-row-required", "single-cell"],
-        selection_default={"selection": {"rows": [identities.index(current.identity)]}},
+        selection_default={"selection": {"rows": [shown]}},
         column_config={"No.": st.column_config.NumberColumn(width=44), "Status": st.column_config.TextColumn(width=150),
                        "Exception": st.column_config.TextColumn(width=560), "Amount": money_column("Amount"),
                        "Explanation": st.column_config.TextColumn(width=320)})

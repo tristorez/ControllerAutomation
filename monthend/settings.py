@@ -241,7 +241,7 @@ def get_settings(workspace: Path | str | None = None, use_ai: bool | None = None
     load_env()
     key = bool(os.environ.get("ANTHROPIC_API_KEY", "").strip())
     named = workspace or os.environ.get("MONTHEND_WORKSPACE", "").strip()
-    chosen = Path(named) if named else chosen_workspace()
+    chosen = Path(named).expanduser() if named else chosen_workspace()      # "~/Month-end close" is in the home folder
     ai_on = switched_on(AI_SWITCH) if ai_enabled is None else ai_enabled
     ocr_on = switched_on(OCR_SWITCH) if ocr_enabled is None else ocr_enabled
     return Settings(

@@ -183,6 +183,13 @@ class BankStatement(BaseModel):
 # --------------------------------------------------------------------------- invoices
 
 
+def short_id(sha: str) -> str:
+    """A document's hash, shortened for an exception's identity. Each invoice in a file of several keeps its own:
+    their hashes differ only after the file's ("<file hash>#p<page>")."""
+    head, mark, page = sha.partition("#")
+    return head[:16] + mark + page
+
+
 class InvoiceLine(BaseModel):
     description: str = ""
     quantity: Decimal | None = None
@@ -256,6 +263,11 @@ class InvoiceDoc(BaseModel):
         if self.total is None:
             return None
         return self.total - self.recoverable_tax
+
+    @property
+    def short_id(self) -> str:
+        """Its hash, shortened for an exception's identity (see ``short_id``)."""
+        return short_id(self.sha)
 
     def ref(self, locator: str | None = None) -> SourceRef:
         # A file holding several invoices names the later ones 'file#p<page>': point at that page of the file.

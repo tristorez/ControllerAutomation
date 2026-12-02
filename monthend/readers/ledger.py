@@ -59,7 +59,7 @@ def read_ledger(path: Path, relative_name: str | None = None) -> Ledger:
         cell = {name: _cell(row, index) for name, index in columns.items()}.get
         if cell("date") is None and cell("account") is None:
             continue
-        date = parse_date(cell("date"))
+        date = _date(cell("date"))
         account = _account(cell("account"))
         if date is None or not account:
             problems.append(f"Row {row_number}: could not read the date or account, so the row was skipped.")
@@ -238,6 +238,16 @@ def _read_preamble(lines: list[str]) -> dict:
             info["entity"] = merged[0]
             info["clinic"] = merged[-1]
     return info
+
+
+def _date(value) -> dt.date | None:
+    """An entry's date as written, or as Excel keeps a date in a cell left in General format: a day count
+    (46268 is 2026-09-03). Only counts that fall between 1954 and 2119 are taken for dates."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and 20000 <= value < 80000:
+        from openpyxl.utils.datetime import from_excel
+
+        return from_excel(value).date()
+    return parse_date(value)
 
 
 def _account(value) -> str:

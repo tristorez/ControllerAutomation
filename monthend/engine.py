@@ -29,7 +29,7 @@ from .dates import key_label, month_key, month_label
 from .intake import SPREADSHEET_UNOPENED, Inventory, Item, take_inventory
 from .memory import Awaiting, ClinicMemory, LocalStore, Snapshot, apply_decisions, clinics_in, memos_for
 from .models import (ACCEPTED, TO_LOOK_AT, BankStatement, Contract, Finding, InvoiceDoc, InvoiceLine, Ledger, SourceRef,
-                     TaxLine, status_now)
+                     TaxLine, short_id, status_now)
 from .money import ZERO, fmt
 from .names import same_vendor, slug, vendor_key
 from .profile import Profile, VendorInfo, account_label, build_profile
@@ -363,10 +363,12 @@ def _where(error: Exception) -> str:
 _NONE_RECONCILED = "Every bank account is shown as not reconciled this month."
 
 
-def _step_failed(what: str, error: Exception, for_marcus: bool, affects: str = "") -> Finding:
+def _step_failed(what: str, error: Exception, for_marcus: bool, month: str, affects: str = "") -> Finding:
+    # The month is part of what it is about: accepting a step that failed one month (done by hand) says nothing
+    # about the same step failing in a later month.
     return Finding(
         rule="step_failed", family="inputs", scope="month", for_marcus=for_marcus,
-        identity=f"step_failed:{slug(what)}", facts={"step": what},
+        identity=f"step_failed:{slug(what)}:{month}", facts={"step": what},
         title=f"The tool could not finish {what}, so the month was completed without it",
         detail=" ".join(part for part in (affects, "Everything else in the month was done as usual.", _where(error)) if part),
         suggestion=("This part needs doing by hand for this month. The fault is in the tool, not in the files: the "
@@ -385,7 +387,7 @@ def _step(result: MonthResult, what: str, fallback, call, *args, for_marcus: boo
     try:
         return call(*args, **kwargs)
     except Exception as error:
-        result.findings.append(_step_failed(what, error, for_marcus, affects))
+        result.findings.append(_step_failed(what, error, for_marcus, result.month, affects))
         return fallback
 
 
@@ -431,7 +433,7 @@ def _payables_without_failures(result: MonthResult, payables_from) -> Payables:
         name = file_name(document.file).split("#p")[0]
         result.findings.append(Finding(
             rule="document_failed", family="invoices", scope="document", for_marcus=True,
-            identity=f"document_failed:{_short_id(document.sha) if document.sha else document.file}",
+            identity=f"document_failed:{document.short_id or document.file}",
             title=(f"{name}: the tool could not process this document ({' '.join(p for p in (document.vendor, document.number) if p) or 'as read'}), "
                    "so it is left out of the month's figures"),
             detail=(f"{_where(error)} If it is in the ledger, the ledger's entry counts instead, as an entry with no "
@@ -482,7 +484,7 @@ def _contracts_without_failures(result: MonthResult, contract_check, history: di
                 ))
             return checked
     clean_slate()
-    result.findings.append(_step_failed(CONTRACT_STEP, first, True, affects=(
+    result.findings.append(_step_failed(CONTRACT_STEP, first, True, result.month, affects=(
         "There is no contract table this month: the contract vendors' invoices are counted with the other spend, and "
         "none is compared with its contract.")))
     return [], [], dict(history)
@@ -538,12 +540,6 @@ def _the_workbook(inventory: Inventory, ledger: Ledger, result: MonthResult, mem
 # --------------------------------------------------------------------------- the controller's corrections
 
 
-def _short_id(sha: str) -> str:
-    """A document's hash, shortened for an exception's identity. Each invoice in a file of several keeps its own:
-    their hashes differ only after the file's ("<file hash>#p<page>")."""
-    head, mark, page = sha.partition("#")
-    return head[:16] + mark + page
-
 
 def _figure(value: str) -> Decimal:
     return Decimal(value) if value not in (None, "") else ZERO
@@ -554,10 +550,15 @@ def _apply_corrections(readings: Readings, inventory: Inventory, corrections: di
 
     A document the tool could not read at all is made from her figures alone. Either way the
     reason prints on the report, and the reading the tool made is kept for her to go back to.
+    The same file can be in the folder twice (saved twice): every copy takes her figures, so
+    whichever copy is counted counts them.
     """
     if not corrections:
         return
-    by_sha = {document.sha: index for index, document in enumerate(readings.documents) if document.sha}
+    by_sha: dict[str, list[int]] = {}
+    for index, document in enumerate(readings.documents):
+        if document.sha:
+            by_sha.setdefault(document.sha, []).append(index)
     items = {item.sha: item for item in inventory.of("invoice") if item.sha}
     for sha, decision in corrections.items():
         figures = decision.figures
@@ -568,40 +569,44 @@ def _apply_corrections(readings: Readings, inventory: Inventory, corrections: di
         except (ArithmeticError, ValueError, KeyError):
             continue
         if sha in by_sha:
-            base = readings.documents[by_sha[sha]]
-            was = (f"the tool read a total of {fmt(base.total)}" if base.total is not None else
-                   "the tool read no total")
+            copies = [(index, readings.documents[index]) for index in by_sha[sha]]
+            read = copies[0][1].total
+            was = f"the tool read a total of {fmt(read)}" if read is not None else "the tool read no total"
         elif sha in items:
             was = "the tool could not read the file"
             item = items[sha]
-            base = InvoiceDoc(file=item.name, sha=sha, reader=item.read_by, pages=max(len(item.pages), 1))
+            copies = [(None, InvoiceDoc(file=item.name, sha=sha, reader=item.read_by, pages=max(len(item.pages), 1)))]
             readings.findings = [f for f in readings.findings if f.identity != f"document_unreadable:{sha[:16]}"]
         else:
             continue                 # not in this month's files
         taxes = ([TaxLine(label="HST / GST", kind="HST", amount=recoverable)] if recoverable else []) + \
                 ([TaxLine(label="Other tax", kind="other", amount=other)] if other else [])
-        # Her figures are an invoice's (a paper the tool took for a quote or a reminder included); a claim stays a claim.
-        kind = "expense_claim" if base.kind == "expense_claim" else ("credit_note" if total < 0 else "invoice")
-        corrected = base.model_copy(update={
-            "vendor": figures.get("vendor") or base.vendor, "number": figures.get("number", base.number),
-            "date": date or base.date, "kind": kind, "subtotal": subtotal, "taxes": taxes, "total": total,
-            "lines": [InvoiceLine(description="Figures entered by the controller", amount=subtotal)],
-            "problems": [], "computed": [],
-            "reader": f"{base.reader}+controller" if base.reader else "controller",
-            "reading_note": f"Figures entered by the controller: {decision.note}",
-        }, deep=True)
-        if sha in by_sha:
-            readings.documents[by_sha[sha]] = corrected
-        else:
-            readings.documents.append(corrected)
-        own = corrected.file.split("#p")[0]
-        if not any(d.file.split("#p")[0] == own and d.sha != sha for d in readings.documents):
-            # The file's only invoice now has her figures: it is no longer a reading taken once.
-            readings.single_readings = [name for name in readings.single_readings if name != own]
-            readings.read_alone = [name for name in readings.read_alone if name != own]
+        made = []
+        for index, base in copies:
+            # Her figures are an invoice's (a paper the tool took for a quote or a reminder included); a claim stays a claim.
+            kind = "expense_claim" if base.kind == "expense_claim" else ("credit_note" if total < 0 else "invoice")
+            corrected = base.model_copy(update={
+                "vendor": figures.get("vendor") or base.vendor, "number": figures.get("number", base.number),
+                "date": date or base.date, "kind": kind, "subtotal": subtotal, "taxes": taxes, "total": total,
+                "lines": [InvoiceLine(description="Figures entered by the controller", amount=subtotal)],
+                "problems": [], "computed": [],
+                "reader": f"{base.reader}+controller" if base.reader else "controller",
+                "reading_note": f"Figures entered by the controller: {decision.note}",
+            }, deep=True)
+            if index is None:
+                readings.documents.append(corrected)
+            else:
+                readings.documents[index] = corrected
+            made.append(corrected)
+            own = corrected.file.split("#p")[0]
+            if not any(d.file.split("#p")[0] == own and d.sha != sha for d in readings.documents):
+                # The file's only invoice now has her figures: it is no longer a reading taken once.
+                readings.single_readings = [name for name in readings.single_readings if name != own]
+                readings.read_alone = [name for name in readings.read_alone if name != own]
+        corrected = made[0]
         readings.findings.append(Finding(
             rule="document_corrected", family="invoices", scope="document", severity="info", for_marcus=True,
-            identity=f"document_corrected:{_short_id(sha)}", amount=total,
+            identity=f"document_corrected:{short_id(sha)}", amount=total,
             title=(f"{corrected.vendor} {corrected.number} ({fmt(total)}): the figures are the controller's, entered in "
                    f"place of the tool's reading ({was}). Reason: {decision.note}"),
             sources=[corrected.ref()],
@@ -1068,6 +1073,8 @@ def _earlier_open_items(memory: ClinicMemory, result: MonthResult, decisions: di
     current = {finding.identity for finding in result.findings}
     still_awaiting = ({a.entry for a in previous.awaiting} if previous else set()) - set(result.payables.awaited_arrived)
     open_corrections = {c.key for c in result.payables.corrections if c.amount}
+    # Cleared means cleared since the month this one is built on: one that went in an earlier month was said then.
+    last_month = {memo.identity for memo in previous.findings} if previous else set()
     reminders: list[Finding] = []
     cleared: list = []
     seen: set[str] = set()
@@ -1085,14 +1092,12 @@ def _earlier_open_items(memory: ClinicMemory, result: MonthResult, decisions: di
             status = status_now(decision.status) if decision is not None and decision.status else TO_LOOK_AT
             if status == ACCEPTED:
                 continue
-            if memo.rule in _SELF_CLEARING:
-                cleared.append(memo)
-                continue
-            if memo.rule == "no_invoice_on_file" and memo.identity.rsplit(":", 1)[-1] not in still_awaiting:
-                cleared.append(memo)
-                continue
-            if memo.rule == "ledger_amount_differs" and "keying:" + memo.identity.split(":", 1)[1] not in open_corrections:
-                cleared.append(memo)
+            if (memo.rule in _SELF_CLEARING
+                    or (memo.rule == "no_invoice_on_file" and memo.identity.rsplit(":", 1)[-1] not in still_awaiting)
+                    or (memo.rule == "ledger_amount_differs"
+                        and "keying:" + memo.identity.split(":", 1)[1] not in open_corrections)):
+                if memo.identity in last_month:
+                    cleared.append(memo)
                 continue
             raised = key_label(memo.first_seen) if memo.first_seen else month
             reminder = Finding(

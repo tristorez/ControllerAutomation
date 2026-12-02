@@ -17,6 +17,10 @@ _MONTH_WORD = r"(?:janvier|f[ée]vrier|mars|avril|mai|juin|juillet|ao[uû]t|sept
 
 _MONTH_DAY_YEAR = re.compile(rf"\b({_MONTH_WORD})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s+(\d{{4}}))?\b", re.IGNORECASE)
 _DAY_MONTH_YEAR = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({_MONTH_WORD})\.?(?:,?\s+(\d{{4}}))?\b", re.IGNORECASE)
+# A day, a month and a two-digit year: "30 Sep 26". Not a month and a day with the year after them ("1 September
+# 26, 2026" is September 26).
+_DAY_MONTH_SHORT_YEAR = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({_MONTH_WORD})\.?\s+(\d{{2}})\b(?!\s*,?\s*\d)",
+                                   re.IGNORECASE)
 _ISO = re.compile(r"\b(\d{4})-(\d{1,2})-(\d{1,2})\b")
 _SLASHED = re.compile(r"\b(\d{1,2})[/.](\d{1,2})[/.](\d{2,4})\b")
 
@@ -46,6 +50,12 @@ def parse_date(value, default_year: int | None = None, near: dt.date | None = No
 
     if m := _ISO.search(text):
         return _safe(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+    # "30 Sep 26": read as a day, a month and a year only when that year is the one expected, so a page number
+    # before a month and a day ("Page 1 September 30") is not taken for a date thirty years off.
+    expected = default_year or (near.year if near else None)
+    if expected and (m := _DAY_MONTH_SHORT_YEAR.search(text)) and abs(2000 + int(m.group(3)) - expected) <= 1:
+        return _safe(2000 + int(m.group(3)), _MONTHS[m.group(2).lower()], int(m.group(1)))
 
     # "Sep 1, 2026", then "1 September 2026": the groups that hold the month and the day.
     for pattern, month_at, day_at in ((_MONTH_DAY_YEAR, 1, 2), (_DAY_MONTH_YEAR, 2, 1)):

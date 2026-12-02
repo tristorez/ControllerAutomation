@@ -40,14 +40,15 @@ DOLLAR_SIGN = {"CAD", "USD", "AUD", "NZD", "HKD", "SGD", "MXN"}
 _CODES = "|".join(sorted(set(NAMES) - {"PHP"}))
 _CODE = re.compile(rf"(?<![A-Za-z])({_CODES}|CDN|RMB)(?![A-Za-z])")
 _ALIAS = {"CDN": "CAD", "RMB": "CNY"}
-# Signs that name their currency, longest first so "US$" is not read as "$".
+# Signs that name their currency, longest first so "US$" is not read as "$". A single letter names one only
+# printed against the sign ("A$", "S$"): in "Plan A $250.00" or "size S $45.00" it is a letter of the line.
 _SIGNS = [
     (re.compile(r"(?<![A-Za-z])(?:U\.?S\.?D?|USA)\s?\$"), "USD"),
-    (re.compile(r"(?<![A-Za-z])(?:C|CA|CAN|CDN|CAD)\s?\$"), "CAD"),
-    (re.compile(r"(?<![A-Za-z])(?:A|AU|AUD)\s?\$"), "AUD"),
+    (re.compile(r"(?<![A-Za-z])(?:C\$|(?:CA|CAN|CDN|CAD)\s?\$)"), "CAD"),
+    (re.compile(r"(?<![A-Za-z])(?:A\$|(?:AU|AUD)\s?\$)"), "AUD"),
     (re.compile(r"(?<![A-Za-z])(?:NZ|NZD)\s?\$"), "NZD"),
     (re.compile(r"(?<![A-Za-z])(?:HK|HKD)\s?\$"), "HKD"),
-    (re.compile(r"(?<![A-Za-z])(?:S|SG|SGD)\s?\$"), "SGD"),
+    (re.compile(r"(?<![A-Za-z])(?:S\$|(?:SG|SGD)\s?\$)"), "SGD"),
     (re.compile(r"(?<![A-Za-z])(?:MX|Mex|MXN)\s?\$"), "MXN"),
     (re.compile(r"(?<![A-Za-z])R\$"), "BRL"),
     (re.compile(r"CN¥|(?<![A-Za-z])RMB¥?|元"), "CNY"),
@@ -73,6 +74,9 @@ _WORDS = [
 ]
 _BARE_DOLLAR = re.compile(r"(?<![A-Za-z$])\$")
 _AMOUNT = re.compile(r"\d[.,]\d{2}(?!\d)")
+# A code printed against an amount, after it ("USD 1,234.56", "(CAD) $1,039.60") or before it ("1.234,56 EUR").
+_AMOUNT_AFTER = re.compile(r"\)?\s*[:=]?\s*[-(]?\s*[$€£]?\s*(?:\d{1,3}(?:[,.'\u00a0\u202f ]\d{3})+|\d+)[.,]\d{2}(?!\d)")
+_AMOUNT_BEFORE = re.compile(r"\d[.,]\d{2}\s*\)?\s*\(?$")
 # A line that says what the amounts are in.
 _SAYS_CURRENCY = re.compile(r"\bcurrency\b|\bdevise\b|\b(?:all )?(?:amounts?|prices?|figures?|fees?|charges?)\s+(?:are\s+)?"
                             r"(?:(?:stated|shown|quoted|expressed|billed)\s+)?in\b|\bbilled in\b|\bpayable in\b|"
@@ -100,23 +104,33 @@ def _free(match: re.Match, taken: list[tuple[int, int]]) -> bool:
     return not any(start < match.end() and match.start() < end for start, end in taken)
 
 
-def _named_in(text: str) -> list[str]:
-    """The currencies a piece of text names by code, sign or words, in the order they appear."""
-    found: list[tuple[int, str]] = []
+def _mentions(text: str) -> list[tuple[int, int, str, bool]]:
+    """Where a piece of text names a currency, by sign, code or words: (start, end, code, a bare code), in order."""
+    found: list[tuple[int, int, str, bool]] = []
     taken: list[tuple[int, int]] = []
     for pattern, code in _SIGNS:
         for match in pattern.finditer(text):
             if _free(match, taken):
-                found.append((match.start(), code))
+                found.append((match.start(), match.end(), code, False))
                 taken.append(match.span())
     for match in _CODE.finditer(text):
         if _free(match, taken):
             code = match.group(1)
-            found.append((match.start(), _ALIAS.get(code, code)))
+            found.append((match.start(), match.end(), _ALIAS.get(code, code), True))
     for pattern, code in _WORDS:
         for match in pattern.finditer(text):
-            found.append((match.start(), code))
-    return [code for _, code in sorted(found)]
+            found.append((match.start(), match.end(), code, False))
+    return sorted(found)
+
+
+def _named_in(text: str) -> list[str]:
+    """The currencies a piece of text names by code, sign or words, in the order they appear."""
+    return [code for _, _, code, _ in _mentions(text)]
+
+
+def _against_an_amount(text: str, start: int, end: int) -> bool:
+    """The code at ``text[start:end]`` is printed against an amount, before or after it."""
+    return bool(_AMOUNT_AFTER.match(text, end) or _AMOUNT_BEFORE.search(text[:start]))
 
 
 def from_text(rows: list[str], home: str = DEFAULT) -> tuple[str, str]:
@@ -131,15 +145,20 @@ def from_text(rows: list[str], home: str = DEFAULT) -> tuple[str, str]:
     elsewhere: list[str] = []
     bare_dollar = False
     for row in rows:
-        named = _named_in(row)
         with_amount = bool(_AMOUNT.search(row))
         if with_amount and _BARE_DOLLAR.search(row):
             bare_dollar = True
+        says = bool(_SAYS_CURRENCY.search(row))
+        # On a line with amounts, a bare code names the currency only printed against one of them (or on a line
+        # that says what the amounts are in). Otherwise it is a word of the line: a lab test ("PT/INR"), a
+        # defibrillator ("AED"), a diagnosis ("CHF").
+        named = [code for start, end, code, bare in _mentions(row)
+                 if not (bare and with_amount and not says and not _against_an_amount(row, start, end))]
         if not named:
             continue
         if with_amount and _TOTAL.search(row):
             on_total += named
-        if with_amount or _SAYS_CURRENCY.search(row):
+        if with_amount or says:
             strong += named
         else:
             elsewhere += named

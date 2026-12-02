@@ -30,9 +30,13 @@ def payroll_findings(ledger: Ledger, profile: Profile, last_month_deductions: De
         if not on_deductions:
             continue
         net_credit = sum((line.credit - line.debit for line in on_deductions), ZERO)
-        paid_from_bank = any(line.account in profile.bank_accounts for line in lines)
-        if net_credit > 0 and not paid_from_bank:
-            held_back += net_credit           # a payroll run: deductions taken from wages
+        bank_legs = [line for line in lines if line.account in profile.bank_accounts]
+        paid_from_bank = bool(bank_legs)
+        money_in = sum((line.debit - line.credit for line in bank_legs), ZERO) > 0
+        if net_credit > 0 and not money_in:
+            # A payroll run: deductions taken from wages, whether net pay goes through a wages-payable
+            # account or straight out of the bank in the same entry. Money coming in is a refund instead.
+            held_back += net_credit
         elif net_credit < 0 and paid_from_bank:
             remitted += -net_credit           # sent to the government
             remittances.append(entry)

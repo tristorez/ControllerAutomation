@@ -33,6 +33,10 @@ _LINE_DATE = re.compile(
 _ACCOUNT = re.compile(r"\b([A-Z][A-Za-z ]{2,30}?)\s+account\s+(?:no\.?|number|#)?\s*:?\s*(\d[\d-]{5,})", re.IGNORECASE)
 _ACCOUNT_BARE = re.compile(r"\baccount\s+(?:no\.?|number|#)?\s*:?\s*(\d[\d-]{5,})", re.IGNORECASE)
 _AMOUNT = r"\$?\s*([\d,]+\.\d{2})"
+# A dated row that only states a balance: the opening or closing balance, or one carried between pages.
+_BALANCE_ROW = re.compile(r"^(?:opening|closing|ending|starting|beginning|previous)\s+balance\b|"
+                          r"^balance\s+(?:brought\s+|carried\s+)?forward\b", re.IGNORECASE)
+_DAY_AND_MONTH = re.compile(r"^(\d{1,2})/(\d{1,2})$")     # '09/03': a line's date with no year
 
 
 def looks_like_statement(text: str) -> bool:
@@ -46,6 +50,8 @@ def looks_like_statement(text: str) -> bool:
 
 def read_statement(pages: list[Page], file: str, reader: str, default_year: int | None = None) -> BankStatement:
     statement = BankStatement(file=file, reader=reader)
+    # In the order the bank printed them: pages scanned out of order would otherwise break the running balance.
+    pages = sorted(pages, key=lambda page: _printed_page_number(page) or page.number)
     all_text = "\n".join(page.text() for page in pages)
     _read_header(statement, pages, all_text)
 
@@ -69,6 +75,8 @@ def read_statement(pages: list[Page], file: str, reader: str, default_year: int 
             if parsed is None:
                 continue
             date_text, description, amount_word, balance_word = parsed
+            if _BALANCE_ROW.match(description):
+                continue     # 'Sep 01 Opening balance 1,000.00': a balance, read with the header, not a transaction
             date = _line_date(date_text, statement, year_hint)
             amount = parse_money(amount_word.text)
             amount = abs(amount) if amount is not None else None    # its column says which way it went
@@ -316,6 +324,9 @@ def _transaction(row: list[Word]):
 
 
 def _line_date(date_text: str, statement: BankStatement, year_hint: int | None) -> dt.date | None:
+    if _DAY_AND_MONTH.match(date_text) and year_hint:
+        # The statement's year goes with it; of month/day and day/month, the one nearer the period's end is taken.
+        date_text = f"{date_text}/{year_hint}"
     date = parse_date(date_text, default_year=year_hint, near=statement.period_end)
     if date is None:
         return None

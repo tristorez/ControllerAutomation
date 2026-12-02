@@ -232,6 +232,8 @@ def read_payables_entries(ledger: Ledger, profile: Profile) -> tuple[list[Postin
         first = on_payables[0]
         memo = first.memo or (others[0].memo if others else "")
         payee = first.payee or (others[0].payee if others else "")
+        # A batch payment run writes one payables line per invoice, each naming its own invoice.
+        paid_numbers = numbers_in(" ".join([memo] + [line.memo for line in on_payables[1:]]))
 
         def as_posting() -> Posting:
             return Posting(
@@ -244,7 +246,7 @@ def read_payables_entries(ledger: Ledger, profile: Profile) -> tuple[list[Postin
             postings.append(as_posting())
         elif net_credit < 0 and bank_legs:
             payments.append(Payment(
-                entry=entry, date=first.date, payee=payee, memo=memo, numbers=numbers_in(memo), amount=-net_credit,
+                entry=entry, date=first.date, payee=payee, memo=memo, numbers=paid_numbers, amount=-net_credit,
                 paid_from=account_label(ledger, bank_legs[0].account), from_bank=True,
             ))
             bank_legs_of[entry] = bank_legs
@@ -254,7 +256,7 @@ def read_payables_entries(ledger: Ledger, profile: Profile) -> tuple[list[Postin
             # Payables reduced against another account: paid by head office, a credit card, and so on.
             other = rest[0] if rest else None
             payments.append(Payment(
-                entry=entry, date=first.date, payee=payee, memo=memo, numbers=numbers_in(memo), amount=-net_credit,
+                entry=entry, date=first.date, payee=payee, memo=memo, numbers=paid_numbers, amount=-net_credit,
                 paid_from=account_label(ledger, other.account) if other else "", from_bank=False,
             ))
         elif net_credit > 0:
@@ -425,7 +427,9 @@ def build_payables(
 
     result.records.sort(key=lambda r: (r.date or dt.date.max, r.vendor, r.number))
     _duplicate_postings(postings, result, ledger, profile)
-    _allocate_payments(result, payments, opening)
+    payees_of = {entry: {line.payee for line in lines if line.account == profile.payables_account and line.payee}
+                 for entry, lines in ledger.by_entry().items()}
+    _allocate_payments(result, payments, opening, payees_of)
     _roll_forward(result, ledger, carried_corrections)
     return result
 
@@ -442,14 +446,22 @@ def _link_documents(docs: list[InvoiceDoc], postings: list[Posting], adjustments
         for number in posting.numbers:
             by_number.setdefault(norm_number(number), []).append(posting)
 
-    # 1. By invoice number.
+    # 1. By invoice number, to an entry for the same vendor: two vendors can both send an INV-1001.
     for doc in docs:
         for posting in by_number.get(norm_number(doc.number), []):
-            if posting.entry in taken:
-                continue
-            links[doc.file] = posting
-            taken.add(posting.entry)
-            break
+            if posting.entry not in taken and same_payee(doc.vendor, posting.payee):
+                links[doc.file] = posting
+                taken.add(posting.entry)
+                break
+    # 1b. By invoice number alone, for a vendor name read differently from the ledger's payee: only when
+    #     every entry still free with that number is for one payee, so it cannot be another vendor's.
+    for doc in docs:
+        if doc.file in links:
+            continue
+        free = [p for p in by_number.get(norm_number(doc.number), []) if p.entry not in taken]
+        if free and len({vendor_key(p.payee) for p in free}) == 1:
+            links[doc.file] = free[0]
+            taken.add(free[0].entry)
 
     # 2. By vendor, amount and date, for documents whose number is not in any memo.
     for doc in docs:
@@ -1030,21 +1042,28 @@ class _Target:
         return self.total - self.paid
 
 
-def _allocate_payments(result: Payables, payments: list[Payment], opening: list[OpenItem]) -> None:
+def _allocate_payments(result: Payables, payments: list[Payment], opening: list[OpenItem],
+                       payees_of: dict[str, set[str]] | None = None) -> None:
+    """``payees_of`` gives the payees on each payment entry's payables lines (a batch run may pay several vendors)."""
     targets: list[_Target] = [_Target(item.vendor, item.number, item.total, None, item) for item in opening]
     targets += [_Target(r.vendor, r.number, r.total or ZERO, r, None) for r in result.records]
 
-    def find(number: str, payee: str) -> _Target | None:
+    def find(number: str, payees: list[str]) -> _Target | None:
+        """The invoice a payment names. Two vendors can both have an INV-1001, so a payment to one
+        never settles the other's: the number alone decides only when the entry names no payee."""
         wanted = norm_number(number)
         if not wanted:
             return None
         matches = [t for t in targets if norm_number(t.number) == wanted]
-        named = [t for t in matches if same_payee(payee, t.vendor)]
-        return (named or matches or [None])[0]
+        if not payees:
+            return (matches or [None])[0]
+        named = [t for t in matches if any(same_payee(payee, t.vendor) for payee in payees)]
+        return (named or [None])[0]
 
     for payment in sorted(payments, key=lambda p: (p.date, p.entry)):
         remaining = payment.amount
-        named = [t for n in payment.numbers if (t := find(n, payment.payee)) is not None]
+        payees = sorted({payment.payee, *(payees_of or {}).get(payment.entry, set())} - {""})
+        named = [t for n in payment.numbers if (t := find(n, payees)) is not None]
         chosen: list[tuple[_Target, Decimal]] = []
         note = ""
         if named:

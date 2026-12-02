@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 
 from .. import currency as currency_codes
 from ..dates import parse_date
@@ -236,6 +236,10 @@ class AIReader:
         started = time.time()
         busy_left, timeouts_left, pause = BUSY_RETRIES, timeout_retries, FIRST_PAUSE_SECONDS
         longer = {"timeout": timeout} if timeout is not None else {}
+        # The answer's shape goes in output_config, as messages.parse(output_format=shape) would put it, and the
+        # answer is checked against it here rather than by the client: a refusal or an answer cut off short is
+        # not in that shape, and the client would raise on it and lose the reason and what the call cost.
+        answer_format = {"schema": anthropic.transform_schema(TypeAdapter(shape).json_schema()), "type": "json_schema"}
         while True:
             try:
                 with self._gate:
@@ -245,8 +249,8 @@ class AIReader:
                         model=self.model,
                         max_tokens=max_tokens,
                         messages=[{"role": "user", "content": content}],
-                        output_format=shape,
-                        output_config={"effort": "low"},   # transcription, not reasoning: low effort halves the wait
+                        # Transcription, not reasoning: low effort halves the wait.
+                        output_config={"effort": "low", "format": answer_format},
                         **longer,
                     )
                 break
@@ -282,7 +286,17 @@ class AIReader:
         if response.stop_reason == "refusal":
             self._fail(f"{what}: the AI service declined to read this document.")
             return None
-        return getattr(response, "parsed_output", None)
+        if response.stop_reason == "max_tokens":
+            self._fail(f"{what}: the AI answer was cut off before it was finished, so it could not be used.")
+            return None
+        parsed = getattr(response, "parsed_output", None)
+        if parsed is not None:
+            return parsed
+        try:
+            return shape.model_validate_json("".join(block.text for block in response.content if block.type == "text"))
+        except Exception as error:   # a malformed answer must not stop the month
+            self._fail(f"{what}: the AI answer could not be used ({type(error).__name__}).")
+            return None
 
     def _fail(self, message: str) -> None:
         with self._lock:
@@ -375,7 +389,9 @@ def _picture_blocks(path: Path, turns: list[int] | None = None) -> list[dict]:
 def _tax_kind(label: str) -> str:
     lowered = (label or "").lower()
     for name in ("hst", "gst", "pst", "qst", "rst"):
-        if name in lowered.replace("/", " ").split() or f"{name} " in lowered or lowered.startswith(name):
+        # As the pattern reader takes a tax line's kind: the name as a word anywhere ("Tax (HST)", "GST/HST"),
+        # or at the start ("HST13%").
+        if re.search(rf"\b{name}\b", lowered) or lowered.startswith(name):
             return name.upper()
     if "tvq" in lowered:
         return "QST"

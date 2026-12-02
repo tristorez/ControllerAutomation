@@ -30,9 +30,10 @@ does. What is built:
   A document the PDF maker cannot render in full stops the build, naming the line
   (``tools/mdpdf.py``).
 
-The files come from ``git archive``, so nothing uncommitted or ignored gets in. uv itself is
-never in the repository: it is downloaded from its release on GitHub, once, and each download
-must match the SHA-256 written below or the build stops.
+The files come from ``git archive``, so nothing uncommitted or ignored gets in. Every file in a
+zip is dated at the commit, so building the same commit again, on any computer, gives the same
+system zips. uv itself is never in the repository: it is downloaded from its release on GitHub,
+once, and each download must match the SHA-256 written below or the build stops.
 """
 
 from __future__ import annotations
@@ -141,12 +142,24 @@ Downloaded unchanged from {url}
 
 
 class Entry:
-    """One file for a zip: its path inside, its bytes, and whether it may be run."""
+    """One file for a zip: its path inside, its bytes, whether it may be run, and its commit's time if it has one."""
 
-    def __init__(self, name: str, data: bytes, executable: bool = False):
+    def __init__(self, name: str, data: bytes, executable: bool = False, committed: float | None = None):
         self.name = name
         self.data = data
         self.executable = executable
+        self.committed = committed
+
+
+# The date every file in a zip carries, so that the same files always make the same zip, on any
+# computer: the commit's time (in UTC) for a build from a commit, this fixed date for one from a folder.
+FOLDER_STAMP = (1980, 1, 1, 0, 0, 0)
+
+
+def zip_stamp(files: list[Entry]) -> tuple[int, int, int, int, int, int]:
+    """The date for a build's zips, from the files it is made of (see ``FOLDER_STAMP``)."""
+    times = [entry.committed for entry in files if entry.committed is not None]
+    return tuple(time.gmtime(max(times))[:6]) if times else FOLDER_STAMP
 
 
 def files_from_git(ref: str) -> list[Entry]:
@@ -156,7 +169,7 @@ def files_from_git(ref: str) -> list[Entry]:
         for member in archive.getmembers():
             if member.isfile():
                 data = archive.extractfile(member).read()
-                entries.append(Entry(member.name, data, bool(member.mode & 0o111)))
+                entries.append(Entry(member.name, data, bool(member.mode & 0o111), committed=member.mtime))
     return entries
 
 
@@ -184,8 +197,13 @@ def fetch_uv(name: str, cache: Path) -> bytes:
         saved.parent.mkdir(parents=True, exist_ok=True)
         url = UV_RELEASE.format(version=UV_VERSION, file=release_file)
         print(f"Downloading {url}")
-        with urllib.request.urlopen(url, timeout=120) as reply:
-            saved.write_bytes(reply.read())
+        partial = saved.with_name(saved.name + ".partial")
+        try:
+            with urllib.request.urlopen(url, timeout=120) as reply:
+                partial.write_bytes(reply.read())
+            partial.replace(saved)                  # only a whole download is kept, never half of one
+        finally:
+            partial.unlink(missing_ok=True)
     data = saved.read_bytes()
     found = hashlib.sha256(data).hexdigest()
     if found != expected:
@@ -228,9 +246,11 @@ def system_entries(system: str, files: list[Entry], cache: Path) -> list[Entry]:
     return entries
 
 
-def write_zip(path: Path, entries: list[Entry]) -> None:
-    """Write a zip whose files keep their permissions on a Mac (the Start file and uv must stay runnable)."""
-    stamp = time.localtime()[:6]
+def write_zip(path: Path, entries: list[Entry], stamp: tuple = FOLDER_STAMP) -> None:
+    """Write a zip whose files keep their permissions on a Mac (the Start file and uv must stay runnable).
+
+    Every file is dated ``stamp`` (``zip_stamp``), so the same entries always make the same bytes.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".partial")
     with zipfile.ZipFile(temporary, "w") as archive:          # each entry says how it is compressed
@@ -348,7 +368,7 @@ def start_handover(home: Path, work: Path, files: list[Entry]) -> Path:
 
 
 def finish_handover(home: Path, work: Path, staging: Path, system_zips: dict[str, Path],
-                    source_zip: Path) -> list[Path]:
+                    source_zip: Path, stamp: tuple = FOLDER_STAMP) -> list[Path]:
     """Add the zips, make the handover zip, then put the folder and the zip in place of the earlier ones."""
     folder, handover_zip = home / HANDOVER, home / f"{HANDOVER}.zip"
     partial_zip = work / f".{HANDOVER}.zip.partial-{os.getpid()}"
@@ -357,7 +377,7 @@ def finish_handover(home: Path, work: Path, staging: Path, system_zips: dict[str
             shutil.copyfile(path, staging / path.name)
         shutil.copyfile(source_zip, staging / "Source code.zip")
         made = _files_in(staging)
-        write_zip(partial_zip, [Entry(name, (staging / name).read_bytes()) for name in made])
+        write_zip(partial_zip, [Entry(name, (staging / name).read_bytes()) for name in made], stamp)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         partial_zip.unlink(missing_ok=True)
@@ -383,6 +403,7 @@ def build(out: Path | None = None, ref: str | None = None, source: Path | None =
     """Build the zips. With no system named (and not from a folder), the source zip and the handover folder too."""
     files = files_from_folder(source) if source else files_from_git(ref or "HEAD")
     home, out = places(out)
+    stamp = zip_stamp(files)
     cache = cache or out
     if handover is None:
         handover = systems is None and source_zip and not source
@@ -397,7 +418,7 @@ def build(out: Path | None = None, ref: str | None = None, source: Path | None =
                 raise SystemExit(f"{longest.name} is {len(longest.name)} characters long; Windows cannot unzip a "
                                  f"path that long from a typical folder. Keep paths in the tool under {LONGEST_INSIDE}.")
             target = out / SYSTEMS[system]["zip"]
-            write_zip(target, entries)
+            write_zip(target, entries, stamp)
             made.append(target)
         if source_zip and not source:
             target = out / SOURCE_ZIP
@@ -406,14 +427,14 @@ def build(out: Path | None = None, ref: str | None = None, source: Path | None =
             made.append(target)
         elif handover and source:           # trying a change from a folder: its own source zip, made the same way
             write_zip(out / SOURCE_ZIP, [Entry(SOURCE_PREFIX + entry.name, entry.data, entry.executable)
-                                         for entry in files])
+                                         for entry in files], stamp)
     except BaseException:
         if staging is not None:
             shutil.rmtree(staging, ignore_errors=True)
         raise
     if staging is not None:
         system_zips = {system: out / SYSTEMS[system]["zip"] for system in SYSTEMS}
-        made.extend(finish_handover(home, out, staging, system_zips, out / SOURCE_ZIP))
+        made.extend(finish_handover(home, out, staging, system_zips, out / SOURCE_ZIP, stamp))
     return made
 
 

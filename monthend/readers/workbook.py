@@ -87,12 +87,18 @@ def read_workbook(path: Path, relative_name: str | None = None, month_start: dt.
 
     book = openpyxl.load_workbook(str(path), data_only=True)
     result = TrackingWorkbook(file=relative_name or path.name)
+    tabs: list[tuple] = []
     for sheet in book.worksheets:
         role, header_row, columns = role_of(sheet)
-        if role is None:
+        # The first sheet of a kind wins; for payables, the list the month opens from (see ``opening_list``).
+        if role is None or (role in result.sheets and role != "open_payables"):
             continue
-        # The last sheet of a kind wins for payables (the most recent list); the first for the rest.
-        if role in result.sheets and role != "open_payables":
+        result.sheets[role] = sheet.title
+        tabs.append((role, sheet, header_row, columns))
+    lists = [sheet for role, sheet, _, _ in tabs if role == "open_payables"]
+    opening = opening_list(lists, month_start)
+    for role, sheet, header_row, columns in tabs:
+        if role == "open_payables" and sheet is not opening:
             continue
         result.sheets[role] = sheet.title
         try:
@@ -110,6 +116,19 @@ def read_workbook(path: Path, relative_name: str | None = None, month_start: dt.
     return result
 
 
+def opening_list(lists: list, month_start: dt.date | None):
+    """Of the tabs that list unpaid invoices, the one a month opens from: the latest dated before the month (by
+    the tab's name or a note in it), whatever the order of the tabs; the last tab when none is. None if there are none.
+
+    Dana may keep her lists newest first, and a completed workbook holds last month's list as well as its own.
+    """
+    dated = [(as_of, index) for index, sheet in enumerate(lists)
+             if month_start is not None and (as_of := _as_of(sheet, month_start)) is not None and as_of < month_start]
+    if dated:
+        return lists[max(dated)[1]]
+    return lists[-1] if lists else None
+
+
 # --------------------------------------------------------------------------- recognising tabs
 
 
@@ -119,12 +138,12 @@ def _norm(value) -> str:
 
 def role_of(sheet):
     """Work out what a tab is from its headings. Returns (role, header row, {heading: column index})."""
+    if (title_row := _report_title_row(sheet)) is not None:
+        return "report", title_row, {}
     for row_number, row in enumerate(sheet.iter_rows(min_row=1, max_row=15, values_only=True), 1):
         labels = [_norm(v) for v in row]
         joined = " | ".join(label for label in labels if label)
         columns = {label: index for index, label in enumerate(labels) if label}
-        if "vendor spend report" in joined or "other spend by category" in joined:
-            return "report", row_number, columns
         if "invoice no" in joined:
             if "subtotal" in joined:
                 return "invoice_log", row_number, columns
@@ -134,14 +153,29 @@ def role_of(sheet):
             return "contract_vendors", row_number, columns
         if "bank date" in joined and "status" in joined:
             return "bank_rec", row_number, columns
-    # The report tab may start with its title rather than a heading row.
-    for row in sheet.iter_rows(min_row=1, max_row=30, max_col=2, values_only=True):
-        if any("other spend by category" in label or "vendor spend report" in label for label in map(_norm, row)):
-            return "report", 1, {}
     return None, 0, {}
 
 
-def _column(columns: dict[str, int], *fragments: str) -> int | None:
+def _report_title_row(sheet) -> int | None:
+    """The row the vendor spend report starts on, if the tab is that report; None if it is not.
+
+    The report is known by its title, the first text on the tab, naming it, or by its own heading
+    ("Other spend by category"). A sentence that mentions the report (a checklist's "Send the
+    vendor spend report to Marcus") does not make a tab the report.
+    """
+    first_text = True
+    for row_number, row in enumerate(sheet.iter_rows(min_row=1, max_row=80, max_col=2, values_only=True), 1):
+        labels = [label for label in map(_norm, row) if label]
+        if any(label.startswith("other spend by category") for label in labels):
+            return row_number
+        if first_text and labels:
+            if row_number <= 15 and "vendor spend report" in labels[0]:
+                return row_number
+            first_text = False
+    return None
+
+
+def heading_column(columns: dict[str, int], *fragments: str) -> int | None:
     """The first column whose heading contains every fragment."""
     for label, index in columns.items():
         if all(fragment in label for fragment in fragments):
@@ -166,14 +200,14 @@ def _amount(value) -> Decimal | None:
 
 
 def _contract_vendors(sheet, header_row: int, columns: dict[str, int]) -> list[ContractVendorRow]:
-    c_vendor = _column(columns, "vendor")
-    c_covers = _column(columns, "covers")
-    c_start = _column(columns, "start")
-    c_amount = _column(columns, "per contract")
-    c_amend = _column(columns, "amendment")
-    c_amended = _column(columns, "amended amount")
-    c_effective = _column(columns, "effective")
-    c_account = _column(columns, "gl account") or _column(columns, "account")
+    c_vendor = heading_column(columns, "vendor")
+    c_covers = heading_column(columns, "covers")
+    c_start = heading_column(columns, "start")
+    c_amount = heading_column(columns, "per contract")
+    c_amend = heading_column(columns, "amendment")
+    c_amended = heading_column(columns, "amended amount")
+    c_effective = heading_column(columns, "effective")
+    c_account = heading_column(columns, "gl account") or heading_column(columns, "account")
     rows = []
     for row_number, row in enumerate(sheet.iter_rows(min_row=header_row + 1, values_only=True), header_row + 1):
         vendor = str(_cell(row, c_vendor) or "").strip()
@@ -190,15 +224,15 @@ def _contract_vendors(sheet, header_row: int, columns: dict[str, int]) -> list[C
 
 
 def _invoice_log(sheet, header_row: int, columns: dict[str, int]) -> list[LoggedInvoice]:
-    c_date = _column(columns, "invoice date") or _column(columns, "date")
-    c_vendor = _column(columns, "vendor")
-    c_number = _column(columns, "invoice no")
-    c_account = _column(columns, "gl account")
-    c_subtotal = _column(columns, "subtotal")
-    c_hst = _column(columns, "hst")
-    c_other = _column(columns, "other tax")
+    c_date = heading_column(columns, "invoice date") or heading_column(columns, "date")
+    c_vendor = heading_column(columns, "vendor")
+    c_number = heading_column(columns, "invoice no")
+    c_account = heading_column(columns, "gl account")
+    c_subtotal = heading_column(columns, "subtotal")
+    c_hst = heading_column(columns, "hst")
+    c_other = heading_column(columns, "other tax")
     c_total = columns.get("total")
-    c_contract = _column(columns, "contract vendor")
+    c_contract = heading_column(columns, "contract vendor")
     rows = []
     for row_number, row in enumerate(sheet.iter_rows(min_row=header_row + 1, values_only=True), header_row + 1):
         number = str(_cell(row, c_number) or "").strip()
@@ -215,12 +249,12 @@ def _invoice_log(sheet, header_row: int, columns: dict[str, int]) -> list[Logged
 
 
 def _open_payables(sheet, header_row: int, columns: dict[str, int]) -> list[OpenPayable]:
-    c_vendor = _column(columns, "vendor")
-    c_number = _column(columns, "invoice no")
-    c_date = _column(columns, "invoice date")
-    c_total = _column(columns, "total")
-    c_due = _column(columns, "due")
-    c_notes = _column(columns, "notes") or _column(columns, "note")
+    c_vendor = heading_column(columns, "vendor")
+    c_number = heading_column(columns, "invoice no")
+    c_date = heading_column(columns, "invoice date")
+    c_total = heading_column(columns, "total")
+    c_due = heading_column(columns, "due")
+    c_notes = heading_column(columns, "notes") or heading_column(columns, "note")
     rows = []
     for row in sheet.iter_rows(min_row=header_row + 1, values_only=True):
         number = str(_cell(row, c_number) or "").strip()

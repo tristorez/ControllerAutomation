@@ -11,6 +11,7 @@ restart a run.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import getpass
 import hashlib
@@ -119,8 +120,10 @@ def result_unreadable(settings: Settings, clinic: str, month: str) -> bool:
 
 
 def latest_result(settings: Settings) -> MonthResult | None:
-    months = list_months(settings)
-    return load_result(settings, months[0].clinic_key, months[0].month) if months else None
+    """The month processed most recently, whichever clinic or month it is: the one the command line's note and exclude
+    act on. Not the newest month of the clinic named last: with several clinics that is often another clinic's."""
+    results = (load_result(settings, item.clinic_key, item.month) for item in list_months(settings))
+    return max((result for result in results if result is not None), key=lambda result: result.run_at, default=None)
 
 
 # --------------------------------------------------------------------------- the controller's decisions
@@ -480,13 +483,34 @@ def start_run(settings: Settings, source: Path, run_id: str | None = None, refre
 def rerun(settings: Settings, result: MonthResult) -> tuple[MonthResult, dict[str, Path]]:
     """Run a month again from the same files, so a decision or an exclusion shows in its outputs.
 
-    Saved readings are used, so this takes a second or two and calls no AI.
+    Saved readings are used, so this takes a second or two and calls no AI: a document with no saved AI reading
+    keeps the reading it had (processing the month's files again is what reads it afresh). The zips the run before
+    unpacked are not kept a second time: once this run has saved the month, the earlier unpacked copy is removed.
     """
     source = where_now(settings, result.source)
     if not source.exists():
         raise FileNotFoundError(
             f"The files for {result.month_label} are no longer at {source}. Add them again on the Add files page.")
-    return run_now(settings, source)
+    before = _unpacked_by(settings, result)
+    done = run_now(dataclasses.replace(settings, use_ai=False), source)
+    now = _unpacked_by(settings, done[0])
+    for folder in before - now:
+        shutil.rmtree(folder, ignore_errors=True)
+    return done
+
+
+def _unpacked_by(settings: Settings, result: MonthResult) -> set[Path]:
+    """The folders a month's run unpacked its zips into (``run_now``'s ``unpacked`` and ``unpacked-zips``), as they are
+    on this computer now: where its documents were read from. Only ever inside a run folder of the tool's own."""
+    found: set[Path] = set()
+    for row in result.inventory:
+        path = where_now(settings, row.path) if row.path else None
+        for folder in path.parents if path is not None else []:
+            if folder.name in {"unpacked", "unpacked-zips"} and folder.parent.parent.name == "runs" \
+                    and RUN_ID.fullmatch(folder.parent.name):
+                found.add(folder)
+                break
+    return found
 
 
 def _put_new(target: Path, data: bytes) -> Path:

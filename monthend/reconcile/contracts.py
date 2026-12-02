@@ -150,7 +150,11 @@ def check_contracts(
                 continue
             # An invoice for another month (a catch-up or a late bill) is filed under the month it covers.
             months[service] = str(Decimal(months.get(service, "0")) + (record.subtotal or ZERO))
-        months[this_month] = str(in_month)
+        # A vendor that bills in arrears sends this month's bill next month: when every invoice this month
+        # covers an earlier month, this month is not yet billed, not billed at nothing. With no invoice at
+        # all, this month counts as nothing billed, as before.
+        if any(_service_key(record, period_start) == this_month for record in mine) or not mine:
+            months[this_month] = str(in_month)
 
         if row.contract_amount is not None:
             row.variance = row.invoiced - row.contract_amount

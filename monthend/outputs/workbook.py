@@ -23,7 +23,7 @@ from ..dates import tidy
 from ..models import TO_LOOK_AT, status_label
 from ..money import ZERO, fmt
 from ..names import same_vendor
-from ..readers.workbook import role_of
+from ..readers.workbook import heading_column, opening_list, role_of
 from ..results import MonthResult
 from ..text import printable
 from . import output_names, save_book
@@ -40,17 +40,25 @@ def write_workbook(result: MonthResult, template: Path | None, out_dir: Path) ->
     out_dir.mkdir(parents=True, exist_ok=True)
     book = load_workbook(str(template)) if template and Path(template).exists() else _blank_book()
     found: dict[str, tuple[Worksheet, int]] = {}      # role -> Dana's tab and the row of its headings
+    headed: list[tuple[Worksheet, int]] = []          # every tab the tool knows, in Dana's order
+    lists: list[Worksheet] = []
     for sheet in list(book.worksheets):
         role, header_row, _ = role_of(sheet)
-        if role == "open_payables" and sheet.title == _list_title(result):
-            continue    # this month's own list, from an earlier run of this month: it is made afresh below
-        if role == "open_payables" and role in found:
-            # A workbook completed by the tool holds two lists. Only the later one opens this
-            # month; the earlier one stays in the earlier month's workbook.
-            book.remove(found[role][0])
-        if role and (role not in found or role == "open_payables"):
+        if role:
+            headed.append((sheet, header_row))
+        if role == "open_payables":
+            if sheet.title != _list_title(result):  # this month's own list, from an earlier run: made afresh below
+                lists.append(sheet)
+        elif role and role not in found:
             found[role] = (sheet, header_row)
-    style = _HeaderStyle(*next(iter(found.values()), (None, 1)))
+    # A workbook completed by the tool holds two lists, and Dana may keep several, in any order. Only the one this
+    # month opens from stays: the latest dated before the month. The others stay in the earlier months' workbooks.
+    if (opening := opening_list(lists, result.period_start)) is not None:
+        found["open_payables"] = (opening, 0)
+    for sheet in lists:
+        if sheet is not opening:
+            book.remove(sheet)
+    style = _HeaderStyle(*next(((sheet, row) for sheet, row in headed if sheet in book.worksheets), (None, 1)))
 
     def tab(role: str, title: str) -> tuple[Worksheet, int]:
         """Dana's tab for ``role`` and its heading row; a new tab, headed in row 1, when her workbook has none."""
@@ -246,7 +254,9 @@ def _open_payables(book: Workbook, earlier: Worksheet | None, result: MonthResul
     payables = result.payables
     # Last month's list: show what happened to each item.
     if earlier is not None:
-        _, header_row, _ = role_of(earlier)
+        _, header_row, columns = role_of(earlier)
+        at = heading_column(columns, "invoice no")      # where Dana keeps the invoice number; the second column if unsure
+        number_column = 2 if at is None else at + 1
         last_column = earlier.max_column
         marked = str(earlier.cell(row=header_row, column=last_column).value or "").strip().lower() == "payment entry"
         # Marked already by an earlier run of this month (its completed workbook is the template): marked again
@@ -259,7 +269,7 @@ def _open_payables(book: Workbook, earlier: Worksheet | None, result: MonthResul
             if marked:
                 for column in range(base, base + 3):
                     earlier.cell(row=row, column=column).value = None
-            number = str(earlier.cell(row=row, column=2).value or "").strip()
+            number = str(earlier.cell(row=row, column=number_column).value or "").strip()
             paid = payables.opening_paid.get(number)
             if not paid:
                 continue

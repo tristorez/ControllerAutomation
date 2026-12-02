@@ -105,6 +105,7 @@ class LocalStore:
 
 
 _MONTH_FOLDER = re.compile(r"\d{4}-\d{2}")
+_STEP_FAILED_BEFORE = re.compile(r"step_failed:[^:]+")        # as earlier versions filed it: no month
 
 
 # --------------------------------------------------------------------------- shapes
@@ -349,11 +350,19 @@ class ClinicMemory:
         return self._text(self._key("months", month, "result.json"))
 
     def stale_months(self) -> list[str]:
-        """Months built on an earlier month that has since been re-run with a different result."""
+        """Months built on an earlier month that has since been re-run with a different result, or built before the
+        latest month before them was processed (October run first, September after it)."""
         stale = []
-        for month in self.months():
+        months = self.months()
+        for month in months:
             snapshot = self.snapshot(month)
-            if snapshot is None or not snapshot.based_on:
+            if snapshot is None:
+                continue
+            latest = max((earlier for earlier in months if earlier < month), default=None)
+            if latest is not None and (not snapshot.based_on or snapshot.based_on < latest):
+                stale.append(month)
+                continue
+            if not snapshot.based_on:
                 continue
             base = self.snapshot(snapshot.based_on)
             if base is None or base.fingerprint() != snapshot.based_on_hash:
@@ -378,8 +387,20 @@ class ClinicMemory:
         return entries
 
     def decisions(self) -> dict[str, Decision]:
-        """The latest decision for each exception."""
-        return self._standing("decision")
+        """The latest decision for each exception.
+
+        Earlier versions filed a step that failed under the step alone ("step_failed:checking-payroll"); it is now
+        that step in that month. A decision saved then is about the month it was recorded in, so it is read as that
+        month's too (and still under the old form, for the exceptions earlier months' snapshots hold). The log itself
+        is never rewritten.
+        """
+        latest: dict[str, Decision] = {}
+        for entry in self.log():
+            if entry.kind == "decision":
+                latest[entry.identity] = entry
+                if entry.month and _STEP_FAILED_BEFORE.fullmatch(entry.identity):
+                    latest[f"{entry.identity}:{entry.month}"] = entry
+        return latest
 
     def _standing(self, kind: str) -> dict[str, Decision]:
         """The latest of one kind of decision for each thing it is about, less those since taken back."""

@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field
 from ..dates import month_key
 from ..models import BankLine, BankStatement, Finding, Ledger, LedgerLine, Match, SourceRef, SuggestedEntry
 from ..money import ZERO, fmt
-from ..names import payee_score, slug
+from ..names import payee_score, plain, slug
 from ..text import file_name
 
 WINDOW = (-1, 7)          # bank date minus ledger date, in days, for an ordinary match
@@ -50,6 +50,23 @@ def _cheque_number(text: str) -> str | None:
 def _entry_cheque(entry: LedgerLine) -> str | None:
     """The cheque number a ledger entry names, in its memo or its payee."""
     return _cheque_number(f"{entry.memo} {entry.payee}")
+
+
+# Words a bank uses for money that moved electronically: such a line is never a cheque being cashed.
+_ELECTRONIC = re.compile(r"\b(?:EFT|PAD|PRE ?AUTHORI[SZ]ED|INTERAC|E ?TRANSFER|WIRE|ACH|POS|DIRECT (?:DEBIT|DEPOSIT))\b")
+
+
+def _other_than_cheque(line: BankLine, entry: LedgerLine) -> bool:
+    """True when a ledger entry names a cheque and the bank line is plainly something else: another
+    cheque, or an electronic payment. Last month's uncashed cheque 1045 to a vendor is then never
+    ticked to this month's EFT to the same vendor for the same amount."""
+    written = _entry_cheque(entry)
+    if written is None:
+        return False
+    cashed = _cheque_number(line.description)
+    if cashed is not None:
+        return cashed.lstrip("0") != written.lstrip("0")
+    return bool(_ELECTRONIC.search(plain(line.description)))
 
 
 def _bank_ref(file: str, line: BankLine) -> SourceRef:
@@ -384,6 +401,8 @@ class _State:
         description = self.bank[bank_id].description
         if self.same_cheque(bank_id, ledger_id):
             return 1.0                  # 'CHEQUE 1045' names no payee, but the number is the cheque's identity
+        if _other_than_cheque(self.bank[bank_id], entry):
+            return 0.0
         score = payee_score(description, entry.payee, entry.memo)
         # A transfer says "transfer" on both sides and names an account number, not a payee.
         if "transfer" in description.lower() and "transfer" in f"{entry.payee} {entry.memo}".lower():
@@ -398,6 +417,8 @@ class _State:
         bank_carried, ledger_carried = self.bank_is_carried(bank_id), self.ledger_is_carried(ledger_id)
         if bank_carried and ledger_carried:
             return False   # both were open against each other last month and did not match then
+        if _other_than_cheque(self.bank[bank_id], self.books[ledger_id]):
+            return False   # a cheque clears as itself, never as an EFT or another cheque
         if bank_carried or ledger_carried:
             return True    # an older open item can settle at any later date
         if self.same_cheque(bank_id, ledger_id):
@@ -657,7 +678,8 @@ def _pass_reversals(state: _State) -> None:
 
     Only when neither is in the ledger, the amounts are equal and opposite, they are within a
     week of each other, and the wording says so (a reversal, correction or adjustment) or is
-    the same on both lines.
+    word for word the same on both lines, reference numbers included: 'INTERAC E-TRANSFER 4471'
+    in and 'INTERAC E-TRANSFER 9902' out are two transfers, not one undone.
     """
     open_ids = [i for i in state.open_bank() if not state.bank_is_carried(i)]
     for index, first_id in enumerate(open_ids):
@@ -681,7 +703,7 @@ def _pass_reversals(state: _State) -> None:
             says_so = any(key in f"{first.description} {second.description}".upper()
                           for key in ("REVERS", "CORRECTION", "ADJUST", "ERROR", "RETURN"))
             shared = len(words_a & words_b) >= max(1, min(len(words_a), len(words_b)) - 1)
-            if says_so and shared or words_a == words_b:
+            if says_so and shared or plain(first.description) == plain(second.description):
                 later = max(first, second, key=lambda line: (line.date, line.seq))
                 state.record(Match(kind="reversal", bank_ids=[first_id, second_id],
                                    note=f"The bank reversed this itself ({later.date:%b %d}: {later.description}). Nothing to book."))
@@ -1171,49 +1193,60 @@ def link_across_accounts(accounts: list[AccountRec]) -> None:
     other: the same amount, the same payee, days apart. Each account reconciles with it as an
     open item, but the fix is one reclassifying entry, so it is raised once, with that entry,
     and not as a bank-only item on one side and normal timing on the other.
+
+    A pair is made only when the bank line fits one entry in all the other accounts, and that
+    entry fits no other bank line: otherwise nothing says which is which, and each stays an
+    exception on its own account.
     """
+    fits: list[tuple[AccountRec, BankLine, AccountRec, LedgerLine]] = []
     for here in accounts:
         for there in accounts:
             if here is there:
                 continue
             for line in [line for line in here.open_bank if not line.carried_from]:
-                candidates = [entry for entry in there.open_ledger
-                              if entry.amount == line.amount and abs((line.date - entry.date).days) <= 7
-                              and payee_score(line.description, entry.payee, entry.memo) >= NAME_OK]
-                if len(candidates) != 1:
-                    continue
-                entry = candidates[0]
-                bank_side = _bank_only_identity(line)
-                ledger_side = _not_on_bank_identity(there.ledger_account, entry)
-                here.findings = [f for f in here.findings if f.identity != bank_side]
-                there.findings = [f for f in there.findings if f.identity != ledger_side]
-                right = f"{here.ledger_account} {here.ledger_account_name}".strip()
-                wrong = f"{there.ledger_account} {there.ledger_account_name}".strip()
-                amount = abs(line.amount)
-                lines = ([(wrong, amount, ZERO), (right, ZERO, amount)] if line.amount < 0
-                         else [(right, amount, ZERO), (wrong, ZERO, amount)])
-                here.findings.append(Finding(
-                    rule="booked_to_other_account", family="bank", scope="document",
-                    identity=f"booked_to_other_account:{line.account}:{entry.entry}",
-                    facts={"amount": str(line.amount), "bank_account": line.account, "ledger_account": there.ledger_account},
-                    amount=amount,
-                    title=(f"{line.description} {fmt(amount)} went through {here.title} on {line.date:%b %d}, but ledger "
-                           f"entry {entry.entry} books it against {there.title}"),
-                    detail=(f"The same amount is unbooked on {here.title} and outstanding in the ledger on {there.title} "
-                            f"({entry.payee}, {entry.memo}, {entry.date:%b %d}). It is one transaction booked to the wrong "
-                            "bank account."),
-                    suggestion=("The suggested entry would move it to the right account. Both accounts would then reconcile "
-                                "without it."),
-                    entry=SuggestedEntry(date=line.date, memo=f"Reclassify {entry.entry}: {entry.payee} went through {here.title}",
-                                         lines=lines, reason="Booked against the wrong bank account."),
-                    sources=[_bank_ref(here.statement_file, line), entry.ref()],
-                ))
-                for row in here.rows:
-                    if row.side == "bank" and row.date == line.date and row.description == line.description and row.status == "Exception":
-                        row.reason = f"Booked against {there.title} in the ledger ({entry.entry}). See the reclassifying entry."
-                for row in there.rows:
-                    if row.side == "ledger" and entry.entry in row.ledger_entries and row.status == "Exception":
-                        row.reason = f"Went through {here.title} ({line.date:%b %d} {line.description}). See the reclassifying entry."
+                fits += [(here, line, there, entry) for entry in there.open_ledger
+                         if entry.amount == line.amount and abs((line.date - entry.date).days) <= 7
+                         and not _other_than_cheque(line, entry)
+                         and payee_score(line.description, entry.payee, entry.memo) >= NAME_OK]
+    per_line: dict[int, int] = {}
+    per_entry: dict[int, int] = {}
+    for _, line, _, entry in fits:
+        per_line[id(line)] = per_line.get(id(line), 0) + 1
+        per_entry[id(entry)] = per_entry.get(id(entry), 0) + 1
+    for here, line, there, entry in fits:
+        if per_line[id(line)] != 1 or per_entry[id(entry)] != 1:
+            continue
+        bank_side = _bank_only_identity(line)
+        ledger_side = _not_on_bank_identity(there.ledger_account, entry)
+        here.findings = [f for f in here.findings if f.identity != bank_side]
+        there.findings = [f for f in there.findings if f.identity != ledger_side]
+        right = f"{here.ledger_account} {here.ledger_account_name}".strip()
+        wrong = f"{there.ledger_account} {there.ledger_account_name}".strip()
+        amount = abs(line.amount)
+        lines = ([(wrong, amount, ZERO), (right, ZERO, amount)] if line.amount < 0
+                 else [(right, amount, ZERO), (wrong, ZERO, amount)])
+        here.findings.append(Finding(
+            rule="booked_to_other_account", family="bank", scope="document",
+            identity=f"booked_to_other_account:{line.account}:{entry.entry}",
+            facts={"amount": str(line.amount), "bank_account": line.account, "ledger_account": there.ledger_account},
+            amount=amount,
+            title=(f"{line.description} {fmt(amount)} went through {here.title} on {line.date:%b %d}, but ledger "
+                   f"entry {entry.entry} books it against {there.title}"),
+            detail=(f"The same amount is unbooked on {here.title} and outstanding in the ledger on {there.title} "
+                    f"({entry.payee}, {entry.memo}, {entry.date:%b %d}). It is one transaction booked to the wrong "
+                    "bank account."),
+            suggestion=("The suggested entry would move it to the right account. Both accounts would then reconcile "
+                        "without it."),
+            entry=SuggestedEntry(date=line.date, memo=f"Reclassify {entry.entry}: {entry.payee} went through {here.title}",
+                                 lines=lines, reason="Booked against the wrong bank account."),
+            sources=[_bank_ref(here.statement_file, line), entry.ref()],
+        ))
+        for row in here.rows:
+            if row.side == "bank" and row.date == line.date and row.description == line.description and row.status == "Exception":
+                row.reason = f"Booked against {there.title} in the ledger ({entry.entry}). See the reclassifying entry."
+        for row in there.rows:
+            if row.side == "ledger" and entry.entry in row.ledger_entries and row.status == "Exception":
+                row.reason = f"Went through {here.title} ({line.date:%b %d} {line.description}). See the reclassifying entry."
 
 
 # --------------------------------------------------------------------------- after month-end

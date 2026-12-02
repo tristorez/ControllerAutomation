@@ -201,7 +201,11 @@ def _categories(standard: list[Category], payables: Payables, findings: list[Fin
             if record.amounts_from == "ledger" and record.doc_file:
                 notes.append(f"{record.number or record.doc_file} could not be read reliably; amount from the ledger.")
         for finding in duplicates:
-            pair = [record for record in records if record.key in finding.identity]
+            # The finding names its two invoices by their keys, sorted (rules/invoices.py). Compare whole
+            # keys: 'paws-pharmacy:1001' is inside 'happy-paws-pharmacy:1001' but is not that invoice.
+            wanted = finding.identity.removeprefix("likely_duplicate:")
+            pair = [record for record in records
+                    if any(":".join(sorted((record.key, other.key))) == wanted for other in records if other is not record)]
             if len(pair) >= 2:
                 first, second = pair[0], pair[1]
                 each = ""
