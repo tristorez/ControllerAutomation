@@ -140,6 +140,8 @@ class AccountRec(BaseModel):
     gap_confirmed: list[str] = Field(default_factory=list)        # ledger line ids proven in total only
     aliases: dict[str, str] = Field(default_factory=dict)         # bank wordings learned to mean a ledger payee
     cleared: dict[str, Cleared] = Field(default_factory=dict)     # ledger line id -> how it cleared the bank
+    # Last month's outstanding ledger items, as (month, line), for payables to find a cheque a void names. Run only; never saved.
+    carried_lines: list[tuple[str, LedgerLine]] = Field(default_factory=list, exclude=True)
     adjusted_ledger: Decimal | None = None
     adjusted_bank: Decimal | None = None
     difference: Decimal | None = None
@@ -274,6 +276,7 @@ def reconcile_account(
     carry_bank = list(carry_bank or [])
     carry_ledger = list(carry_ledger or [])
     carry_bank, carry_ledger = _settle_backdated(rec, carry_bank, carry_ledger)
+    rec.carried_lines = list(carry_ledger)
 
     bank: dict[str, BankLine] = {line.id: line for line in carry_bank}
     bank.update({line.id: line for line in statement.lines})
@@ -292,6 +295,7 @@ def reconcile_account(
     _pass_wide_window(state)
     _pass_groups(state, rec)
     _pass_reversals(state)
+    _pass_ledger_reversals(state)
     near_misses = _pass_near_misses(state)
     _confirm_gaps(state, statement, rec)
 
@@ -708,6 +712,56 @@ def _pass_reversals(state: _State) -> None:
                 state.record(Match(kind="reversal", bank_ids=[first_id, second_id],
                                    note=f"The bank reversed this itself ({later.date:%b %d}: {later.description}). Nothing to book."))
                 break
+
+
+# An entry number as a memo names it: 'reverses JE-4210' (the same pattern payables.py reads).
+_ENTRY_NUMBER = re.compile(r"\b[A-Z]{1,4}-?\d{3,}\b")
+_UNDOES = re.compile(r"void|revers|cancel", re.IGNORECASE)
+
+
+def _names_entry(later: LedgerLine, earlier: LedgerLine) -> bool:
+    """Does the later line undo the earlier one by name?
+
+    By entry number: the earlier entry's number is a whole word of the later memo ('reverses
+    JE-4210'), never part of a longer one. By cheque: the earlier line is the cheque itself, and
+    the later one puts money back, names that cheque and says it is void, reversed or cancelled.
+    'Cheque 1060, replaces voided cheque 1045' is a new cheque going out, so it never qualifies.
+    """
+    named = {token.replace("-", "") for token in _ENTRY_NUMBER.findall((later.memo or "").upper())}
+    if earlier.entry and earlier.entry.upper().replace("-", "") in named:
+        return True
+    cheque = _entry_cheque(earlier)
+    if cheque is None or earlier.amount >= 0 or later.amount <= 0 or not _UNDOES.search(later.memo or ""):
+        return False
+    return cheque.lstrip("0") in {number.lstrip("0") for number in _CHEQUE.findall(f"{later.memo} {later.payee}")}
+
+
+def _pass_ledger_reversals(state: _State) -> None:
+    """A ledger entry and a later one that undoes it (a voided cheque, a reversing journal): pair them and set both aside.
+
+    Neither half can ever reach the bank, and together they come to nothing, so they are not
+    open items and are not carried to next month. Only exact opposites, where the later one
+    names the earlier, and only when neither could be paired with anything else: a void that
+    names nothing, a part reversal, or an entry two later ones both claim stays open.
+    """
+    open_ids = state.open_ledger()
+    order = {i: (state.books[i].date, state.books[i].row) for i in open_ids}
+    fits: list[tuple[str, str]] = []
+    for earlier_id in open_ids:
+        earlier = state.books[earlier_id]
+        for later_id in open_ids:
+            later = state.books[later_id]
+            if order[later_id] > order[earlier_id] and later.amount == -earlier.amount and _names_entry(later, earlier):
+                fits.append((earlier_id, later_id))
+    claims: dict[str, int] = {}
+    for pair in fits:
+        for ledger_id in pair:
+            claims[ledger_id] = claims.get(ledger_id, 0) + 1
+    for earlier_id, later_id in fits:
+        if claims[earlier_id] == 1 and claims[later_id] == 1:
+            earlier, later = state.books[earlier_id], state.books[later_id]
+            state.record(Match(kind="reversal", ledger_ids=[earlier_id, later_id],
+                               note=f"Ledger entry {later.entry} reverses {earlier.entry}; the two cancel out. Nothing to book."))
 
 
 def _pass_near_misses(state: _State) -> list[tuple[str, str]]:
@@ -1172,6 +1226,12 @@ def _rows(state: _State, statement: BankStatement, rec: AccountRec, near_misses:
         if match and match.kind == "gap_total":
             row.status = "Confirmed in total"
             row.reason = "The statement page with this line is missing. Confirmed against the statement totals, not ticked to a bank line."
+        elif match and match.kind == "reversal":
+            # Two ledger entries that undo each other (_pass_ledger_reversals): neither reaches the bank.
+            other = state.books[next(i for i in match.ledger_ids if i != ledger_id)]
+            row.status = "Matched"
+            row.reason = (f"{'Reverses' if ledger_id == match.ledger_ids[-1] else 'Reversed by'} ledger entry {other.entry} "
+                          f"({other.date:%b %d}). The two cancel out; nothing to book.")
         elif ledger_id in near_ledger:
             continue              # shown on the bank line it nearly matches
         elif state.ledger_is_carried(ledger_id):

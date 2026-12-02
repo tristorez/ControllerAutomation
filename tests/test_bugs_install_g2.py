@@ -59,18 +59,8 @@ def a_small_tool(folder: Path) -> Path:
     return folder
 
 
-def test_building_the_same_files_twice_gives_the_same_zip(tmp_path, monkeypatch):
-    """A rebuilt release zip can be checked against the one that was tested, byte for byte."""
-    cache, _ = stand_in_uv(tmp_path, monkeypatch)
-    tool = a_small_tool(tmp_path / "tool")
-    first = package.build(tmp_path / "one", source=tool, cache=cache, systems=["mac"], source_zip=False)[0]
-    time.sleep(2.1)                                  # a zip's clock counts in steps of two seconds
-    second = package.build(tmp_path / "two", source=tool, cache=cache, systems=["mac"], source_zip=False)[0]
-    assert first.read_bytes() == second.read_bytes()
-
-
-def test_a_zip_built_from_a_commit_is_dated_at_the_commit(tmp_path, monkeypatch):
-    cache, _ = stand_in_uv(tmp_path, monkeypatch)
+def a_commit(tmp_path, monkeypatch) -> Path:
+    """A small repository with one commit, made 2026-11-30 15:04:06 UTC, that the build is made from."""
     repository = a_small_tool(tmp_path / "repository")
     quiet = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
                  GIT_AUTHOR_DATE="2026-11-30T15:04:06+00:00", GIT_COMMITTER_DATE="2026-11-30T15:04:06+00:00")
@@ -79,6 +69,22 @@ def test_a_zip_built_from_a_commit_is_dated_at_the_commit(tmp_path, monkeypatch)
                      "commit", "-q", "-m", "A release"]):
         subprocess.run(["git", *command], cwd=repository, env=quiet, check=True, capture_output=True)
     monkeypatch.setattr(package, "REPO", repository)
+    return repository
+
+
+def test_building_the_same_commit_twice_gives_the_same_zip(tmp_path, monkeypatch):
+    """A rebuilt release zip can be checked against the one that was tested, byte for byte."""
+    cache, _ = stand_in_uv(tmp_path, monkeypatch)
+    a_commit(tmp_path, monkeypatch)
+    first = package.build(tmp_path / "one", ref="HEAD", cache=cache, systems=["mac"], source_zip=False)[0]
+    time.sleep(2.1)                                  # a zip's clock counts in steps of two seconds
+    second = package.build(tmp_path / "two", ref="HEAD", cache=cache, systems=["mac"], source_zip=False)[0]
+    assert first.read_bytes() == second.read_bytes()
+
+
+def test_a_zip_built_from_a_commit_is_dated_at_the_commit(tmp_path, monkeypatch):
+    cache, _ = stand_in_uv(tmp_path, monkeypatch)
+    a_commit(tmp_path, monkeypatch)
     made = package.build(tmp_path / "out", ref="HEAD", cache=cache, systems=["mac"], source_zip=False)
     with zipfile.ZipFile(made[0]) as archive:
         assert {info.date_time for info in archive.infolist()} == {(2026, 11, 30, 15, 4, 6)}

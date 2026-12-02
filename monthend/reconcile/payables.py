@@ -27,7 +27,7 @@ from ..dates import month_key, month_label, parse_date
 from ..money import ZERO, fmt
 from ..names import same_payee, same_vendor, vendor_key, words
 from ..profile import Profile, account_label
-from .bank import AccountRec, Cleared
+from .bank import AccountRec, Cleared, _names_entry
 
 # AAH-04963, LH-02516, and credit notes with a second letter group such as FLS-CN-0012.
 _NUMBER_IN_MEMO = re.compile(r"\b([A-Z]{1,6}(?:-[A-Z]{1,6})*-?\d{2,}[A-Z0-9\-]*)\b")
@@ -51,6 +51,7 @@ class ExpenseLeg(BaseModel):
     account: str
     name: str = ""
     amount: Decimal                      # signed: a debit (cost) is positive
+    memo: str = Field(default="", exclude=True)    # the ledger line's own memo, for an entry booking several invoices; run only
 
     @property
     def label(self) -> str:
@@ -69,6 +70,8 @@ class Posting(BaseModel):
     tax: Decimal = ZERO                  # recoverable tax debited
     expense: list[ExpenseLeg] = Field(default_factory=list)
     direct: bool = False                 # paid straight from the bank in the same entry; never in payables
+    # What the entry credits each payee in payables, when it books invoices from more than one. Run only; never saved.
+    credit_by_payee: dict[str, Decimal] = Field(default_factory=dict, exclude=True)
 
     @property
     def spend(self) -> Decimal:
@@ -155,6 +158,9 @@ class InvoiceRecord(BaseModel):
     is_contract: bool = False
     contract_amount: Decimal | None = None
     contract_variance: Decimal | None = None
+    # The linked ledger entry's total less the recoverable tax it booked: the contract check's last way to
+    # an amount before tax when the document's could not be read. Used during the run only; never saved.
+    ledger_before_tax: Decimal | None = Field(default=None, exclude=True)
 
     @property
     def paid(self) -> Decimal:
@@ -209,7 +215,7 @@ def _split_legs(lines: list[LedgerLine], profile: Profile) -> tuple[list[LedgerL
 
 
 def _expense_legs(lines: list[LedgerLine]) -> list[ExpenseLeg]:
-    return [ExpenseLeg(account=line.account, name=line.account_name, amount=line.amount) for line in lines]
+    return [ExpenseLeg(account=line.account, name=line.account_name, amount=line.amount, memo=line.memo) for line in lines]
 
 
 def read_payables_entries(ledger: Ledger, profile: Profile) -> tuple[list[Posting], list[Posting], list[Payment], dict[str, list[LedgerLine]]]:
@@ -232,14 +238,18 @@ def read_payables_entries(ledger: Ledger, profile: Profile) -> tuple[list[Postin
         first = on_payables[0]
         memo = first.memo or (others[0].memo if others else "")
         payee = first.payee or (others[0].payee if others else "")
-        # A batch payment run writes one payables line per invoice, each naming its own invoice.
+        # A batch payment run writes one payables line per invoice, each naming its own invoice; so may an
+        # entry that books several invoices at once.
         paid_numbers = numbers_in(" ".join([memo] + [line.memo for line in on_payables[1:]]))
+        by_payee: dict[str, Decimal] = {}
+        for line in on_payables:
+            by_payee[line.payee or payee] = by_payee.get(line.payee or payee, ZERO) + line.credit - line.debit
 
         def as_posting() -> Posting:
             return Posting(
-                entry=entry, date=first.date, payee=payee, memo=memo, numbers=numbers_in(memo), total=net_credit,
+                entry=entry, date=first.date, payee=payee, memo=memo, numbers=paid_numbers, total=net_credit,
                 tax=sum((line.amount for line in tax_legs), ZERO),
-                expense=_expense_legs(rest),
+                expense=_expense_legs(rest), credit_by_payee=by_payee,
             )
 
         if net_credit > 0 and not bank_legs:
@@ -312,6 +322,13 @@ def build_payables(
         ))
     postings = [p for p in postings if p.entry not in cancelled]
     adjustments = [a for a in adjustments if a.entry not in cancelled]
+    # A payment undone by a later entry that puts the money back ('Void cheque 1045, reverses JE-4210'): neither
+    # entry is an invoice or a payment, and the invoice the payment was for is owed again.
+    voids = _voided_payments(ledger, profile, postings, payments, bank_legs_of, recs)
+    undone = {void.entry for void, _, _ in voids} | {paid.entry for _, paid, _ in voids if paid is not None}
+    reopened = [item for _, _, item in voids if item is not None]
+    result.cancelled = sorted(cancelled | undone)
+    postings = [p for p in postings if p.entry not in undone]
 
     cleared: dict[str, Cleared] = {}
     for rec in recs:
@@ -322,8 +339,12 @@ def build_payables(
                 payment.cleared = cleared[leg.id]
 
     invoices = [doc for doc in docs if doc.kind in {"invoice", "credit_note", "expense_claim"}]
-    links = _link_documents(invoices, postings, adjustments)
+    links = _link_documents(invoices, postings, adjustments, excluded)
     paid_direct = _paid_straight_from_bank(invoices, links, ledger, profile, cleared)
+    linked_to: dict[str, int] = {}
+    for linked in links.values():
+        linked_to[linked.entry] = linked_to.get(linked.entry, 0) + 1
+    shared = {entry for entry, count in linked_to.items() if count > 1}     # one entry booking several invoices
 
     # ---- one record per document, and one per ledger posting that has no document
     used_postings: set[str] = set()
@@ -334,7 +355,7 @@ def build_payables(
             posting, payment = paid_direct[doc.file]
         if posting:
             used_postings.add(posting.entry)
-        record = _record_from(doc, posting, profile)
+        record = _record_from(doc, posting, profile, shared=posting is not None and posting.entry in shared)
         why_not = _why_set_aside(doc, posting, ledger, known_numbers, record.key)
         late_copy = record.key in known_numbers
         same_every_month = _same_amount_every_month(doc, invoices, postings, fixed_fee_vendors or [])
@@ -376,7 +397,8 @@ def build_payables(
                 sources=[doc.ref(), posting.ref()],
             ))
         elif posting and not why_not:
-            result.findings.extend(_compare_with_ledger(doc, posting, record, ledger, profile, result))
+            result.findings.extend(_compare_with_ledger(doc, posting, record, ledger, profile, result,
+                                                        shared=posting.entry in shared))
             again = None if late_copy else _entered_again(doc, posting, record, awaiting, result, ledger, same_every_month)
             if again is not None:
                 result.findings.append(again)
@@ -429,7 +451,8 @@ def build_payables(
     _duplicate_postings(postings, result, ledger, profile)
     payees_of = {entry: {line.payee for line in lines if line.account == profile.payables_account and line.payee}
                  for entry, lines in ledger.by_entry().items()}
-    _allocate_payments(result, payments, opening, payees_of)
+    _allocate_payments(result, [p for p in payments if p.entry not in undone], opening + reopened, payees_of)
+    _say_voided(result, voids)
     _roll_forward(result, ledger, carried_corrections)
     return result
 
@@ -437,7 +460,8 @@ def build_payables(
 # --------------------------------------------------------------------------- linking documents to postings
 
 
-def _link_documents(docs: list[InvoiceDoc], postings: list[Posting], adjustments: list[Posting]) -> dict[str, Posting]:
+def _link_documents(docs: list[InvoiceDoc], postings: list[Posting], adjustments: list[Posting],
+                    excluded: dict[str, str] | None = None) -> dict[str, Posting]:
     links: dict[str, Posting] = {}
     taken: set[str] = set()
     candidates = postings + adjustments
@@ -445,6 +469,28 @@ def _link_documents(docs: list[InvoiceDoc], postings: list[Posting], adjustments
     for posting in candidates:
         for number in posting.numbers:
             by_number.setdefault(norm_number(number), []).append(posting)
+
+    # 0. One entry booking several invoices ('Invoices AAH-1001 and AAH-1002'): each invoice is named in it, and
+    #    for every vendor on it their totals add up to exactly what it credits that vendor in payables. Otherwise
+    #    the entry is linked to one invoice by the steps below, as before.
+    for posting in postings:
+        if len(posting.numbers) < 2 or posting.total <= 0:
+            continue
+        named = {norm_number(n) for n in posting.numbers}
+        group: list[InvoiceDoc] = []
+        for payee, credit in posting.credit_by_payee.items():
+            mine = [doc for doc in docs if doc.file not in links and doc not in group and doc.total is not None
+                    and norm_number(doc.number) in named and same_payee(doc.vendor, payee)
+                    and not (doc.sha and doc.sha in (excluded or {}))]
+            if not mine or len({norm_number(doc.number) for doc in mine}) != len(mine) or sum(
+                    (doc.total for doc in mine), ZERO) != credit:
+                group = []
+                break
+            group += mine
+        if len(group) >= 2:
+            for doc in group:
+                links[doc.file] = posting
+            taken.add(posting.entry)
 
     # 1. By invoice number, to an entry for the same vendor: two vendors can both send an INV-1001.
     for doc in docs:
@@ -479,8 +525,12 @@ def _link_documents(docs: list[InvoiceDoc], postings: list[Posting], adjustments
     return links
 
 
-def _record_from(doc: InvoiceDoc, posting: Posting | None, profile: Profile) -> InvoiceRecord:
-    vendor = posting.payee if posting and posting.payee else doc.vendor
+def _record_from(doc: InvoiceDoc, posting: Posting | None, profile: Profile, shared: bool = False) -> InvoiceRecord:
+    """``shared``: the entry books this invoice with others, so its totals are theirs together, not this one's."""
+    payee = posting.payee if posting else ""
+    if posting and shared:
+        payee = next((name for name in posting.credit_by_payee if same_payee(doc.vendor, name)), payee)
+    vendor = payee or doc.vendor
     record = InvoiceRecord(
         key=f"{vendor_key(vendor)}:{norm_number(doc.number)}",
         vendor=vendor, number=doc.number, date=doc.date, due=doc.due_date, kind=doc.kind,
@@ -490,15 +540,22 @@ def _record_from(doc: InvoiceDoc, posting: Posting | None, profile: Profile) -> 
         service_month=doc.service_month, lines=doc.lines,
     )
     if posting:
-        record.gl_accounts = [leg.label for leg in posting.expense]
-        if doc.currency != profile.currency and doc.total != posting.total:
+        legs = posting.expense
+        if shared:      # the expense lines that name this invoice, when the entry has one per invoice
+            legs = [leg for leg in legs if norm_number(doc.number) in {norm_number(n) for n in numbers_in(leg.memo)}] or legs
+        record.gl_accounts = [leg.label for leg in legs]
+        record.ledger_before_tax = None if shared else posting.total - posting.tax
+        if not shared and doc.currency != profile.currency and doc.total != posting.total:
             # Billed in another currency; what it cost is what the ledger paid, in the ledger's own currency.
             _use_ledger_amounts(record, posting)
             record.notes.append(f"Billed {doc.currency} {fmt(doc.total)}; paid {profile.currency} {fmt(posting.total)} "
                                 f"(ledger entry {posting.entry}: \"{posting.memo}\").")
-        if posting.payee and doc.vendor and not same_payee(doc.vendor, posting.payee):
-            record.notes.append(f"The document's vendor name reads '{doc.vendor}'; the ledger has '{posting.payee}'.")
-        if doc.problems and doc.total != posting.total:
+        if payee and doc.vendor and not same_payee(doc.vendor, payee):
+            record.notes.append(f"The document's vendor name reads '{doc.vendor}'; the ledger has '{payee}'.")
+        if shared:
+            others = ", ".join(n for n in posting.numbers if norm_number(n) != norm_number(doc.number))
+            record.notes.append(f"Ledger entry {posting.entry} books this invoice together with {others}.")
+        elif doc.problems and doc.total != posting.total:
             # The document could not be read reliably and does not agree with the ledger: rather than
             # drop it from the month, show the ledger's figures and say so.
             _use_ledger_amounts(record, posting)
@@ -869,11 +926,12 @@ def _paid_straight_from_bank(docs: list[InvoiceDoc], links: dict[str, Posting], 
 
 
 def _compare_with_ledger(doc: InvoiceDoc, posting: Posting, record: InvoiceRecord, ledger: Ledger,
-                         profile: Profile, result: Payables) -> list[Finding]:
+                         profile: Profile, result: Payables, shared: bool = False) -> list[Finding]:
+    """``shared``: the entry books several invoices, which were linked to it only because together they add up to it."""
     findings: list[Finding] = []
     if doc.total is None or record.amounts_from == "ledger":
         return findings
-    over = posting.total - doc.total
+    over = ZERO if shared else posting.total - doc.total
     if over != ZERO:
         spend_over = posting.spend - (doc.spend or ZERO)
         tax_over = posting.tax - doc.recoverable_tax
@@ -913,10 +971,17 @@ def _compare_with_ledger(doc: InvoiceDoc, posting: Posting, record: InvoiceRecor
 
 def _not_in_ledger(doc: InvoiceDoc, record: InvoiceRecord, ledger: Ledger, profile: Profile, hint: str = "") -> Finding:
     expense = record.gl_accounts[0] if record.gl_accounts else "Expense (account to choose)"
-    lines = [(expense, doc.spend or ZERO, ZERO)]
-    if doc.recoverable_tax:
-        lines.append((_tax_label(ledger, profile), doc.recoverable_tax, ZERO))
-    lines.append((_payables_label(ledger, profile), ZERO, doc.total or ZERO))
+    if (doc.total or ZERO) < 0:
+        # A credit note is entered the other way round, in positive amounts: payables debited, the
+        # expense and the recoverable tax credited.
+        lines = [(_payables_label(ledger, profile), -(doc.total or ZERO), ZERO), (expense, ZERO, -(doc.spend or ZERO))]
+        if doc.recoverable_tax:
+            lines.append((_tax_label(ledger, profile), ZERO, -doc.recoverable_tax))
+    else:
+        lines = [(expense, doc.spend or ZERO, ZERO)]
+        if doc.recoverable_tax:
+            lines.append((_tax_label(ledger, profile), doc.recoverable_tax, ZERO))
+        lines.append((_payables_label(ledger, profile), ZERO, doc.total or ZERO))
     record.notes.append("Not in the ledger yet.")
     return Finding(
         rule="invoice_not_in_ledger", family="ledger", scope="document",
@@ -1023,6 +1088,79 @@ def _reversed_pairs(postings: list[Posting], adjustments: list[Posting]) -> list
             taken.add(posting.entry)
             pairs.append((posting, adjustment))
     return pairs
+
+
+# --------------------------------------------------------------------------- voided payments
+
+
+def _voided_payments(ledger: Ledger, profile: Profile, postings: list[Posting], payments: list[Payment],
+                     bank_legs_of: dict[str, list[LedgerLine]], recs: list[AccountRec],
+                     ) -> list[tuple[Posting, Payment | None, OpenItem | None]]:
+    """Payments undone by a later entry that puts the same money back in the bank and back in payables.
+
+    The later entry names the payment as the bank reconciliation's own pairing does (bank.py,
+    _names_entry): by its entry number as a whole word, or, for a cheque, by the cheque's
+    number with a word saying it is void, reversed or cancelled. The payment is this month's,
+    or last month's cheque still outstanding. Each is undone once; anything that could be
+    paired two ways is left as it is.
+
+    Returns (the void, this month's payment or None, the invoice owed again or None). For last
+    month's cheque the invoice is the one its memo names; if it names none, or several, the
+    void is left as it is.
+    """
+    by_entry = ledger.by_entry()
+    voids: list[tuple[Posting, LedgerLine]] = []
+    for posting in postings:
+        legs = [line for line in by_entry.get(posting.entry, []) if line.account in profile.bank_accounts]
+        if legs and posting.total > 0 and sum((line.debit - line.credit for line in legs), ZERO) == posting.total:
+            voids.append((posting, legs[0].model_copy(update={"memo": f"{legs[0].memo} {posting.memo}".strip()})))
+    if not voids:
+        return []
+    undoable: list[tuple[Payment | None, LedgerLine, str]] = []
+    for payment in payments:
+        legs = bank_legs_of.get(payment.entry, [])
+        if payment.from_bank and legs:
+            undoable.append((payment, legs[0].model_copy(update={"memo": f"{legs[0].memo} {payment.memo}".strip()}), ""))
+    undoable += [(None, line, month) for rec in recs for month, line in rec.carried_lines]
+
+    fits = [(v, u) for v, (void, leg) in enumerate(voids) for u, (payment, line, month) in enumerate(undoable)
+            if (payment.amount if payment else -line.amount) == void.total
+            and (month or (line.date, line.row) < (leg.date, leg.row)) and _names_entry(leg, line)]
+    found: list[tuple[Posting, Payment | None, OpenItem | None]] = []
+    for v, u in fits:
+        if sum(1 for a, _ in fits if a == v) != 1 or sum(1 for _, b in fits if b == u) != 1:
+            continue
+        void, _ = voids[v]
+        payment, line, month = undoable[u]
+        if payment is not None:
+            found.append((void, payment, None))
+            continue
+        numbers = [n for n in numbers_in(line.memo) if norm_number(n) not in {norm_number(line.entry), norm_number(void.entry)}]
+        if len(numbers) != 1:
+            continue       # last month's cheque names no single invoice: nothing says what is owed again
+        found.append((void, None, OpenItem(
+            vendor=line.payee or void.payee, number=numbers[0], total=void.total, origin=month,
+            notes=f"Payment {line.entry} was voided by ledger entry {void.entry} ({void.date:%b %d}); the invoice is still owed.",
+        )))
+    return found
+
+
+def _say_voided(result: Payables, voids: list[tuple[Posting, Payment | None, OpenItem | None]]) -> None:
+    """Note, beside each invoice a voided payment of this month was for, that it is still owed and why."""
+    for void, payment, _ in voids:
+        if payment is None:
+            continue
+        said = f"Payment {payment.entry} was voided by ledger entry {void.entry} ({void.date:%b %d}); the invoice is still owed."
+        wanted = {norm_number(n) for n in payment.numbers}
+        logged = set()
+        for record in result.records:
+            if norm_number(record.number) in wanted and same_payee(payment.payee, record.vendor):
+                record.notes.append(said)
+                logged.add((vendor_key(record.vendor), norm_number(record.number)))
+        for item in result.closing:
+            if (norm_number(item.number) in wanted and same_payee(payment.payee, item.vendor)
+                    and (vendor_key(item.vendor), norm_number(item.number)) not in logged):
+                item.notes = f"{item.notes} {said}".strip()
 
 
 # --------------------------------------------------------------------------- payments

@@ -17,8 +17,10 @@ does. What is built:
 
 - ``Month-end tool for Mac.zip`` and ``Month-end tool for Windows.zip``. At the top: the one
   Start file for that system and a short read-me. Everything else is in ``Tool files``, with
-  the uv that installs the rest. Both systems unzip into a folder named after the zip, so the
-  zip has no folder of its own at the top (paths stay short enough for Windows).
+  the uv that installs the rest and ``built.txt``, when that version was made (so the launcher
+  never lets an older download replace a newer install). Both systems unzip into a folder
+  named after the zip, so the zip has no folder of its own at the top (paths stay short
+  enough for Windows).
 - ``ControllerAutomation_handover.zip``: ``git archive --format=zip --prefix=ControllerAutomation/``,
   exactly as before, for anyone reading the code.
 - ``Harbourline month-end handover/``, and the same as ``Harbourline month-end handover.zip``: what
@@ -156,6 +158,17 @@ class Entry:
 FOLDER_STAMP = (1980, 1, 1, 0, 0, 0)
 
 
+# In Tool files: when this version was made, in seconds, which the launcher reads (``launcher.BUILT_FILE``) so
+# that an older download never replaces a newer install. A build from a folder says when it was built.
+BUILT_FILE = "built.txt"
+
+
+def built_time(files: list[Entry]) -> int:
+    """When a build's version was made: its commit's time, or now for a build from a folder."""
+    times = [entry.committed for entry in files if entry.committed is not None]
+    return int(max(times)) if times else int(time.time())
+
+
 def zip_stamp(files: list[Entry]) -> tuple[int, int, int, int, int, int]:
     """The date for a build's zips, from the files it is made of (see ``FOLDER_STAMP``)."""
     times = [entry.committed for entry in files if entry.committed is not None]
@@ -222,8 +235,11 @@ def with_newlines(data: bytes, newline: str) -> bytes:
     return text.replace(b"\n", b"\r\n") if newline == "\r\n" else text
 
 
-def system_entries(system: str, files: list[Entry], cache: Path) -> list[Entry]:
-    """What one system's zip holds: its Start file and the read-me at the top, everything else in Tool files."""
+def system_entries(system: str, files: list[Entry], cache: Path, built: int | None = None) -> list[Entry]:
+    """What one system's zip holds: its Start file and the read-me at the top, everything else in Tool files.
+
+    ``built`` is when the version was made (``built_time``), written as ``BUILT_FILE``.
+    """
     spec = SYSTEMS[system]
     by_name = {entry.name: entry for entry in files}
     if spec["start"] not in by_name:
@@ -243,6 +259,8 @@ def system_entries(system: str, files: list[Entry], cache: Path) -> list[Entry]:
     url = UV_RELEASE.format(version=UV_VERSION, file="")
     notice = UV_NOTICE.format(version=UV_VERSION, url=url).replace("\n", spec["newline"])
     entries.append(Entry(f"{TOOL_FOLDER}/uv/NOTICE.txt", notice.encode("utf-8")))
+    when = built_time(files) if built is None else built
+    entries.append(Entry(f"{TOOL_FOLDER}/{BUILT_FILE}", f"{when}{spec['newline']}".encode("ascii")))
     return entries
 
 
@@ -403,7 +421,7 @@ def build(out: Path | None = None, ref: str | None = None, source: Path | None =
     """Build the zips. With no system named (and not from a folder), the source zip and the handover folder too."""
     files = files_from_folder(source) if source else files_from_git(ref or "HEAD")
     home, out = places(out)
-    stamp = zip_stamp(files)
+    stamp, built = zip_stamp(files), built_time(files)
     cache = cache or out
     if handover is None:
         handover = systems is None and source_zip and not source
@@ -412,7 +430,7 @@ def build(out: Path | None = None, ref: str | None = None, source: Path | None =
     made = []
     try:
         for system in (list(SYSTEMS) if handover else (systems or list(SYSTEMS))):
-            entries = system_entries(system, files, cache)
+            entries = system_entries(system, files, cache, built)
             longest = max(entries, key=lambda e: len(e.name))
             if len(longest.name) > LONGEST_INSIDE:
                 raise SystemExit(f"{longest.name} is {len(longest.name)} characters long; Windows cannot unzip a "

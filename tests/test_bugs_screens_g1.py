@@ -1,5 +1,6 @@
-"""The screens, group 1: a file the tool cannot write or read just now is a sentence, never a crash; a month is
-never taken for one it is not; and a file added later never takes the place of more than it should.
+"""The screens, group 1: a file the tool cannot write or read just now is a sentence, never a crash; a file is never
+taken for another of the same name; and a zip with a password-protected file in it never stops a file being added.
+(One invoice of a scan of several, first fixed here, is in tests/test_bugs_screens_g3.py.)
 
 Each test works on its own copy of a processed September.
 """
@@ -17,7 +18,6 @@ import pytest
 
 from monthend import service
 from monthend.models import InvoiceDoc
-from monthend.names import slug
 from monthend.results import InventoryRow, MonthResult
 from monthend.settings import get_settings
 
@@ -174,34 +174,6 @@ def test_leaving_out_an_invoice_leaves_out_that_one_not_a_later_file_of_the_same
     result = _named_month(tmp_path)
     decision = service.exclude_document(_settings(tmp_path / "memory"), result, "a.pdf", "Sent twice.", user="test")
     assert decision.identity == "own" and "Brightline" in decision.title
-
-
-# --------------------------------------------------------------------------- one invoice of a file of several
-
-
-def test_a_scan_of_several_invoices_is_never_replaced_whole_to_correct_one_of_them(own, tmp_path):
-    """Replace with the corrected invoice took the whole scan out of the month, and the other invoices in it with it."""
-    from make_october import Bill, scan, write_bill
-
-    first, second = tmp_path / "qf.pdf", tmp_path / "nc.pdf"
-    write_bill(first, Bill(vendor="QF Plumbing", number="QF-2291", date=dt.date(2026, 9, 9), account="6300",
-                           lines=[("Emergency drain repair", 1, "1275.00", "1275.00")], tax="165.75"))
-    write_bill(second, Bill(vendor="Northshore Courier", number="NC-5512", date=dt.date(2026, 9, 12), account="6300",
-                            lines=[("Same-day courier", 1, "80.00", "80.00")], tax="20.00"))     # 25% HST
-    scan([first, second], tmp_path / "scan0042.pdf")       # the office scanner: both bills in one file
-    result = service.load_result(own, *MONTH)
-    run_id, source = service.add_files(own, result, [("scan0042.pdf", (tmp_path / "scan0042.pdf").read_bytes())])
-    result, _ = service.run_now(own, source, run_id=run_id)
-    finding = next(f for f in result.report.exceptions if f.rule == "tax_overcharged")
-    assert finding.sources[0].page == 2
-
-    at = _open("exceptions_page", month_choice=MONTH, **{"exceptions-focus": finding.identity})
-    next(group for group in at.button_group if group.label == "What happens next?").set_value("Fix it").run()
-    assert not at.exception, [str(e.value) for e in at.exception]
-    assert not [button for button in at.button if button.key == f"fix-{slug(finding.identity)}-go"]   # no whole-file swap
-    said = " ".join(str(caption.value) for caption in at.caption)
-    assert "scan0042.pdf holds other invoices too, so it is not replaced whole" in said
-    assert "Correct the figures" in [expander.label for expander in at.expander]       # her figures, for this one
 
 
 # --------------------------------------------------------------------------- a zip with a password-protected file in it

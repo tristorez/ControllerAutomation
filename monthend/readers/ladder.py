@@ -19,6 +19,7 @@ re-run gives the same answer in seconds.
 
 from __future__ import annotations
 
+import datetime as dt
 import queue
 import threading
 import time
@@ -50,7 +51,7 @@ class Readings:
 
 
 def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache, customer: str = "",
-                   progress=None) -> Readings:
+                   progress=None, month: tuple[dt.date, dt.date] | None = None) -> Readings:
     out = Readings()
     reader = AIReader(settings)
     invoice_items = inventory.of("invoice")
@@ -63,12 +64,12 @@ def read_documents(inventory: Inventory, settings: Settings, cache: ReadingCache
         try:
             groups = split_invoices(item.pages) if item.pages else []
             local[item.name] = read_invoice(groups[0], item.name, item.read_by, sha=item.sha,
-                                            home=settings.currency) if groups else None
+                                            home=settings.currency, month=month) if groups else None
             for group in groups[1:]:
                 first = group[0].number
                 more.setdefault(item.name, []).append(
                     read_invoice(group, f"{item.name}#p{first}", item.read_by, sha=f"{item.sha}#p{first}",
-                                 home=settings.currency))
+                                 home=settings.currency, month=month))
         except Exception:
             local[item.name] = None
     local_contracts: dict[str, Contract | None] = {}

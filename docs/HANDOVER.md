@@ -28,8 +28,9 @@ fills in is a copy.
      and earlier, right-clicking the file and choosing **Open** also works.)
    - The first start installs the tool for you on this computer. It downloads what it needs
      (about 250 MB), which takes a few minutes, and the window shows how it is going. There
-     is nothing to answer. A Mac may ask whether the tool may use your Documents folder,
-     where it keeps its memory: choose **Allow**.
+     is nothing to answer. A Mac may ask whether Terminal may open the folder you unzipped
+     the tool into: choose **Allow** (or **OK**). It may also ask whether the tool may use
+     your Documents folder, where it keeps its memory: choose **Allow**.
    - From then on, start the tool from **Month-end tool**: an icon on your desktop and in the
      Start menu on Windows, an app in Launchpad and your Applications folder on a Mac. The
      unzipped folder is no longer needed and can be deleted. To install a newer version,
@@ -377,6 +378,8 @@ These are flagged for you to deal with by hand, not worked out by the tool:
   flagged because its figures do not add up. (Several invoices scanned into one file, each on
   its own pages, are read one by one.) Correct the figures for one and add the other as a
   file of its own;
+- a contract billed quarterly or yearly: contracts are priced per month, so it shows as not
+  invoiced in the months between bills and as above contract in the month it is billed;
 - a vendor that changes its name.
 
 Bank statements from a bank other than Kestrel will be read if they have a date, a

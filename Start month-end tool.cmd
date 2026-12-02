@@ -66,8 +66,21 @@ if exist "%USERPROFILE%\.local\bin\uv.exe" set "UV=%USERPROFILE%\.local\bin\uv.e
 if not defined UV goto :nouv
 :haveuv
 
+rem What uv says is kept in python-install.log, in the logs the tool keeps. If that folder cannot be
+rem made or written to, it goes to nul: a log that cannot be written must not stop uv from running.
+set "LOGS=%LOCALAPPDATA%\MonthEndTool\logs"
+if defined MONTHEND_SETTINGS_FOLDER set "LOGS=%MONTHEND_SETTINGS_FOLDER%\logs"
+if not exist "%LOGS%\" mkdir "%LOGS%" >nul 2>nul
+set "PYLOG=nul"
+if exist "%LOGS%\" set "PYLOG=%LOGS%\python-install.log"
+type nul 2>nul >"%PYLOG%" || set "PYLOG=nul"
+
+rem First, that uv runs at all: security software or a company rule can stop it.
+"%UV%" --version >>"%PYLOG%" 2>&1
+if errorlevel 1 goto :blocked
+
 rem Python itself, then the tool's own start, which does the rest.
-"%UV%" python install --no-bin --no-registry --quiet "%PYVER%" >nul 2>nul
+"%UV%" python install --no-bin --no-registry --quiet "%PYVER%" >>"%PYLOG%" 2>&1
 if errorlevel 1 goto :nopython
 "%UV%" run --no-project --no-config --managed-python --python "%PYVER%" --quiet -- python "%TOOL%\monthend\launcher.py" start --uv "%UV%" %INSTALL% %1
 set "STATUS=%ERRORLEVEL%"
@@ -112,6 +125,15 @@ echo.
 echo The first start needs the internet to download what the tool runs on (about 25 MB).
 echo Check that this computer is connected and start the tool again. On a company network, IT
 echo may need to allow github.com, pypi.org and files.pythonhosted.org.
+if "%PYLOG%"=="nul" goto :wait
+echo If it is connected, send %PYLOG%.
+goto :wait
+
+:blocked
+echo.
+echo Something on this computer is stopping the tool's installer (uv.exe, in Tool files) from
+echo running, often security software or a company rule. Ask IT to allow the month-end tool,
+echo and show them this message.
 goto :wait
 
 :wait

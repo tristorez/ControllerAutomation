@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Callable
 
 from .cache import ReadingCache
-from .dates import key_label, month_key, month_label
+from .dates import key_label, month_key, month_label, next_month_key
 from .intake import SPREADSHEET_UNOPENED, Inventory, Item, take_inventory
 from .memory import Awaiting, ClinicMemory, LocalStore, Snapshot, apply_decisions, clinics_in, memos_for
 from .models import (ACCEPTED, TO_LOOK_AT, BankStatement, Contract, Finding, InvoiceDoc, InvoiceLine, Ledger, SourceRef,
@@ -112,6 +112,31 @@ def find_clinic_memory(settings: Settings, ledger: Ledger, inventory: Inventory,
     return named
 
 
+def _months_not_processed(previous: str, result: MonthResult, clinic: str) -> list[Finding]:
+    """The months between the close this month starts from and this month: none, unless one was skipped.
+
+    Its open items are still carried from that older close, as they always were; now it is said, on the
+    controller's list and on Marcus's report, with the months that would put it right.
+    """
+    missing, month = [], next_month_key(previous)
+    while month < result.month:
+        missing.append(month)
+        month = next_month_key(month)
+    if not missing:
+        return []
+    labels = [key_label(month) for month in missing]
+    named = labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " and " + labels[-1]
+    this, base = result.month_label.split()[0], key_label(previous).split()[0]
+    return [Finding(
+        rule="months_not_processed", family="inputs", scope="month", for_marcus=True,
+        identity=f"months_not_processed:{clinic}:{'+'.join(missing)}",
+        title=(f"{named} {'has' if len(missing) == 1 else 'have'} not been processed, so {this} starts from {base}'s "
+               "close: unpaid invoices and open bank items are as they stood then"),
+        suggestion=f"Process {named}, then {this} again.",
+        sources=[SourceRef(kind="memory", locator=key_label(previous))],
+    )]
+
+
 def _statement_accounts(inventory: Inventory) -> set[str]:
     """The account number each of this month's statements is for, as printed in its heading."""
     numbers = set()
@@ -153,6 +178,8 @@ def run_month(source: Path | str, settings: Settings, progress: Progress | None 
     result.clinic_key = memory.base
     previous = memory.previous_snapshot(result.month)
     result.previous_month = previous.month if previous else ""
+    if previous is not None:
+        result.findings.extend(_months_not_processed(previous.month, result, memory.base))
     if previous is None and not memory.unread_base and not any(f.rule == "no_earlier_month" for f in result.findings):
         # Said every time, because the cure is cheap when it is known and invisible when it is not:
         # a later month run on a computer that never saw the earlier one starts from nothing.
@@ -193,7 +220,8 @@ def run_month(source: Path | str, settings: Settings, progress: Progress | None 
                      profile, affects=("The report uses the standard layout. In a clinic's first month the invoices unpaid "
                                        "at the start of the month come from the workbook, so the unpaid list is not "
                                        "complete."))
-    readings = read_documents(inventory, settings, cache, customer=ledger.entity, progress=progress)
+    readings = read_documents(inventory, settings, cache, customer=ledger.entity, progress=progress,
+                              month=(ledger.period_start, ledger.period_end))
     exclusions = memory.exclusions()
     _apply_corrections(readings, inventory, memory.corrections(), result)
     result.findings.extend(readings.findings)
@@ -202,7 +230,13 @@ def run_month(source: Path | str, settings: Settings, progress: Progress | None 
     result.ai_cost = (None if readings.ai_cost is None or second.ai.cost is None
                       else round(readings.ai_cost + second.ai.cost, 4))
     result.ai_notes = second.ai.failures + readings.ai_failures
-    result.documents, duplicate_findings = split_duplicates(readings.documents)
+    # A document the controller has left out takes no part in finding duplicates: it is only listed as left out. Its
+    # twin (a corrected copy added in its place) is then the one counted, and no difference in amount is raised.
+    kept, duplicate_findings = split_duplicates([document for document in readings.documents
+                                                 if document.sha not in exclusions])
+    counted = {id(document) for document in kept}
+    result.documents = [document for document in readings.documents
+                        if document.sha in exclusions or id(document) in counted]
     result.findings.extend(duplicate_findings)
     remembered = memory.load_contracts()
     as_read = _step(result, MERGE_STEP, None, _merge_contracts,
@@ -272,7 +306,9 @@ def run_month(source: Path | str, settings: Settings, progress: Progress | None 
         affects="Payroll is not checked against last month's deductions.")
     result.findings.extend(payroll)
     texts = {item.name: item.text for item in inventory.of("invoice")}
-    result.findings.extend(_step(result, "checking each invoice", [], invoice_findings, result.documents,
+    # A document left out is checked no further: what was wrong with it is what the copy counted in its place answers.
+    checked = [document for document in result.documents if document.sha not in exclusions]
+    result.findings.extend(_step(result, "checking each invoice", [], invoice_findings, checked,
                                  result.payables, profile, ledger, texts, readings.single_readings, workbook,
                                  read_alone=readings.read_alone, for_marcus=True,
                                  affects=("The checks on each invoice did not run, and the reasons for documents left out "
@@ -1002,10 +1038,12 @@ def _opening_from_last_month(ledger: Ledger, account: str, previous: Snapshot | 
     """The export does not state this account's opening balance: take last month's closing balance, and say so.
 
     Without an opening balance the account cannot be reconciled at all. Last month's close is
-    the same figure unless entries were since posted back into last month.
+    the same figure unless entries were since posted back into last month. An older close is
+    never used in its place: the month skipped in between would be missing from it.
     """
     name = account_label(ledger, account)
-    closing = previous.ledger_closing.get(account) if previous else None
+    last_month = previous is not None and next_month_key(previous.month) == result.month   # not a month skipped
+    closing = previous.ledger_closing.get(account) if last_month else None
     if closing is not None:
         ledger.opening_balances[account] = closing
         result.findings.append(Finding(
@@ -1021,7 +1059,8 @@ def _opening_from_last_month(ledger: Ledger, account: str, previous: Snapshot | 
         rule="opening_balance_missing", family="inputs", scope="month",
         identity=f"opening_balance_missing:{account}",
         title=f"The ledger export does not give the opening balance of {name}, so that account cannot be reconciled",
-        detail="No earlier month is in the tool's memory to take it from.",
+        detail=(f"The tool's memory holds no closing balance for this account from "
+                f"{month_label(ledger.period_start - dt.timedelta(days=1))} to use instead."),
         suggestion=(f"Export the ledger again with its opening balances, or add a line above the table such as "
                     f"\"Opening balances at {ledger.period_start:%B} 1: account {account} {ledger.account_names.get(account, 'Bank')} "
                     "12,345.67.\" and process the month again. From next month on, the tool takes it from this month's close."),

@@ -24,7 +24,11 @@ stop() {
   exit 1
 }
 
-here="$(cd "$(dirname "$0")" && pwd)" || stop "The tool's folder cannot be opened. Unzip the Month-end tool zip again and double-click Start month-end tool in the new folder."
+# macOS asks before Terminal may open a folder in Downloads, Desktop or Documents. If the answer was no,
+# nothing in this folder can be read: say that, not that files are missing. A real read tells (not [ -r ]).
+not_allowed="macOS is not letting Terminal open this folder: allow it in System Settings, Privacy & Security, Files and Folders, Terminal, or move the unzipped folder out of Downloads, Desktop or Documents, then double-click Start month-end tool again."
+here="$(cd "$(dirname "$0")" && pwd)" || stop "$not_allowed"
+ls "$here" >/dev/null 2>&1 || stop "$not_allowed"
 
 # The download keeps everything but this file in "Tool files"; a copy someone works on has it alongside.
 if [ -f "$here/Tool files/pyproject.toml" ]; then
@@ -76,10 +80,23 @@ if [ -z "$uv" ]; then
   stop "This copy of the tool does not come with uv, the installer it needs. Use the Month-end tool for Mac zip, which has everything in it, or install uv (https://docs.astral.sh/uv/) and start the tool again."
 fi
 
+# What uv says is kept in python-install.log, in the logs the tool keeps. If that folder cannot be
+# made or written to, it goes nowhere: a log that cannot be written must not stop uv from running.
+log="${MONTHEND_SETTINGS_FOLDER:-$HOME/Library/Application Support/MonthEndTool}/logs/python-install.log"
+mkdir -p "$(dirname "$log")" 2>/dev/null
+true 2>/dev/null >"$log" || log=/dev/null
+
+# First, that uv runs at all: security software or a company rule can stop it.
+if ! "$uv" --version >>"$log" 2>&1; then
+  stop "Something on this computer is stopping the tool's installer (uv, in Tool files) from running, often security software or a company rule. Ask IT to allow the month-end tool, and show them this message."
+fi
+
 # Python itself, then the tool's own start, which does the rest.
 python_version="$(head -n 1 "$tool/.python-version" | tr -d '[:space:]')"
-if ! "$uv" python install --no-bin --quiet "$python_version" >/dev/null 2>&1; then
-  stop "The first start needs the internet to download what the tool runs on (about 25 MB). Check that this Mac is connected and start the tool again. On a company network, IT may need to allow github.com, pypi.org and files.pythonhosted.org."
+if ! "$uv" python install --no-bin --quiet "$python_version" >>"$log" 2>&1; then
+  sent=""
+  [ "$log" != /dev/null ] && sent=" If it is connected, send $log."
+  stop "The first start needs the internet to download what the tool runs on (about 25 MB). Check that this Mac is connected and start the tool again. On a company network, IT may need to allow github.com, pypi.org and files.pythonhosted.org.$sent"
 fi
 "$uv" run --no-project --no-config --managed-python --python "$python_version" --quiet -- \
   python "$tool/monthend/launcher.py" start --uv "$uv" $install $quiet

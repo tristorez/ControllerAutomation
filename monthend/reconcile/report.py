@@ -245,6 +245,7 @@ def _bridge(payables: Payables, ledger: Ledger, profile: Profile, report_spend: 
 
     postings = {p.entry: p for p in payables.postings + payables.adjustments}
     paid_direct = {p.entry for p in payables.direct}
+    compared: set[str] = set()
     for record in payables.records:
         posting = postings.get(record.posting_entry or "")
         if posting is None:
@@ -258,11 +259,16 @@ def _bridge(payables: Payables, ledger: Ledger, profile: Profile, report_spend: 
                 lines.append(BridgeLine(kind="adjust", amount=record.spend or ZERO,
                                         label=f"{record.vendor} {record.number}: invoice on file, not yet in the ledger"))
             continue
-        difference = (record.spend or ZERO) - posting.spend
+        if posting.entry in compared:
+            continue
+        compared.add(posting.entry)
+        # An entry that books several invoices is compared once, with all of them together.
+        booked_by_it = [r for r in payables.records if r.posting_entry == posting.entry]
+        difference = sum((r.spend or ZERO for r in booked_by_it), ZERO) - posting.spend
         if difference != ZERO:
             lines.append(BridgeLine(
                 kind="adjust", amount=difference,
-                label=(f"{record.vendor} {record.number}: entered {fmt(abs(difference))} "
+                label=(f"{record.vendor} {' and '.join(r.number for r in booked_by_it)}: entered {fmt(abs(difference))} "
                        f"{'too high' if difference < 0 else 'too low'} in the ledger (entry {posting.entry})"),
             ))
     for record in payables.set_aside:

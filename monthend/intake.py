@@ -8,6 +8,7 @@ as not used, with the reason.
 
 from __future__ import annotations
 
+import json
 import posixpath
 import re
 import tempfile
@@ -35,6 +36,8 @@ KIND_LABELS = {
 
 STATEMENT_IN_OFFICE = "This looks like a bank statement saved as a Word or Excel file"
 _SYSTEM_NAMES = {".ds_store", "thumbs.db", "desktop.ini"}
+# In the tool's copy of a month given as a zip (see ``unzip_safely``): what the zip held that could not be taken out.
+NOT_TAKEN_OUT = ".not-taken-out.json"
 # How a spreadsheet that cannot be opened at all is noted, so the run can name it if no ledger export is found.
 SPREADSHEET_UNOPENED = "This spreadsheet could not be opened"
 _SPREADSHEETS = {".xlsx", ".xlsm"}
@@ -87,14 +90,18 @@ def is_system_file(relative: PurePosixPath) -> bool:
 
 
 def unzip_safely(archive: Path, destination: Path, refused: list[tuple[str, str]] | None = None,
-                 leave_out: str = "") -> Path:
+                 leave_out: str = "", keep_record: bool = False) -> Path:
     """Extract a zip, refusing any entry that would land outside the destination folder.
 
     A file in it that cannot be taken out (protected with a password, damaged, or named in a way
-    this computer does not allow) is skipped, and named with the reason in ``refused``, so one
-    such file never stops the month. A zip that cannot be opened at all raises. ``leave_out``: the
-    name of one file in it not to take out (a file being replaced, see ``service.add_files``).
+    this computer does not allow, or not written for want of room) is skipped, and named with the
+    reason in ``refused``, so one such file never stops the month. A zip that cannot be opened at
+    all raises. ``leave_out``: the name of one file in it not to take out (a file being replaced,
+    see ``service.add_files``). ``keep_record``: also write down in ``destination`` what was not
+    taken out, and why (``NOT_TAKEN_OUT``), for a copy that is read as a folder from then on: it
+    says so each time it is read (``take_inventory``), as the zip itself does.
     """
+    skipped: list[tuple[str, str]] = []
     destination.mkdir(parents=True, exist_ok=True)
     root = destination.resolve()
     with zipfile.ZipFile(archive) as bundle:
@@ -105,8 +112,7 @@ def unzip_safely(archive: Path, destination: Path, refused: list[tuple[str, str]
             if is_system_file(relative) or (leave_out and posixpath.normpath(str(relative)) == leave_out):
                 continue
             if member.flag_bits & 0x1:
-                if refused is not None:
-                    refused.append((str(relative), "it is protected with a password"))
+                skipped.append((str(relative), "it is protected with a password"))
                 continue
             try:
                 target = (destination / Path(*relative.parts)).resolve()
@@ -116,9 +122,27 @@ def unzip_safely(archive: Path, destination: Path, refused: list[tuple[str, str]
                 with bundle.open(member) as source, open(target, "wb") as sink:
                     sink.write(source.read())
             except (OSError, RuntimeError, ValueError, zipfile.BadZipFile, EOFError) as error:
-                if refused is not None:
-                    refused.append((str(relative), f"it could not be taken out ({_short(error)})"))
+                skipped.append((str(relative), f"it could not be taken out ({_short(error)})"))
+    if refused is not None:
+        refused.extend(skipped)
+    if keep_record:
+        (destination / NOT_TAKEN_OUT).write_text(json.dumps(skipped, indent=1), encoding="utf-8")
     return destination
+
+
+def _not_taken_out(folder: Path) -> list[Item]:
+    """For the tool's copy of a month given as a zip: what the zip held that could not be taken out (see
+    ``unzip_safely``), listed as not used, as the zip's own first run lists it."""
+    path = folder / NOT_TAKEN_OUT
+    try:
+        refused = [(str(name), str(why)) for name, why in json.loads(path.read_text(encoding="utf-8"))]
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, TypeError) as error:     # there, but not readable: said, so nothing is missed in silence
+        return [Item(path=path, name=NOT_TAKEN_OUT, sha="", kind="other",
+                     note=f"Not read ({_short(error)}): it lists the files the month's zip could not give, so they are "
+                          "not named here. Add the month's files again to see them.")]
+    return _not_unpacked(path, "", refused)
 
 
 def _not_unpacked(archive: Path, name: str, refused: list[tuple[str, str]]) -> list[Item]:
@@ -163,9 +187,12 @@ def take_inventory(source: Path, cache: ReadingCache, staging: Path | None = Non
 
     inventory = Inventory(source=source)
     inventory.items.extend(_not_unpacked(archive, "", refused))     # the month's own zip: named as its files are
+    inventory.items.extend(_not_taken_out(source))                   # the tool's copy of one: the same, as recorded
     files = sorted(p for p in source.rglob("*") if p.is_file())
     for index, path in enumerate(files, 1):
         relative = PurePosixPath(path.relative_to(source).as_posix())
+        if relative == PurePosixPath(NOT_TAKEN_OUT):
+            continue
         if is_system_file(relative):
             inventory.skipped.append(str(relative))
             continue

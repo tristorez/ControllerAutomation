@@ -39,7 +39,7 @@ import streamlit as st
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # so `monthend` is found however this is started
 
 from monthend import __version__, currency, launcher, service  # noqa: E402
-from monthend.dates import day_text, key_label, month_key, next_month_key  # noqa: E402
+from monthend.dates import day_text, key_label, month_key, next_month_key, tidy  # noqa: E402
 from monthend.fixes import Fix, file_to_replace, fix_for, holds_several  # noqa: E402
 from monthend.intake import KIND_LABELS, is_system_file  # noqa: E402
 from monthend.models import ACCEPTED, TO_LOOK_AT, WAITING, SourceRef, status_label  # noqa: E402
@@ -311,7 +311,7 @@ def update_month(result: MonthResult, done: str, recorded: bool = True) -> None:
     saved = "Your change is saved, but " if recorded else ""
     try:
         with st.spinner("Updating the month..."):
-            _, written = service.rerun(settings(), result)
+            _, written = _in_the_open(lambda: service.rerun(settings(), result))
         notify(done)
         if "errors" in written:
             problems = written["errors"].read_text(encoding="utf-8").replace("\n", " ")
@@ -330,6 +330,25 @@ def update_month(result: MonthResult, done: str, recorded: bool = True) -> None:
     st.rerun()
 
 
+def _in_the_open(work):
+    """Do ``work`` (processing a month again) in a thread named as the month's runs are, and wait for it: so every other
+    page, in this tab or another, knows a month is being processed while it is (``processing``)."""
+    outcome: dict = {}
+
+    def run() -> None:
+        try:
+            outcome["value"] = work()
+        except BaseException as error:        # handed back to the page, which says what happened
+            outcome["error"] = error
+
+    worker = threading.Thread(target=run, name="month-end-run:update", daemon=True)
+    worker.start()
+    worker.join()
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["value"]
+
+
 def files_gone(result: MonthResult) -> bool:
     """True when the files a month was processed from are no longer on this computer (so it cannot be run again)."""
     return not service.where_now(settings(), result.source).exists()
@@ -345,6 +364,19 @@ def hold_focus(list_name: str, identity: str, position: int | None = None) -> No
 
 # Under a control that changes the month, while the month's files are missing.
 FILES_MISSING = ":orange[:material/warning:] Not while the month's files are missing: add them again first."
+# Under a control that processes a month again, while a month is being processed.
+PROCESSING = ":orange[:material/hourglass_top:] Wait until the month has finished processing."
+
+
+def processing() -> bool:
+    """True while a month is being processed (``month_being_processed``), and then a line saying to wait, where it is
+    called: beside a control that processes the month again, which is off until the run has finished. Two runs at once
+    would each write the month, and the one that finished last would undo the other's change. Any month's run holds
+    every month's controls: the simplest rule that is always safe."""
+    if not month_being_processed():
+        return False
+    st.caption(PROCESSING)
+    return True
 
 
 def exclusion_controls(result: MonthResult, file: str, key: str, focus: tuple[str, str]) -> None:
@@ -357,7 +389,8 @@ def exclusion_controls(result: MonthResult, file: str, key: str, focus: tuple[st
     if file in excluded:
         st.warning(f"{md(document_name(file))} is left out of the month. Reason: {md(excluded[file])}",
                    icon=":material/block:")
-        if st.button("Put it back", key=f"include-{key}", icon=":material/undo:", disabled=gone) and saved(
+        busy = processing()
+        if st.button("Put it back", key=f"include-{key}", icon=":material/undo:", disabled=gone or busy) and saved(
                 lambda: service.include_document(settings(), result, file, user=user())):
             hold_focus(*focus)
             update_month(result, "The document is back in the month.")
@@ -370,9 +403,10 @@ def exclusion_controls(result: MonthResult, file: str, key: str, focus: tuple[st
         if gone:
             st.caption(FILES_MISSING)
             return
+        busy = processing()
         with st.form(f"exclude-{key}"):
             reason = st.text_input("Reason *", placeholder="e.g. The vendor sent this invoice twice.")
-            if st.form_submit_button("Leave it out and update the month") and saved(
+            if st.form_submit_button("Leave it out and update the month", disabled=busy) and saved(
                     lambda: service.exclude_document(settings(), result, file, reason, user=user())):
                 hold_focus(*focus)
                 update_month(result, "The document has been left out.")
@@ -405,8 +439,9 @@ def correction_controls(result: MonthResult, file: str, key: str, focus: tuple[s
     if corrected is not None:
         st.info(f"**Your figures are used for this invoice,** not the tool's reading. Reason: {md(corrected.note)}",
                 icon=":material/edit_note:")
+        busy = processing()
         if st.button("Go back to the tool's reading", key=f"uncorrect-{key}", icon=":material/undo:",
-                     disabled=gone) and saved(lambda: service.undo_correction(settings(), result, file, user=user())):
+                     disabled=gone or busy) and saved(lambda: service.undo_correction(settings(), result, file, user=user())):
             hold_focus(*focus)
             update_month(result, "The tool's own reading is used again.")
         return
@@ -421,6 +456,7 @@ def correction_controls(result: MonthResult, file: str, key: str, focus: tuple[s
             "vendor": document.vendor, "number": document.number, "date": f"{document.date:%Y-%m-%d}" if document.date else "",
             "subtotal": amount_text(document.subtotal), "tax": amount_text(document.recoverable_tax),
             "other": amount_text(document.other_tax or None), "total": amount_text(document.total)}
+        busy = processing()
         with st.form(f"correct-{key}"):
             left, right = st.columns(2)
             vendor = left.text_input("Vendor", value=start.get("vendor", ""))
@@ -432,7 +468,7 @@ def correction_controls(result: MonthResult, file: str, key: str, focus: tuple[s
             total = left.text_input("Total", value=start.get("total", ""))
             reason = st.text_input("Reason (prints on the report) *",
                                    placeholder="e.g. The total is under a sticky note; these are the figures on the paper.")
-            if st.form_submit_button("Use these figures and update the month") and saved(
+            if st.form_submit_button("Use these figures and update the month", disabled=busy) and saved(
                     lambda: service.correct_document(settings(), result, file, service.check_figures(
                         subtotal, tax, other, total, date=date, number=number, vendor=vendor,
                         need_vendor=document is None), reason, user=user()), what="Your figures"):
@@ -447,10 +483,11 @@ def contract_controls(result: MonthResult, contract, key: str, focus: tuple[str,
     record = service.contract_price_record(settings(), result, contract.vendor)
     if record is not None:
         st.info(f"**You record this contract's price as {fmt(Decimal(record.figures['amount']))} a month from "
-                f"{dt.date.fromisoformat(record.figures['effective']):%b %d, %Y}.** Reason: {md(record.note)} It shows "
+                f"{day_text(dt.date.fromisoformat(record.figures['effective']))}.** Reason: {md(record.note)} It shows "
                 "beside the price read from the contract, on the report and in the workbook, and changes no figure.",
                 icon=":material/edit_note:")
-        if st.button("Take the record back", key=f"unprice-{key}", icon=":material/undo:", disabled=gone) and saved(
+        busy = processing()
+        if st.button("Take the record back", key=f"unprice-{key}", icon=":material/undo:", disabled=gone or busy) and saved(
                 lambda: service.take_back_contract_price(settings(), result, contract.vendor, user=user())):
             hold_focus(*focus)
             update_month(result, "Your record of the price is taken back.")
@@ -466,6 +503,7 @@ def contract_controls(result: MonthResult, contract, key: str, focus: tuple[str,
                 st.caption(FILES_MISSING)
             else:
                 in_force = contract.rate_for(result.period_start) if result.period_start else None
+                busy = processing()
                 with st.form(f"price-{key}"):
                     left, right = st.columns(2)
                     amount = left.text_input("Monthly price, before tax",
@@ -474,7 +512,7 @@ def contract_controls(result: MonthResult, contract, key: str, focus: tuple[str,
                                                  value=f"{in_force.effective:%Y-%m-%d}" if in_force else "")
                     reason = st.text_input("Reason (prints on the report)",
                                            placeholder="e.g. Page 2 of the signed agreement says 1,280.00, not 1,820.00.")
-                    if st.form_submit_button("Record this price and update the month") and saved(
+                    if st.form_submit_button("Record this price and update the month", disabled=busy) and saved(
                             lambda: service.record_contract_price(settings(), result, contract.vendor, amount, effective,
                                                                   reason, user=user()), what="Your price"):
                         hold_focus(*focus)
@@ -494,7 +532,7 @@ def downloads(result: MonthResult, key: str, primary: bool = False) -> None:
         problem = problems.get(name)
         if problem:
             made = problem.get("made", "")
-            kept = (f"The download is the copy made {dt.datetime.fromisoformat(made):%b %d at %H:%M}, before your "
+            kept = (f"The download is the copy made {tidy(f'{dt.datetime.fromisoformat(made):%b %d at %H:%M}')}, before your "
                     "latest changes." if made and copies[name] else "There is no copy to "
                     "download.")
             st.error(f"**{label} could not be brought up to date.** {md(problem['problem'].rstrip('.'))}. {kept} This is a fault in "
@@ -505,7 +543,9 @@ def downloads(result: MonthResult, key: str, primary: bool = False) -> None:
     if workbook and not report and "report" not in problems:
         # Processed before the report became an Excel sheet: its old PDF is not offered in its place.
         st.caption("This month was processed before the report became an Excel sheet. Process it again to make it.")
-        if st.button("Make the report", key=f"remake-{key}", icon=":material/refresh:", disabled=files_gone(result)):
+        busy = processing()
+        if st.button("Make the report", key=f"remake-{key}", icon=":material/refresh:",
+                     disabled=files_gone(result) or busy):
             update_month(result, "The month's report has been made.", recorded=False)
     left, right = st.columns(2)
     if report:
@@ -603,7 +643,9 @@ def stale_warning(result: MonthResult, key: str) -> None:
         with st.container(border=True, horizontal=True, vertical_alignment="center"):
             st.markdown(":orange[:material/warning:] **An earlier month has changed since this one was processed**, so "
                         "what it carried forward may be out of date.", width="stretch")
-            if st.button("Update this month", key=f"stale-{key}", icon=":material/refresh:", disabled=files_gone(result)):
+            busy = processing()
+            if st.button("Update this month", key=f"stale-{key}", icon=":material/refresh:",
+                         disabled=files_gone(result) or busy):
                 update_month(result, "The month has been brought up to date.", recorded=False)
 
 
@@ -677,8 +719,9 @@ def run_page() -> None:
                 found, runnable = read_back(names, sheets, remembered)
                 if len(names) < MOST_FILES:      # past that it is not a month's files, and nothing is read
                     missing_pages_notice(pdfs)
+                busy = processing()
                 if st.button(f"Process {found.label}" if found else "Process the files", type="primary",
-                             icon=":material/play_arrow:", disabled=not runnable, key="run-month"):
+                             icon=":material/play_arrow:", disabled=not runnable or busy, key="run-month"):
                     start(config, source, uploads)
                 if runnable:
                     st.caption("The first time a month's files are processed, every document is read: allow a minute "
@@ -725,10 +768,11 @@ def already_here(config, primary: bool) -> None:
         else:
             st.markdown("**These months' files are already here,** in the tool's folder. Start with the earliest: each "
                         "month carries forward to the next.")
+        busy = processing()
         for index, (folder, found) in enumerate(folders):
             with st.container(horizontal=True, vertical_alignment="center"):
                 if st.button(f"Process {found.label}" if found else f"Process {md(folder.name)}",
-                             key=f"starter-{folder.name}", icon=":material/play_arrow:",
+                             key=f"starter-{folder.name}", icon=":material/play_arrow:", disabled=busy,
                              type="primary" if primary and index == 0 else "secondary"):
                     start(config, folder, [])
                 if len(folders) > 1:
@@ -1264,13 +1308,17 @@ def fix_controls(result: MonthResult, finding) -> bool:
         return False
     names = {row.name for row in result.inventory}
     replaces = file_to_replace(finding, fix, result.ledger_file, names)
+    shared, leave_out = "", ""
     if fix.kind == "replace" and replaces and holds_several(
             replaces, [d.file for d in result.documents + result.failed_documents]):
-        # Put in place of whole, the file would take its other invoices out of the month with it.
-        st.caption(f"{md(PurePosixPath(replaces).name)} holds other invoices too, so it is not replaced whole: enter "
-                   "this invoice's figures from the corrected copy below instead.")
-        return False
-    if fix.kind == "replace" and not replaces:          # its document is not among the month's files: add one
+        # Put in place of whole, the file would take its other invoices out of the month with it: the new copy is
+        # added, and only this invoice is left out. One the tool could not read cannot be left out on its own.
+        shared, leave_out, replaces = replaces, finding_document(result, finding) or "", ""
+        if not leave_out:
+            st.caption(f"{md(PurePosixPath(shared).name)} holds other invoices too, so it is not replaced whole: enter "
+                       "this invoice's figures from the corrected copy below instead.")
+            return False
+    if fix.kind == "replace" and not replaces and not leave_out:   # its document is not among the month's files
         fix = Fix("add", fix.label.replace("Replace with", "Add"), fix.what)
     st.markdown(f"**{fix.label}**")
     if fix.kind == "ledger":
@@ -1278,10 +1326,13 @@ def fix_controls(result: MonthResult, finding) -> bool:
                    f"It takes the place of {md(replaces)}.")
     elif replaces:
         st.caption(f"It takes the place of {md(replaces)} in {result.month_label}'s files.")
+    elif leave_out:
+        st.caption(f"It takes the place of {md(document_name(leave_out))}, which is left out of the month with your "
+                   f"explanation as the reason: {md(PurePosixPath(shared).name)} holds other invoices too, and they stay.")
     else:
         st.caption(f"It is added to {result.month_label}'s files.")
     add_and_process(result, key=f"fix-{slug(finding.identity)}", replaces=replaces, many=fix.kind == "add",
-                    button=fix.label, explain=True)
+                    button=fix.label, explain=True, leave_out=leave_out)
     st.caption("The month is processed again in seconds, and your explanations are kept. So are the files as they "
                "were, so this can be undone on the Add files page.")
     return True
@@ -1311,8 +1362,9 @@ def month_files(result: MonthResult | None) -> None:
                 st.caption(f"{change.at}, {md(change.by)}: " + (f"{md(change.replaced)} replaced by {md(added)}."
                                                                 if change.replaced else f"{md(added)} added."))
             earlier = service.earlier_files(settings(), result)
+            busy = earlier is not None and processing()
             if earlier is not None and st.button("Undo the last of these", key="undo-file-change",
-                                                 icon=":material/undo:"):
+                                                 icon=":material/undo:", disabled=busy):
                 last = result.changes[-1]
                 what = (f"Back to {last.replaced} in place of {', '.join(last.added)}" if last.replaced else
                         f"Back to the files before {', '.join(last.added)} was added")
@@ -1324,11 +1376,14 @@ def month_files(result: MonthResult | None) -> None:
                     process_files(result, run_id, what)
 
 
-def add_and_process(result: MonthResult, key: str, replaces: str, many: bool, button: str, explain: bool = False) -> None:
+def add_and_process(result: MonthResult, key: str, replaces: str, many: bool, button: str, explain: bool = False,
+                    leave_out: str = "") -> None:
     """Choose the file or files, then process the month again with them: in place of ``replaces``, if it is set.
 
     ``explain``: ask for the controller's explanation, which is required, and keep it with the change (the workbook's
     Run notes print it). Fixing an exception asks for one; adding a file on the Add files page does not.
+    ``leave_out``: one invoice of a file that holds several ("file#p3"), left out of the month in the same step, with
+    the explanation as its reason, so the new copy takes its place and the file's other invoices stay.
     """
     gone = files_gone(result)
     fresh = st.session_state.get("files-added", 0)            # a new count after each addition empties the chooser
@@ -1340,8 +1395,9 @@ def add_and_process(result: MonthResult, key: str, replaces: str, many: bool, bu
         "website.")) if explain else ""
     if gone:
         st.caption(FILES_MISSING)
+    busy = processing()
     if not st.button(button, key=f"{key}-go", type="primary", icon=":material/upload_file:",
-                     disabled=gone or not picked):
+                     disabled=gone or busy or not picked):
         return
     if explain and not note.strip():
         st.error("Write an explanation first. It is kept with the file, in the workbook's Run notes.",
@@ -1357,9 +1413,13 @@ def add_and_process(result: MonthResult, key: str, replaces: str, many: bool, bu
         gone_now = isinstance(error, FileNotFoundError) and error.errno is None
         st.error(str(error) if gone_now else cannot_copy(error), icon=":material/error:")
         return
+    if leave_out and not saved(lambda: service.exclude_document(settings(), result, leave_out, note, user=user()),
+                               icon=":material/error:"):
+        return
     names = ", ".join(item.name for item in picked)
+    instead = document_name(leave_out) if leave_out else replaces
     process_files(result, service.start_run(settings(), source, run_id=run_id),
-                  f"{names} in place of {replaces}" if replaces else f"Added {names}")
+                  f"{names} in place of {instead}" if instead else f"Added {names}")
 
 
 def process_files(result: MonthResult, run_id: str, what: str) -> None:
@@ -1422,7 +1482,7 @@ def one_at_a_time(result: MonthResult, exceptions: list):
             if finding.suggestion:
                 st.info(md(finding.suggestion), title="Suggested step", icon=":material/lightbulb:")
             if finding.entry:
-                st.markdown(f"**Suggested entry**, dated {finding.entry.date:%b %d, %Y}: {md(finding.entry.memo)}")
+                st.markdown(f"**Suggested entry**, dated {day_text(finding.entry.date)}: {md(finding.entry.memo)}")
                 st.dataframe([{"Account": name, "Debit": number(debit) or None, "Credit": number(credit) or None}
                               for name, debit, credit in finding.entry.lines], hide_index=True, placeholder="",
                              column_config={"Debit": money_column("Debit"), "Credit": money_column("Credit")})
@@ -1476,7 +1536,9 @@ def decide(result: MonthResult, finding, exceptions: list, index: int, status: s
         st.caption(what_it_does(finding, status))
         if gone:
             st.caption(":orange[:material/warning:] Saving is off until the month's files are added again.")
-        if st.form_submit_button("Mark as waiting on someone" if waiting else "Accept as is", type="primary", disabled=gone,
+        busy = processing()
+        if st.form_submit_button("Mark as waiting on someone" if waiting else "Accept as is", type="primary",
+                                 disabled=gone or busy,
                                  icon=CHOICE_ICON[WAIT if waiting else ACCEPT], key=f"save-{status.lower()}"):
             if not saved(lambda: service.save_review(settings(), result, finding.identity, status, note, user=user()),
                          what="Your decision", icon=":material/error:"):
@@ -1683,8 +1745,9 @@ def review_page() -> None:
                   "exceptions", "Work through them", "fix-exceptions")
             check(not stale, "The month is up to date.",
                   "An earlier month has changed since this one was processed, so it needs updating.")
+            busy = stale and processing()
             if stale and st.button("Update this month", key="stale-review", icon=":material/refresh:",
-                                   disabled=files_gone(result)):
+                                   disabled=files_gone(result) or busy):
                 update_month(result, "The month has been brought up to date.", recorded=False)
     with right:
         st.markdown("**Download**")
@@ -1708,7 +1771,7 @@ def review_page() -> None:
             ai = f"AI readings: {result.ai_calls} new{cost}; {result.ai_from_saved} reused from saved readings."
         elif once:
             ai = f"No AI reading: {plural(once, 'scan or photo', 'scans and photos')} read once, on this computer."
-        st.markdown(f"Processed {result.run_at:%b %d, %Y at %H:%M}, in {result.seconds} seconds, {built_on}. {ai}")
+        st.markdown(f"Processed {day_text(result.run_at)} at {result.run_at:%H:%M}, in {result.seconds} seconds, {built_on}. {ai}")
         for note in result.ai_notes:
             st.caption(md(note))
         kinds = Counter(row.kind for row in result.inventory)
@@ -1757,7 +1820,8 @@ def report_sheet(result: MonthResult) -> None:
         contracts = report.contract_rows
         st.dataframe(
             [{"Contract vendor": row.vendor, "Monthly amount per contract": money_text(row.contract_amount),
-              "Invoiced this month": money_text(row.invoiced), "Above / (below) contract": money_text(row.variance),
+              "Invoiced this month": money_text(row.invoiced),
+              "Above / (below) contract": sheet.NOT_CHECKED if row.flag == "not_checked" else money_text(row.variance),
               "Paid this month (including HST)": money_text(row.paid),
               "Source (file and page, or GL entry)": sheet.sources(row.sources, row.contract_file),
               "Note": sheet.contract_note(row, report)} for row in contracts],
@@ -1835,10 +1899,10 @@ def bank_page() -> None:
 
             st.markdown("**Proof**")
             proof = [("Balance per ledger", account.ledger_closing)]
-            proof += [(f"On the bank, not in the ledger: {line.description} ({line.date:%b %d})", line.amount)
+            proof += [(f"On the bank, not in the ledger: {line.description} ({tidy(f'{line.date:%b %d}')})", line.amount)
                       for line in account.open_bank]
             proof += [("Adjusted ledger balance", account.adjusted_ledger), ("Balance per bank statement", account.bank_closing)]
-            proof += [(f"In the ledger, not on the bank: {line.entry} {line.payee} ({line.date:%b %d})", line.amount)
+            proof += [(f"In the ledger, not on the bank: {line.entry} {line.payee} ({tidy(f'{line.date:%b %d}')})", line.amount)
                       for line in account.open_ledger]
             proof += [("Adjusted bank balance", account.adjusted_bank), ("Difference", account.difference)]
             st.dataframe([{"Line": label, "Amount": number(amount)} for label, amount in proof], hide_index=True,
@@ -1944,11 +2008,12 @@ def invoices_page() -> None:
         facts = []
         if record.posting_entry:
             facts.append(f"Entered in the ledger as {record.posting_entry}"
-                         + (f" on {record.posting_date:%b %d}" if record.posting_date else "") + ".")
+                         + (f" on {tidy(f'{record.posting_date:%b %d}')}" if record.posting_date else "") + ".")
         for payment in record.payments:
             when = payment.bank_date or payment.ledger_date
             facts.append(f"Paid {fmt(payment.amount)} by {payment.payment_entry}"
-                         + (f", on the bank {when:%b %d}" if payment.bank_date else f", ledger date {when:%b %d}" if when else "") + ".")
+                         + (f", on the bank {tidy(f'{when:%b %d}')}" if payment.bank_date else
+                            f", ledger date {tidy(f'{when:%b %d}')}" if when else "") + ".")
         if record.is_contract and record.contract_amount is not None:
             facts.append(f"Contract price in force: {fmt(record.contract_amount)}"
                          + (f"; difference {fmt(record.contract_variance)}." if record.contract_variance else "; no difference."))
@@ -2008,7 +2073,7 @@ def contracts_page() -> None:
             if chosen.covers:
                 st.markdown(f"**Covers:** {md(chosen.covers)}")
             for term in chosen.terms:
-                st.markdown(f"- {md(term.label)}: {fmt(term.amount)} a month from {term.effective:%b %d, %Y}")
+                st.markdown(f"- {md(term.label)}: {fmt(term.amount)} a month from {day_text(term.effective)}")
             if chosen.reading_note:
                 st.caption(md(chosen.reading_note))
             contract_controls(result, chosen, key=f"contract-{slug(chosen.vendor)}", focus=("contract", chosen.vendor))

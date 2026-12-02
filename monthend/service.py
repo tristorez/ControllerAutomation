@@ -638,7 +638,8 @@ def add_files(settings: Settings, result: MonthResult, chosen: list[tuple[str, b
     recorded with who made it, when, and the controller's explanation (``note``) when she gave one; the
     workbook's Run notes tab prints it. Nothing is deleted.
     A file that is already in the month, byte for byte, is refused rather than counted twice. Every
-    refusal comes before anything is made.
+    refusal comes before anything is made. A month given as a zip is copied as a folder, which keeps a record of what
+    the zip could not give (protected with a password, say), so every later run still says so.
     """
     source = where_now(settings, result.source)
     if not source.exists():
@@ -670,7 +671,7 @@ def add_files(settings: Settings, result: MonthResult, chosen: list[tuple[str, b
             shutil.copytree(source, root, ignore=lambda where, names: [
                 name for name in names if left_out is not None and (Path(where) / name).resolve() == left_out])
         else:       # the file being replaced is simply not taken out: nothing is deleted, here or anywhere else
-            root = unzip_safely(source, inputs / source.stem, leave_out=replaces)
+            root = unzip_safely(source, inputs / source.stem, leave_out=replaces, keep_record=True)
         added = []
         for name, data in chosen:
             target = _put_new(root / ADDED_FOLDER / (PurePosixPath(name.replace("\\", "/")).name or "file"), data)

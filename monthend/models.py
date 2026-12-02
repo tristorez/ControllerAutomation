@@ -343,7 +343,7 @@ MatchKind = Literal[
     "group",          # one line on one side equals several on the other
     "carry_in",       # settles an item carried in from an earlier month
     "gap_total",      # ledger entry inside a missing statement page, proven in total only
-    "reversal",       # a bank line and the bank's own reversal of it: nothing to book
+    "reversal",       # two items that undo each other, both bank lines or both ledger entries: nothing to book
 ]
 
 

@@ -32,11 +32,14 @@ def _safe(year: int, month: int, day: int) -> dt.date | None:
         return None
 
 
-def parse_date(value, default_year: int | None = None, near: dt.date | None = None) -> dt.date | None:
+def parse_date(value, default_year: int | None = None, near: dt.date | None = None,
+               order: str | None = None) -> dt.date | None:
     """Read a date from a cell or a piece of text.
 
-    ``default_year`` fills in a missing year ("Sep 01" on a statement). ``near`` settles an
-    ambiguous all-number date such as 03/10/2026: the reading closer to ``near`` wins.
+    ``default_year`` fills in a missing year ("Sep 01" on a statement). ``order`` says how an
+    all-number date such as 03/10/2026 is written, when the file it comes from has settled it:
+    "dmy" (day first) or "mdy" (month first). Without it, ``near`` settles one that could be
+    either: the reading closer to ``near`` wins.
     """
     if value is None:
         return None
@@ -69,6 +72,10 @@ def parse_date(value, default_year: int | None = None, near: dt.date | None = No
         if year < 100:
             year += 2000
         month_first, day_first = _safe(year, a, b), _safe(year, b, a)
+        if order == "dmy":
+            return day_first
+        if order == "mdy":
+            return month_first
         candidates = [d for d in (month_first, day_first) if d]
         if not candidates:
             return None

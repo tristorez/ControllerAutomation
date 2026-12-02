@@ -83,5 +83,5 @@ def file_to_replace(finding: Finding, fix: Fix, ledger_file: str, names: set[str
 def holds_several(file: str, documents) -> bool:
     """True when the month reads more than one invoice from ``file`` (among ``documents``, the later ones are named
     "file#p<page>"). A corrected invoice put in place of such a file would take the others out of the month with it,
-    so the app does not offer it: the invoice's figures are entered from the corrected copy instead."""
+    so the corrected copy is added and only the invoice it corrects is left out, with the controller's explanation."""
     return any(name.startswith(f"{file}#p") for name in documents)

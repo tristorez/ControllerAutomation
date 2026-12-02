@@ -36,10 +36,41 @@ _OWN_NUMBER = re.compile(
 )
 
 
-def _number(text: str) -> str | None:
-    """The document's number: under an invoice's own label if it has one, else under a reference or document label."""
-    found = _OWN_NUMBER.search(text) or _NUMBER.search(text)
-    return found.group(1).upper() if found else None
+def _number(rows: list[list[Word]]) -> str | None:
+    """The document's number: under an invoice's own label if it has one, else under a reference or document label.
+
+    A number printed in groups ('Invoice No. 2026 0042') is read whole, as printed: the groups of
+    digits that follow it on its row a word's space apart, up to the first that is not digits.
+    Read as '2026' alone, two of one vendor's invoices would look like the same one billed twice.
+    """
+    texts = [row_text(row) for row in rows]
+    everything = "\n".join(texts)
+    found = _OWN_NUMBER.search(everything) or _NUMBER.search(everything)
+    if not found:
+        return None
+    number = found.group(1).upper()
+    if not number.isdigit():
+        return number
+    start = 0
+    for row, text in zip(rows, texts):
+        if start <= found.start(1) < start + len(text):
+            # The word the number ends on, then the words after it on the row.
+            offset = start
+            for index, word in enumerate(row):
+                if offset + len(word.text) == found.end(1):
+                    previous = word
+                    for after in row[index + 1:]:
+                        if not after.text.isdigit() or after.x0 - previous.x1 > max(after.height, previous.height):
+                            break
+                        number += " " + after.text
+                        previous = after
+                    break
+                offset += len(word.text) + 1
+            break
+        start += len(text) + 1
+    return number
+
+
 _TAX_NUMBER = re.compile(r"\b(\d{5})\s?(\d{4})\s?R\s?T\s?([0-9O]{4})\b", re.IGNORECASE)
 _BILL_TO = re.compile(r"\b(bill(?:ed)?\s+to|invoice\s+to|sold\s+to|customer|service\s+address|client|factur[ée]r?\s+[àa])(?=\W|$)", re.IGNORECASE)
 
@@ -74,7 +105,7 @@ def split_invoices(pages: list[Page]) -> list[list[Page]]:
     number, totalled = None, False
     for page in pages:
         texts = [row_text(row) for row in page.rows()]
-        here = _number("\n".join(texts))
+        here = _number(page.rows())
         if groups and here and number and here != number and totalled:
             groups.append([page])
             number, totalled = here, False
@@ -87,11 +118,14 @@ def split_invoices(pages: list[Page]) -> list[list[Page]]:
     return groups or [pages]
 
 
-def read_invoice(pages: list[Page], file: str, reader: str, sha: str = "", home: str = currency.DEFAULT) -> InvoiceDoc:
+def read_invoice(pages: list[Page], file: str, reader: str, sha: str = "", home: str = currency.DEFAULT,
+                 month: tuple[dt.date, dt.date] | None = None) -> InvoiceDoc:
     """Read one document. Whatever could not be read is listed in ``problems``.
 
     ``home`` is the clinic's own currency (the Default currency setting): the one a document
-    is in when it does not say, and the one a bare "$" is when it is a dollar.
+    is in when it does not say, and the one a bare "$" is when it is a dollar. ``month`` is the
+    first and last day of the ledger's month: it settles a date such as 03/09/2026 only when
+    nothing on the invoice itself says which way round its dates are written.
     """
     doc = InvoiceDoc(file=file, sha=sha, reader=reader, pages=len(pages), currency=currency.clean(home))
     rows: list[list[Word]] = [row for page in pages for row in page.rows()]
@@ -105,14 +139,17 @@ def read_invoice(pages: list[Page], file: str, reader: str, sha: str = "", home:
         return doc
     doc.vendor = _vendor(rows)
     doc.currency, doc.currency_note = currency.from_text(texts, home)
-    if number := _number(everything):
+    if number := _number(rows):
         doc.number = number.rstrip("-/")
     if m := _TAX_NUMBER.search(everything):
         doc.vendor_tax_number = f"{m.group(1)} {m.group(2)} RT{m.group(3).upper().replace('O', '0')}"
-    doc.date = _labelled_date(texts, r"invoice date|billing date|bill date|date of issue|issue date|date issued")
-    if doc.date is None:
-        doc.date = _labelled_date(texts, r"(?<!due )(?<!pay by )\bdate")
-    doc.due_date = _labelled_date(texts, r"due date|pay by|payment due|\bdue\b", near=doc.date)
+    order = _date_order(texts)
+    if order is None and month is not None:
+        order = _order_by_month(texts, month)
+        if order is not None:
+            doc.computed.append("invoice date (day and month order taken from the ledger's month)")
+    doc.date = _invoice_date(texts, order)
+    doc.due_date = _labelled_date(texts, r"due date|pay by|payment due|\bdue\b", near=doc.date, order=order)
     doc.bill_to = _bill_to(pages)
     if m := re.search(r"previous balance:?\s*(nil|none|\$?\s*[\d,]+\.\d{2})", everything, re.IGNORECASE):
         doc.previous_balance = ZERO if m.group(1).lower() in {"nil", "none"} else parse_money(m.group(1))
@@ -169,14 +206,54 @@ def _vendor(rows: list[list[Word]]) -> str:
     return ""
 
 
-def _labelled_date(texts: list[str], label_pattern: str, near: dt.date | None = None) -> dt.date | None:
+def _labelled_date(texts: list[str], label_pattern: str, near: dt.date | None = None,
+                   order: str | None = None) -> dt.date | None:
     pattern = re.compile(rf"(?:{label_pattern})\s*:?\s*(.{{0,40}})", re.IGNORECASE)
     for text in texts:
         for m in pattern.finditer(text):
-            date = parse_date(m.group(1), near=near)
+            date = parse_date(m.group(1), near=near, order=order)
             if date:
                 return date
     return None
+
+
+_INVOICE_DATE = r"invoice date|billing date|bill date|date of issue|issue date|date issued"
+_ANY_DATE = r"(?<!due )(?<!pay by )\bdate"
+_NUMBER_DATE = re.compile(r"\b(\d{1,2})[/.](\d{1,2})[/.](\d{2,4})\b")     # 03/09/2026
+
+
+def _invoice_date(texts: list[str], order: str | None = None) -> dt.date | None:
+    return _labelled_date(texts, _INVOICE_DATE, order=order) or _labelled_date(texts, _ANY_DATE, order=order)
+
+
+def _date_order(texts: list[str]) -> str | None:
+    """How the invoice writes its all-number dates, if any of them says: "dmy" when one has a first part over 12
+    (15/09/2026: the invoice date, the due date, a service date), "mdy" when one has a second part over 12.
+    None when none says, or when they say both."""
+    day_first = month_first = False
+    for text in texts:
+        for m in _NUMBER_DATE.finditer(text):
+            first, second = int(m.group(1)), int(m.group(2))
+            day_first = day_first or (first > 12 and second <= 12)
+            month_first = month_first or (second > 12 and first <= 12)
+    if day_first == month_first:
+        return None
+    return "dmy" if day_first else "mdy"
+
+
+def _order_by_month(texts: list[str], month: tuple[dt.date, dt.date]) -> str | None:
+    """For an invoice date that reads as two dates (03/09/2026: March 9 or September 3), the order that puts it in
+    the ledger's month, or nearer to it. None when the invoice date reads only one way."""
+    day_first, month_first = _invoice_date(texts, "dmy"), _invoice_date(texts, "mdy")
+    if day_first is None or month_first is None or day_first == month_first:
+        return None
+
+    def away(date: dt.date) -> int:
+        return 0 if month[0] <= date <= month[1] else min(abs((date - month[0]).days), abs((date - month[1]).days))
+
+    if away(day_first) == away(month_first):
+        return None
+    return "dmy" if away(day_first) < away(month_first) else "mdy"
 
 
 def _bill_to(pages: list[Page]) -> str:

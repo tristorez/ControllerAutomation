@@ -285,6 +285,9 @@ def inline(text: str, source: str, number: int) -> str:
         if re.search(r"\*{3,}|_{3,}", part):
             raise CannotRender(f"{source} line {number}: three or more * or _ in a row are not understood. Use ** for "
                                "bold and * for italic, one at a time.")
+        if "__" in part:
+            raise CannotRender(f"{source} line {number}: two underscores (as in __word__) are not understood. Use ** "
+                               "for bold, and put a name such as __init__ in backticks.")
         part = html.escape(part, quote=False)
         part = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)",
                       lambda m: f'<link href="{html.escape(m.group(2))}" color="#1F4E79">{m.group(1)}</link>', part)

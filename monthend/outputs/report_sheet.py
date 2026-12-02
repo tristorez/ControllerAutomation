@@ -54,6 +54,7 @@ _TOTAL_LINE = Border(top=Side(style="medium", color=_DARK), bottom=Side(style="m
 _SHOWN_ELSEWHERE = {"contract_notice_date", "contract_caught_up", "contract_document_without_terms"}
 
 RENEWALS_NOT_CHECKED = "Not checked: contract notice dates could not be checked this month. See the exceptions."
+NOT_CHECKED = "Not checked"          # a contract row's difference, when an invoice's amount before tax could not be read
 CONTRACTS_NOT_CHECKED = ("Not checked: the contract vendors could not be checked against their contracts this month. "
                          "See the exceptions.")
 
@@ -136,7 +137,7 @@ def _contract_table(sheet: Worksheet, row: int, result: MonthResult) -> int:
         _put(sheet, row, 1, line.vendor)
         _put(sheet, row, 2, line.contract_amount, MONEY)
         _put(sheet, row, 3, line.invoiced, MONEY)
-        _put(sheet, row, 4, line.variance, MONEY, font=_variance_font(line))
+        _put(sheet, row, 4, NOT_CHECKED if line.flag == "not_checked" else line.variance, MONEY, font=_variance_font(line))
         _put(sheet, row, 5, line.paid, MONEY)
         _put(sheet, row, 6, source, font=_SOURCE_FONT)
         _put(sheet, row, 7, note)

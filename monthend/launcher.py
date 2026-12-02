@@ -260,6 +260,38 @@ def _unblock(path: Path) -> None:
             pass
 
 
+BUILT_FILE = "built.txt"       # in the zip's Tool files (tools/package.py): when that version was made, in seconds
+OLDER_COPY = "This copy is older than the tool already installed; start it from Month-end tool."
+
+
+def built(root: Path) -> int | None:
+    """When the copy of the tool in this folder was made (its commit's time), or None if it does not say."""
+    try:
+        return int((root / BUILT_FILE).read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+
+
+def older_than_installed(download: Path) -> bool:
+    """A download made before the newest complete install: starting it would put an older tool in its place.
+
+    A copy that does not say when it was made counts as older than one that does. When no install
+    says, nothing is refused (as before there were these notes); a copy made at the same time is the
+    same version, and is used as before.
+    """
+    try:
+        folders = list(installs_folder().iterdir())
+    except OSError:
+        return False
+    made = [built(folder) for folder in folders
+            if INSTALL_NAME.match(folder.name) and (folder / ".installed").is_file()]
+    newest = max((when for when in made if when is not None), default=None)
+    if newest is None:
+        return False
+    mine = built(download)
+    return mine is None or mine < newest
+
+
 def install(source: Path, out: Output) -> Path:
     """Copy the tool into this computer's settings folder for it, once per version. The copy is what runs."""
     version = fingerprint(source)
@@ -967,8 +999,7 @@ def launch(uv: str, root: Path, out: Output, record: dict) -> dict:
                 break
             out.say("Repairing the tool's installation.")
             sync(uv, root, out, ocr=bool(record.get("ocr", True)), reinstall=True)
-    raise Stop("The tool did not start. Send whoever supports the tool the file "
-               f"{tool_log()}. Its last lines are:\n\n{log_tail()}")
+    raise Stop(f"The tool did not start. Send whoever supports the tool the file {tool_log()}.")
 
 
 def serve(port: int) -> int:
@@ -1158,6 +1189,8 @@ def start(uv: str, from_download: bool = False, quiet: bool = False) -> int:
 
 
 def _start(uv: str, from_download: bool, out: Output) -> int:
+    if from_download and older_than_installed(TOOL_ROOT):
+        raise Stop(OLDER_COPY)                 # before anything is copied, and before the tool in use is closed
     if from_download:
         carry_over_earlier_version(TOOL_ROOT, out)
     root = install(TOOL_ROOT, out) if from_download else TOOL_ROOT

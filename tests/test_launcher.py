@@ -486,7 +486,8 @@ def test_a_tool_that_never_answers_says_what_to_send(state, tmp_path, monkeypatc
     monkeypatch.setattr(launcher, "check_imports", lambda root: {"bad": {}, "ocr": ""})
     with pytest.raises(launcher.Stop, match="did not start") as stopped:
         launcher.launch("uv", root, Said().out, {})
-    assert "No module named 'streamlit'" in str(stopped.value)
+    assert str(launcher.tool_log()) in str(stopped.value), "the log to send is named"
+    assert "No module named" not in str(stopped.value), "Python's own text is not shown (it is in start.log)"
 
 
 # --------------------------------------------------------------------------- shortcuts

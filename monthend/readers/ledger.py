@@ -52,14 +52,19 @@ def read_ledger(path: Path, relative_name: str | None = None) -> Ledger:
         )
     sheet, header_row, columns = found
     preamble = _preamble(sheet, header_row)
+    info = _read_preamble(preamble)
 
     lines: list[LedgerLine] = []
     problems: list[str] = []
+    order, mixed = _date_order([_cell(row, columns["date"]) for row in sheet.iter_rows(min_row=header_row + 1, values_only=True)],
+                               info.get("period"))
+    if mixed:
+        problems.append(mixed)
     for row_number, row in enumerate(sheet.iter_rows(min_row=header_row + 1, values_only=True), header_row + 1):
         cell = {name: _cell(row, index) for name, index in columns.items()}.get
         if cell("date") is None and cell("account") is None:
             continue
-        date = _date(cell("date"))
+        date = _date(cell("date"), order)
         account = _account(cell("account"))
         if date is None or not account:
             problems.append(f"Row {row_number}: could not read the date or account, so the row was skipped.")
@@ -88,7 +93,6 @@ def read_ledger(path: Path, relative_name: str | None = None) -> Ledger:
     if not lines:
         raise ValueError(f"{path.name}: the ledger table has a header row but no entries under it.")
 
-    info = _read_preamble(preamble)
     period = info.get("period")
     if period is None:
         # No period sentence: take the calendar month most of the entries fall in, so one
@@ -240,14 +244,52 @@ def _read_preamble(lines: list[str]) -> dict:
     return info
 
 
-def _date(value) -> dt.date | None:
+def _date(value, order: str | None = None) -> dt.date | None:
     """An entry's date as written, or as Excel keeps a date in a cell left in General format: a day count
-    (46268 is 2026-09-03). Only counts that fall between 1954 and 2119 are taken for dates."""
+    (46268 is 2026-09-03). Only counts that fall between 1954 and 2119 are taken for dates. ``order`` is how
+    the export writes its all-number dates (see ``_date_order``)."""
     if isinstance(value, (int, float)) and not isinstance(value, bool) and 20000 <= value < 80000:
         from openpyxl.utils.datetime import from_excel
 
         return from_excel(value).date()
-    return parse_date(value)
+    return parse_date(value, order=order)
+
+
+_NUMBER_DATE = re.compile(r"\b(\d{1,2})[/.](\d{1,2})[/.](\d{2,4})\b")     # 03/09/2026, written as text
+
+
+def _date_order(values: list, period: tuple[dt.date, dt.date] | None) -> tuple[str | None, str]:
+    """How an export writes its all-number dates, decided once for the whole file: "dmy", "mdy" or None
+    (each read as it stands), and a problem line when the file writes them both ways.
+
+    A date whose first part is over 12 (15/09/2026) can only be day first, and one whose second part is over
+    12 (09/15/2026) only month first: one of either settles the file. When every date could be either, the
+    order that puts them in the export's own period is taken; with no period stated, the order that puts
+    the most entries in one month. Cells Excel holds as dates are not written either way and do not count.
+    """
+    written = [(int(m.group(1)), int(m.group(2)), value) for value in values
+               if isinstance(value, str) and (m := _NUMBER_DATE.search(value))]
+    if not written:
+        return None, ""
+    day_first = [value for first, _, value in written if first > 12]
+    month_first = [value for _, second, value in written if second > 12]
+    if day_first and month_first:
+        return None, (f"The export writes some dates day first ({day_first[0].strip()}) and some month first "
+                      f"({month_first[0].strip()}), so each date was read as it stands: check the dates that could be "
+                      "either way.")
+    if day_first or month_first:
+        return ("dmy" if day_first else "mdy"), ""
+
+    def fit(order: str) -> int:
+        dates = [date for _, _, value in written if (date := parse_date(value, order=order))]
+        if period:
+            return sum(period[0] <= date <= period[1] for date in dates)
+        return max(Counter((date.year, date.month) for date in dates).values(), default=0)
+
+    by_day, by_month = fit("dmy"), fit("mdy")
+    if by_day == by_month:
+        return None, ""
+    return ("dmy" if by_day > by_month else "mdy"), ""
 
 
 def _account(value) -> str:

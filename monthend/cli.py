@@ -46,9 +46,15 @@ def main(argv: list[str] | None = None) -> int:
 
     commands.add_parser("doctor", parents=[common], help="Check that this computer is ready to run a month.")
 
-    note = commands.add_parser("note", parents=[common],
+    which = argparse.ArgumentParser(add_help=False)          # the month a note or an exclusion is for
+    which.add_argument("--clinic", default="",
+                       help="The clinic, as `monthend status` prints it or as its memory folder is named. Defaults to "
+                            "the month processed last.")
+    which.add_argument("--month", default="", help="The month, as 2026-09. Defaults to the month processed last.")
+
+    note = commands.add_parser("note", parents=[common, which],
                                help="Record that an exception is Waiting or Accepted, with the controller's explanation.")
-    note.add_argument("exception", help="Its number in the latest run's list, or a few words from its title.")
+    note.add_argument("exception", help="Its number in the month's list, or a few words from its title.")
     note.add_argument("--status", choices=[WAITING, ACCEPTED, *(w for w, now in EARLIER_WORDS.items() if now != TO_LOOK_AT)],
                       default=WAITING, metavar="{Waiting,Accepted}",
                       help="Waiting: the fix is not in yet; it comes back every month with the explanation. Accepted: it "
@@ -57,7 +63,8 @@ def main(argv: list[str] | None = None) -> int:
     note.add_argument("--note", required=True, help="The controller's explanation, in her words. It prints with the exception.")
     note.add_argument("--by", default="", help="Who is recording it (defaults to the signed-in user).")
 
-    exclude = commands.add_parser("exclude", parents=[common], help="Leave a document out of the month, with a reason that prints on the report.")
+    exclude = commands.add_parser("exclude", parents=[common, which],
+                                  help="Leave a document out of the month, with a reason that prints on the report.")
     exclude.add_argument("file", help="The document's file name.")
     exclude.add_argument("--reason", default="", help="Why it is excluded. Required unless --undo.")
     exclude.add_argument("--undo", action="store_true", help="Put an excluded document back.")
@@ -72,6 +79,8 @@ def main(argv: list[str] | None = None) -> int:
     show = commands.add_parser("show", parents=[common], help="Show how one file reads: the text found in it and the fields taken from it.")
     show.add_argument("file", type=Path)
     show.add_argument("--refresh", action="store_true", help="Read the file again instead of using a saved reading.")
+    show.add_argument("--month", default=None, help="The month the file belongs to, as 2026-09: it settles a date such as "
+                                                    "03/09/2026 that the invoice itself does not.")
 
     args = parser.parse_args(argv)
     if args.command == "preflight":
@@ -185,20 +194,48 @@ def _run(args) -> int:
     return 1 if "errors" in written else 0      # an output that could not be written is not a finished month
 
 
-def _latest(settings):
-    from .service import latest_result
+def _chosen(settings, args):
+    """The month a note or an exclusion is for: the one ``--clinic`` and ``--month`` name, else the month processed last.
 
-    result = latest_result(settings)
-    if result is None:
-        print("No month has been run yet. Run one first: monthend run <folder>", file=sys.stderr)
-    return result
+    Nothing is recorded unless exactly one month fits: several are listed to choose from, and none is said.
+    """
+    from .service import latest_result, list_months, load_result
+
+    if not args.clinic and not args.month:
+        result = latest_result(settings)
+        if result is None:
+            print("No month has been run yet. Run one first: monthend run <folder>", file=sys.stderr)
+        return result
+    clinic = args.clinic.strip().casefold()
+    fits = []
+    for item in list_months(settings):
+        if args.month and item.month != args.month.strip():
+            continue
+        result = load_result(settings, item.clinic_key, item.month)
+        if result is None:
+            continue
+        if clinic and clinic not in {item.clinic_key.casefold(), (result.clinic or result.entity).casefold()}:
+            continue
+        fits.append((item, result))
+    asked = " ".join(f"{option} {value}" for option, value in (("--clinic", args.clinic), ("--month", args.month)) if value)
+    if len(fits) == 1:
+        return fits[0][1]
+    if not fits:
+        print(f"No month processed fits {asked}, so nothing was recorded. `monthend status` lists the clinics and months "
+              "processed.", file=sys.stderr)
+        return None
+    print(f"{len(fits)} months processed fit {asked}, so nothing was recorded. Name one with both options:", file=sys.stderr)
+    for item, result in fits:
+        print(f"  {result.clinic or result.entity}, {result.month_label}   (--clinic {item.clinic_key} --month {item.month})",
+              file=sys.stderr)
+    return None
 
 
 def _note(args) -> int:
     from .service import save_review
 
     settings = get_settings(workspace=args.workspace)
-    result = _latest(settings)
+    result = _chosen(settings, args)
     if result is None:
         return 1
     listed = result.report.exceptions + result.report.notes
@@ -231,13 +268,13 @@ def _exclude(args) -> int:
     from .service import exclude_document, include_document
 
     settings = get_settings(workspace=args.workspace)
-    result = _latest(settings)
+    result = _chosen(settings, args)
     if result is None:
         return 1
     try:
         if args.undo:
             include_document(settings, result, args.file)
-            print(f"{args.file} is no longer excluded. Run the month again.")
+            print(f"{args.file} is no longer excluded from {result.clinic}, {result.month_label}. Run the month again.")
         else:
             decision = exclude_document(settings, result, args.file, args.reason)
             print(f"Excluded from {result.clinic}, {result.month_label}: {decision.title}\n  Reason: {decision.note}")
@@ -278,10 +315,19 @@ def _show(args) -> int:
     from .readers.invoice_text import read_invoice
     from .readers.statement import read_statement
 
+    import datetime as dt
+
+    from .dates import month_bounds
+
     settings = get_settings(workspace=args.workspace)
     path = args.file
     if not path.exists():
         print(f"No such file: {path}", file=sys.stderr)
+        return 1
+    try:
+        month = month_bounds(dt.date.fromisoformat(f"{args.month}-01")) if args.month else None
+    except ValueError:
+        print(f"The month should be written as year and month, such as 2026-09, not {args.month}.", file=sys.stderr)
         return 1
     cache = ReadingCache(settings.workspace / "readings", refresh=args.refresh)
     read_by, pages, problem = read_words(path, file_hash(path), cache, use_ocr=settings.ocr_enabled)
@@ -309,7 +355,7 @@ def _show(args) -> int:
         for note in statement.problems:
             print(f"  note: {note}")
     elif kind == "invoice":
-        doc = read_invoice(pages, path.name, read_by, home=settings.currency)
+        doc = read_invoice(pages, path.name, read_by, home=settings.currency, month=month)
         print(f"\n--- as an invoice ---\n  {doc.vendor} | {doc.number} | dated {doc.date} | due {doc.due_date} | {doc.currency}")
         print(f"  bill to: {doc.bill_to}")
         for line in doc.lines:

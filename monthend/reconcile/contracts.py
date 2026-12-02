@@ -42,7 +42,7 @@ class ContractRow(BaseModel):
     term_label: str = ""
     term_effective: dt.date | None = None
     contract_amount: Decimal | None = None       # price in force this month, before tax
-    invoiced: Decimal = ZERO                     # this month's invoices, before tax
+    invoiced: Decimal | None = ZERO              # this month's invoices, before tax; None when one could not be read
     variance: Decimal | None = None              # invoiced less contract
     running_variance: Decimal | None = None      # since the tool started tracking this vendor
     months_tracked: int = 0
@@ -56,14 +56,31 @@ class ContractRow(BaseModel):
     # How this month stands against the contract. "price_rise": above the price in force with no
     # signed amendment for it. "extra_charges": lines beyond the contract price. "billed_twice": two
     # invoices for one month. "below": under the price in force. "caught_up": off contract this
-    # month, but nil with the earlier months. "no_invoice": nothing billed yet. Blank: at contract.
-    flag: Literal["", "price_rise", "extra_charges", "billed_twice", "below", "caught_up", "no_invoice"] = ""
+    # month, but nil with the earlier months. "no_invoice": nothing billed yet. "not_checked": an
+    # invoice's amount before tax could not be read, so no difference is stated. Blank: at contract.
+    flag: Literal["", "price_rise", "extra_charges", "billed_twice", "below", "caught_up", "no_invoice", "not_checked"] = ""
 
 
 def _add_months(date: dt.date, months: int) -> dt.date:
     index = date.month - 1 + months
     year, month = date.year + index // 12, index % 12 + 1
     return dt.date(year, month, min(date.day, calendar.monthrange(year, month)[1]))
+
+
+def amount_before_tax(record: InvoiceRecord) -> Decimal | None:
+    """An invoice's amount before tax, to compare with a contract price; None when it cannot be known.
+
+    The subtotal as read; else the total less the tax read, when some tax was read; else the
+    linked ledger entry's total less the recoverable tax it booked. Never 0.00 for "not read":
+    that would show the whole fee as billed below contract.
+    """
+    if record.subtotal is not None:
+        return record.subtotal
+    if record.total is not None and (record.hst or record.other_tax):
+        return record.total - record.hst - record.other_tax
+    if record.posting_entry and record.ledger_before_tax is not None:
+        return record.ledger_before_tax
+    return None
 
 
 def _service_key(record: InvoiceRecord, period_start: dt.date) -> str:
@@ -135,29 +152,37 @@ def check_contracts(
             ))
 
         # ---- this month's invoices
-        months = history.setdefault(key, {})
+        amounts = [(record, amount_before_tax(record)) for record in mine]
+        # An invoice whose amount before tax is not known leaves the month unchecked, and out of the
+        # price history: next month's running difference is then worked out from known months only.
+        unread = [record for record, amount in amounts if amount is None]
+        months = dict(history.get(key, {})) if unread else history.setdefault(key, {})
         in_month = ZERO
-        for record in mine:
+        for record, amount in amounts:
             record.is_contract = True
-            row.invoiced += record.subtotal or ZERO
+            row.invoiced += amount or ZERO
             row.paid += sum((a.amount for a in record.payments if period_start <= a.ledger_date <= period_end), ZERO)
             if record.number:
                 row.invoice_numbers.append(record.number)
             row.sources.extend(record.sources()[:1])
+            if unread:
+                continue
             service = _service_key(record, period_start)
             if service == this_month:
-                in_month += record.subtotal or ZERO
+                in_month += amount
                 continue
             # An invoice for another month (a catch-up or a late bill) is filed under the month it covers.
-            months[service] = str(Decimal(months.get(service, "0")) + (record.subtotal or ZERO))
+            months[service] = str(Decimal(months.get(service, "0")) + amount)
         # A vendor that bills in arrears sends this month's bill next month: when every invoice this month
         # covers an earlier month, this month is not yet billed, not billed at nothing. With no invoice at
         # all, this month counts as nothing billed, as before.
-        if any(_service_key(record, period_start) == this_month for record in mine) or not mine:
+        if not unread and (any(_service_key(record, period_start) == this_month for record in mine) or not mine):
             months[this_month] = str(in_month)
 
+        if unread:
+            row.invoiced = None          # shown blank: part of it is not known, and 0.00 would say nothing was billed
         if row.contract_amount is not None:
-            row.variance = row.invoiced - row.contract_amount
+            row.variance = None if unread else row.invoiced - row.contract_amount
             for record in mine:
                 record.contract_amount = row.contract_amount
                 record.contract_variance = row.variance if len(mine) == 1 else None
@@ -171,7 +196,7 @@ def check_contracts(
                 row.running_variance = running
                 row.months_tracked = len(months)
 
-        findings.extend(_row_findings(row, contract, tab, mine, period_start, period_end, key))
+        findings.extend(_row_findings(row, contract, tab, mine, period_start, period_end, key, unread))
         earlier = [(number, amount) for vendor, number, amount in (paid_on_earlier or []) if same_vendor(vendor, name)]
         if earlier:
             row.paid += sum((amount for _, amount in earlier), ZERO)
@@ -198,7 +223,7 @@ def _tab_amount(tab: ContractVendorRow | None) -> Decimal | None:
 
 
 def _row_findings(row: ContractRow, contract: Contract | None, tab: ContractVendorRow | None, mine: list[InvoiceRecord],
-                  period_start: dt.date, period_end: dt.date, key: str) -> list[Finding]:
+                  period_start: dt.date, period_end: dt.date, key: str, unread: list[InvoiceRecord] | None = None) -> list[Finding]:
     findings: list[Finding] = []
     name = row.vendor
     amendment = row.term_label not in {"", ORIGINAL_AGREEMENT, _PER_TAB}
@@ -235,14 +260,23 @@ def _row_findings(row: ContractRow, contract: Contract | None, tab: ContractVend
         months_billed.setdefault(_service_key(record, period_start), []).append(record)
     doubled = {month: recs for month, recs in months_billed.items() if len(recs) > 1}
     for month, recs in doubled.items():
+        before_tax = [amount_before_tax(r) for r in recs]
         findings.append(Finding(
             rule="contract_billed_twice", family="contracts", scope="month", for_marcus=True,
             identity=f"contract_billed_twice:{key}:{month}",
-            facts={"invoices": ",".join(r.number for r in recs)}, amount=sum((r.subtotal or ZERO for r in recs), ZERO),
+            facts={"invoices": ",".join(r.number for r in recs)},
+            amount=None if None in before_tax else sum(before_tax, ZERO),
             title=f"{name}: {len(recs)} invoices cover {month} ({', '.join(r.number for r in recs)})",
             suggestion="Check with the vendor whether both stand. If only one does, a credit for the other is due.",
             sources=[ref for r in recs for ref in r.sources()[:1]],
         ))
+
+    if unread:
+        row.flag = "not_checked"
+        named = [r.number or (r.doc_file or "").rsplit("/", 1)[-1] or "with no number" for r in unread]
+        which = f"invoice {named[0]}" if len(named) == 1 else "invoices " + ", ".join(named[:-1]) + f" and {named[-1]}"
+        row.note = f"Not checked: the amount before tax could not be read from {which}."
+        return findings
 
     if row.variance is None or row.variance == ZERO:
         if amendment and row.variance == ZERO:
