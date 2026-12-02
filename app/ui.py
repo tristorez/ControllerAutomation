@@ -38,6 +38,7 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # so `monthend` is found however this is started
 
+from app import help_page  # noqa: E402
 from monthend import __version__, currency, launcher, service  # noqa: E402
 from monthend.dates import day_text, key_label, month_key, next_month_key, tidy  # noqa: E402
 from monthend.fixes import Fix, file_to_replace, fix_for, holds_several  # noqa: E402
@@ -2196,6 +2197,8 @@ def setup_page() -> None:
                            "is read as this one. An invoice billed in any other currency is flagged and counted at what "
                            "the ledger paid for it."))
 
+        help_page.assistant_settings(config.ai_enabled)
+
     st.subheader("Where things are kept")
     st.markdown(
         f"- **The tool's memory:** `{config.workspace}`. Every month's close, your decisions and explanations, each month's "
@@ -2294,6 +2297,9 @@ def pages() -> dict[str, st.Page]:
             "contracts": st.Page(contracts_page, title="Contracts and spend", icon=":material/handshake:",
                                  url_path="contracts"),
             "setup": st.Page(setup_page, title="Set up", icon=":material/settings:", url_path="setup"),
+            # Not in the menu's list: opened from Help, at the foot of the menu.
+            "help": st.Page(help_page.help_page, title="Help", icon=":material/help:", url_path="help",
+                            visibility="hidden"),
         })
     return PAGES
 
@@ -2305,7 +2311,7 @@ def main() -> None:
     page = st.navigation({
         "Close the month, step by step": [links["run"], links["exceptions"], links["review"]],
         "Look closer": [links["bank"], links["invoices"], links["contracts"]],
-        "Settings": [links["setup"]],
+        "Settings": [links["setup"], links["help"]],
     })
 
     # What survives a browser refresh: the month being looked at and the run being followed.
@@ -2336,6 +2342,7 @@ def main() -> None:
                       help="Recorded with every decision and explanation you save.")
         st.space("small")
         close_tool_button()
+        help_page.help_corner(links["help"])
     chosen = st.session_state.get("month_choice")
     wanted = {"clinic": chosen[0], "month": chosen[1]} if chosen else {}
     if st.session_state.get("run"):
