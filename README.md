@@ -40,11 +40,12 @@ left to the AI reader alone; macOS 12 and older cannot run it.
 
 **What is sent to the client: one folder, by link.** `uv run --no-sync python tools/package.py`
 writes `Harbourline month-end handover/` at the top of the repository, and the same as a zip
-(over 50 MB, so it travels by link): a one-page *Read me first*, the guide and the short list of assumptions as
-PDFs (made from `docs/READ_ME_FIRST.md`, `docs/HANDOVER.md` and `docs/ASSUMPTIONS.md` at that
+(over 50 MB, so it travels by link): a one-page *Read me first* and the short list of assumptions as
+PDFs (made from `docs/READ_ME_FIRST.md` and `docs/ASSUMPTIONS.md` at that
 commit, and refused, naming the line, if any part of them cannot be rendered), September's
 results copied as committed from `deliverables/` without the cover note, the two zips below,
-and the source zip.
+and the source zip. The guide for the person closing the month is not a file in that folder: it
+is the tool's own **Help** page (`docs/HELP.md`), from installing the tool to closing each month.
 
 **For the person closing the month: one zip per system.** The same run writes `Month-end tool
 for Mac.zip` and `Month-end tool for Windows.zip`, and the source zip
@@ -84,8 +85,8 @@ that the readings are saved and a run takes about a second.
 **Run September before October.** A new computer has no memory yet: the tool keeps it in a
 `Month-end close` folder in Documents (or where `MONTHEND_WORKSPACE` or `--workspace` says),
 not in the repository. October builds on September's close, so on a new computer
-run `September_2026_Lakeshore` once first. `docs/HANDOVER.md` has the three notes to record
-after it.
+run `September_2026_Lakeshore` once first. The tool's Help (`docs/HELP.md`, under *Setting up*) has
+the three notes to record after it.
 
 **The AI key.** Scanned and photographed invoices, and contracts, get a second reading from an AI model.
 A scanned bank statement gets one only if its own figures do not prove the first.
@@ -184,7 +185,7 @@ the month's files ─► intake ─► readers ─► self-checks ─► linking
 | `app/ui.py` | The web app's screens. |
 | `tools/` | `package.py` builds the zips and the handover folder; `mdpdf.py` turns the documents sent into PDFs, or refuses. |
 | `tests/` | More than 160 tests. September is the golden month; `make_october.py` builds a second month with the situations a second month brings; `test_review_fixes.py` holds the cases two outside reviews turned up; `test_no_hard_stops.py` the ways a gap in the tool could stop the month's work. |
-| `docs/` | [`HANDOVER.md`](docs/HANDOVER.md) for Dana; [`ASSUMPTIONS.md`](docs/ASSUMPTIONS.md), the short list sent to the client, and [`RULES.md`](docs/RULES.md), the rules behind it in detail; [`READ_ME_FIRST.md`](docs/READ_ME_FIRST.md), the first page of the handover folder; [`HOSTING.md`](docs/HOSTING.md), a plan for later. |
+| `docs/` | [`HELP.md`](docs/HELP.md), the guide for Dana, shown in the app as its Help page with the pictures in `help_images/`; [`ASSUMPTIONS.md`](docs/ASSUMPTIONS.md), the short list sent to the client, and [`RULES.md`](docs/RULES.md), the rules behind it in detail; [`READ_ME_FIRST.md`](docs/READ_ME_FIRST.md), the first page of the handover folder; [`HOSTING.md`](docs/HOSTING.md), a plan for later. |
 | `September_2026_Lakeshore/` | The month's files, as received. |
 
 ## Tests

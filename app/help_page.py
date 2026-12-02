@@ -205,8 +205,8 @@ def help_page() -> None:
         try:
             markdown = HELP_FILE.read_text(encoding="utf-8")
         except OSError:
-            st.error(f"The help could not be read from {HELP_FILE}. The same guide is in the tool's folder, in "
-                     "docs/HANDOVER.md.")
+            st.error(f"The help could not be read from {HELP_FILE}. Installing the tool again from its zip puts "
+                     "it back.")
             return
         opening, parts = help_parts(markdown)
         show(opening)

@@ -241,7 +241,7 @@ def test_a_folder_terminal_may_not_enter_is_said_plainly(tmp_path):
 
 
 def test_the_guide_says_a_mac_may_ask_about_the_unzipped_folder():
-    guide = (REPO / "docs" / "HANDOVER.md").read_text(encoding="utf-8")
+    guide = (REPO / "docs" / "HELP.md").read_text(encoding="utf-8")        # the guide is the tool's Help
     assert "A Mac may ask whether Terminal may open the folder you unzipped" in guide
 
 
@@ -324,21 +324,18 @@ def test_the_windows_start_file_checks_that_uv_runs_and_keeps_what_it_says():
 def test_a_word_between_two_underscores_stops_the_build_naming_its_line(tmp_path):
     import mdpdf
 
-    with pytest.raises(mdpdf.CannotRender, match=r"^docs/HANDOVER\.md line 3: "):
-        mdpdf.make_pdf("# Title\n\nCall __init__ first.\n", "docs/HANDOVER.md", tmp_path / "out.pdf")
+    with pytest.raises(mdpdf.CannotRender, match=r"^docs/ASSUMPTIONS\.md line 3: "):
+        mdpdf.make_pdf("# Title\n\nCall __init__ first.\n", "docs/ASSUMPTIONS.md", tmp_path / "out.pdf")
 
 
 def test_names_with_underscores_in_backticks_still_render(tmp_path):
     import mdpdf
 
     mdpdf.make_pdf("# Title\n\nThe file `snake_case_name` and `__init__` are fine, and so is MONTHEND_USE_AI.\n",
-                   "docs/HANDOVER.md", tmp_path / "out.pdf")
+                   "docs/ASSUMPTIONS.md", tmp_path / "out.pdf")
 
 
-def test_the_guide_says_a_contract_billed_quarterly_or_yearly_is_not_handled_yet(tmp_path):
-    import mdpdf
-
-    guide = (REPO / "docs" / "HANDOVER.md").read_text(encoding="utf-8")
-    limits = guide.split("## What it does not handle yet", 1)[1]
+def test_the_guide_says_a_contract_billed_quarterly_or_yearly_is_not_handled_yet():
+    guide = (REPO / "docs" / "HELP.md").read_text(encoding="utf-8")        # the guide is the tool's Help
+    limits = guide.split("### What the tool does not handle yet", 1)[1].split("\n## ", 1)[0]
     assert "- a contract billed quarterly or yearly: contracts are priced per month" in limits
-    mdpdf.make_pdf(guide, "docs/HANDOVER.md", tmp_path / "guide.pdf")      # it still renders whole

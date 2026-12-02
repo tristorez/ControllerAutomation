@@ -7,10 +7,10 @@ September 2026. It is over 50 MB, so it is shared by link rather than by email.
 
 - **September 2026 results:** Marcus's vendor spend report, and Dana's tracking workbook,
   filled in by the tool.
-- **How to run the month-end tool:** Dana's guide, from setting it up to closing each month.
 - **Assumptions:** where the files did not settle a question, the call that was made.
 - **Month-end tool for Windows** and **Month-end tool for Mac:** the tool, one for each kind of
-  computer.
+  computer. Dana's guide is inside it: **Help**, at the bottom of the menu, from setting it up
+  to closing each month.
 - **Source code:** the tool's code and its tests, for a technical reader.
 
 ## Starting the tool

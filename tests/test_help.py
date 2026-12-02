@@ -141,7 +141,8 @@ def test_a_question_is_answered_with_haiku_the_guides_in_a_cached_prefix_and_low
     assert request["cache_control"] == {"type": "ephemeral"}            # the conversation so far
     instructions, guides = request["system"]
     assert guides["cache_control"] == {"type": "ephemeral"}              # the instructions, tools and guides
-    assert "<guide path=\"docs/HELP.md\">" in guides["text"] and "<guide path=\"docs/HANDOVER.md\">" in guides["text"]
+    assert "<guide path=\"docs/HELP.md\">" in guides["text"] and "<guide path=\"docs/RULES.md\">" in guides["text"]
+    assert "docs/HANDOVER.md" not in guides["text"]                      # merged into Help, 2026-12-01
     listed = guides["text"].split("<files>")[1].splitlines()
     assert any(line.startswith("app/ui.py (") for line in listed)
     assert not any(line.startswith(("tests/", "September", "deliverables", ".")) for line in listed)
@@ -624,3 +625,66 @@ def test_a_bank_statement_typed_or_scanned_goes_for_a_second_reading_when_it_doe
     engine._read_statements(inventory, SimpleNamespace(period_end=dt.date(2026, 9, 30)), result, Second())
     assert asked == ["typed.pdf", "scan.pdf"]
     assert "a bank statement, typed or scanned, whose own reading does not add up" in _sent_answer()
+
+
+# --------------------------------------------------------------------------- the guide is Help
+
+
+def test_the_guide_once_sent_as_a_pdf_is_in_help_and_nothing_names_the_old_file():
+    """The user's decision, 2026-12-01: no "How to run the month-end tool" file; it is merged into Help."""
+    from app import help_page
+
+    sys.path.insert(0, str(REPO / "tools"))
+    import package
+
+    assert not (REPO / "docs" / "HANDOVER.md").exists()
+    assert [pdf for _, pdf in package.HANDOVER_DOCUMENTS] == ["Read me first.pdf", "Assumptions.pdf"]
+    shipped = [REPO / "README.md", REPO / "Start month-end tool.cmd", REPO / "Start month-end tool.command",
+               *(REPO / "docs").glob("*.md"), *(REPO / "app").glob("*.py"), *(REPO / "monthend").rglob("*.py"),
+               *(REPO / "tools").glob("*.py")]
+    assert len(shipped) > 40
+    naming = [str(path.relative_to(REPO)) for path in shipped
+              if any(old in path.read_text(encoding="utf-8") for old in ("HANDOVER.md", "How to run the month-end tool"))]
+    assert naming == []
+    for system, text in package.READ_ME.items():
+        assert "The full guide is Help, at the bottom of the tool's menu." in text, system
+        assert "HELP.md" in text, system
+    assert "**Help**, at the bottom of the menu" in (REPO / "docs" / "READ_ME_FIRST.md").read_text(encoding="utf-8")
+
+    _, parts = help_page.help_parts(help_page.HELP_FILE.read_text(encoding="utf-8"))
+    topics = {(part.title, topic.title) for part in parts for topic in part.topics}
+    for expected in [("Setting up", "Installing the tool"), ("Setting up", "What the computer needs"),
+                     ("Setting up", "Installing a newer version"),
+                     ("Setting up", "The AI key, how files are read, and the currency"),
+                     ("Setting up", "The first time: process September once"),
+                     ("Setting up", "Where things are kept, and backing up"),
+                     ("Setting up", "The same thing from the command line"),
+                     ("If something goes wrong", "The tool will not start"),
+                     ("If something goes wrong", "The tool says text recognition could not be installed"),
+                     ("Harder cases", "Any other file that came late, or a better copy"),
+                     ("Exceptions", "To look at, Waiting on someone, Accepted as is")]:
+        assert expected in topics, expected
+    problems = next(part for part in parts if part.title == "Problem files")
+    rows = [line for topic in problems.topics for line in topic.text.splitlines()
+            if line.startswith("| ") and not line.startswith("| What happened")]
+    assert len(rows) == 44 and len(set(rows)) == 44          # the guide's table, every row once
+    assert all(line.count("|") == 3 for line in rows)         # two cells each: a "|" inside a cell would split it
+
+    def found(words):
+        return {(part.title, topic.title) for part, topic in help_page.find(parts, words)}
+
+    assert ("Setting up", "Installing the tool") in found("Open Anyway")
+    assert ("Problem files", "The ledger export and the month's folder") in found("zip password")
+    assert ("Problem files", "Contracts and amendments") in found("amendment not signed")
+    assert ("Setting up", "The first time: process September once") in found("QF Plumbing page 3")
+
+
+def test_no_heading_of_help_hides_in_a_block_of_code():
+    """Help's reader takes any line starting with "## " or "### " as a heading, in a block of code too."""
+    fenced = False
+    for number, line in enumerate((REPO / "docs" / "HELP.md").read_text(encoding="utf-8").splitlines(), 1):
+        if line.startswith("```"):
+            fenced = not fenced
+        elif fenced:
+            assert not line.startswith("#"), f"docs/HELP.md line {number} would be read as a heading"
+    assert not fenced, "a block of code in docs/HELP.md is never closed"

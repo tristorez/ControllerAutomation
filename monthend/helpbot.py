@@ -56,7 +56,7 @@ LINES_PER_READ = 300         # most lines one read of a file returns
 MOST_HITS = 40               # most lines one search returns
 
 # The guides go with every question; the code is looked up as needed.
-GUIDES = ("docs/HELP.md", "docs/HANDOVER.md", "docs/RULES.md", "docs/ASSUMPTIONS.md", "README.md")
+GUIDES = ("docs/HELP.md", "docs/RULES.md", "docs/ASSUMPTIONS.md", "README.md")
 # The tool's own files the assistant may read. Nothing else: not the tests, not September's files,
 # not the deliverables, and never a hidden file (a .env holds a key).
 READABLE = ("README.md", "docs/*.md", "app/*.py", "monthend/*.py", "monthend/*/*.py", "tools/*.py")

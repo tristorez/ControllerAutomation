@@ -24,9 +24,10 @@ does. What is built:
 - ``ControllerAutomation_handover.zip``: ``git archive --format=zip --prefix=ControllerAutomation/``,
   exactly as before, for anyone reading the code.
 - ``Harbourline month-end handover/``, and the same as ``Harbourline month-end handover.zip``: what
-  is sent to the client, by link (it is over 50 MB). ``Read me first.pdf``, ``How to run the
-  month-end tool.pdf`` and ``Assumptions.pdf``, made from ``docs/READ_ME_FIRST.md``,
-  ``docs/HANDOVER.md`` and ``docs/ASSUMPTIONS.md`` at the commit; ``September 2026 results/``,
+  is sent to the client, by link (it is over 50 MB). ``Read me first.pdf`` and
+  ``Assumptions.pdf``, made from ``docs/READ_ME_FIRST.md`` and ``docs/ASSUMPTIONS.md`` at the
+  commit (the guide is no file here: it is the tool's own Help page, ``docs/HELP.md``, by the
+  user's decision of 2026-12-01); ``September 2026 results/``,
   the commit's own ``deliverables/September_2026_Lakeshore/`` files copied byte for byte, except
   the cover note, which is not sent; the two system zips; and ``Source code.zip``, the source zip.
   A document the PDF maker cannot render in full stops the build, naming the line
@@ -80,7 +81,6 @@ TOOL_FOLDER = "Tool files"
 HANDOVER = "Harbourline month-end handover"
 HANDOVER_DOCUMENTS = [                      # Markdown at the commit -> PDF in the handover folder
     ("docs/READ_ME_FIRST.md", "Read me first.pdf"),
-    ("docs/HANDOVER.md", "How to run the month-end tool.pdf"),
     ("docs/ASSUMPTIONS.md", "Assumptions.pdf"),
 ]
 RESULTS_FOLDER = "deliverables/"
@@ -120,7 +120,8 @@ READ_ME = {
 3. From then on, start it from Month-end tool in Launchpad or your Applications folder.
    This folder can be deleted.
 
-The full guide is in Tool files/docs/HANDOVER.md.
+The full guide is Help, at the bottom of the tool's menu. Should the tool not start, the
+same text is in Tool files/docs/HELP.md.
 """,
     "windows": """Month-end tool
 
@@ -131,7 +132,8 @@ The full guide is in Tool files/docs/HANDOVER.md.
 3. From then on, start it from the Month-end tool icon on your desktop or in the Start menu.
    This folder can be deleted.
 
-The full guide is in Tool files\\docs\\HANDOVER.md.
+The full guide is Help, at the bottom of the tool's menu. Should the tool not start, the
+same text is in Tool files\\docs\\HELP.md.
 """,
 }
 

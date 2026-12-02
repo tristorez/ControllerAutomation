@@ -150,7 +150,7 @@ def test_the_handover_folder_holds_what_was_agreed_and_the_results_as_committed(
     package.build(out, source=REPO, cache=cache, handover=True)
     folder = out / package.HANDOVER
     top = sorted(path.name for path in folder.iterdir())
-    assert top == sorted(["Read me first.pdf", "How to run the month-end tool.pdf", "Assumptions.pdf",
+    assert top == sorted(["Read me first.pdf", "Assumptions.pdf",       # the guide is Help, in the tool
                           "September 2026 results", "Month-end tool for Windows.zip", "Month-end tool for Mac.zip",
                           "Source code.zip"])
     results = folder / "September 2026 results"

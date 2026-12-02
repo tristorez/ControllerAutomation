@@ -210,5 +210,5 @@ def test_a_second_start_waits_while_the_first_runs_and_not_after_its_window_is_c
     ("# Title\n\nSigned: ______\n", 3),
 ])
 def test_a_document_the_pdf_cannot_show_stops_the_build_naming_its_line(markdown, line, tmp_path):
-    with pytest.raises(mdpdf.CannotRender, match=rf"^docs/HANDOVER\.md line {line}: "):
-        mdpdf.make_pdf(markdown, "docs/HANDOVER.md", tmp_path / "out.pdf")
+    with pytest.raises(mdpdf.CannotRender, match=rf"^docs/ASSUMPTIONS\.md line {line}: "):
+        mdpdf.make_pdf(markdown, "docs/ASSUMPTIONS.md", tmp_path / "out.pdf")
