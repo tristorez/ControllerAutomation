@@ -70,8 +70,8 @@ and from the tool's own code.
 
 ![The help assistant, opened from the robot at the bottom of the menu](help_images/assistant.png)
 
-- It is **off** until you turn it on, in its window or on **Set up**. It also stays off whenever the
-  **AI reader** is switched off.
+- It is **on** to begin with. To switch it off, use **Help assistant** on **Set up**: then nothing is
+  sent. It is also off whenever the **AI reader** is switched off, or no AI key is saved.
 - What you type is sent to Anthropic's AI service, with the tool's own guides and code. **Nothing
   from your months, their files or your settings is sent.** It cannot see your figures, and it
   cannot change anything.
@@ -744,7 +744,7 @@ All three are on **Set up**.
 
 - **The AI key.** Paste the AI key you were given. It lets the AI reader take a second reading of
   some of the month's documents: which ones is under *What is sent to the AI service?* in
-  **Questions**. It is saved on your computer only.
+  **Questions**. The help assistant needs it too. It is saved on your computer only.
 - Under **How files are read** are two switches, both on to begin with:
   the **AI reader** and **Text recognition (OCR)**, the reading of scans and photos on this
   computer. Either can be switched off, and stays off on this computer until you switch it
@@ -753,7 +753,7 @@ All three are on **Set up**.
   enter by hand.
 - Under **Currency** is the **Default currency**, CAD to begin with: the currency your ledger
   is kept in. Leave it unless the clinic keeps its books in another currency.
-- Under **Help assistant** is the help assistant's own switch, off to begin with (see *Asking the
+- Under **Help assistant** is the help assistant's own switch, on to begin with (see *Asking the
   help assistant* under **Start here**).
 
 ### The first time: process September once

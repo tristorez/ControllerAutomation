@@ -7,7 +7,8 @@ is a tab, and each ``###`` topic a section of that tab (or a fold to open, in a 
 that is only ``![caption](help_images/name.png)`` as that picture, from the tool's own folder.
 
 The robot beside Help opens the help assistant (``monthend.helpbot``) when the pointer rests on
-it, or when it is clicked. It says what is sent before anything is, and it is off until turned on.
+it, or when it is clicked. It says what is sent before anything is. It is on unless switched off on
+the Set up page, and off whenever the AI reader is.
 """
 
 from __future__ import annotations
@@ -287,7 +288,8 @@ def chat_window() -> None:
             if not conversation.shown:
                 st.chat_message("assistant", avatar=ROBOT).markdown(
                     "Ask me how to do something in the tool, or why it did something. For example: *How do I add "
-                    "an invoice that came late?* or *Why is MedWaste still above contract?*")
+                    "an invoice that came late?* or *Why is MedWaste still above contract?* It can be switched "
+                    "off on the Set up page.")
             for who, text in conversation.shown:
                 if who == "notice":
                     st.warning(text, icon=":material/info:")

@@ -93,24 +93,42 @@ def _ask(service: Service, question: str, conversation: helpbot.Conversation | N
 # --------------------------------------------------------------------------- switches: nothing is sent unless all three hold
 
 
-def test_the_assistant_is_off_until_it_is_turned_on(here, monkeypatch):
+def test_the_assistant_is_on_where_nothing_is_saved(here, monkeypatch):
+    """The user's call, 2026-12-01: the assistant starts switched on. A new computer has no setting saved."""
     monkeypatch.delenv(helpbot.ASSISTANT_SWITCH)
+    assert not (here / "settings" / ".env").exists()
+    assert helpbot.assistant_switched_on() and helpbot.readiness().ready
+    service = Service(_text("Use Fix it, then Add the invoice."))
+    reply, _ = _ask(service, "How do I add an invoice?")
+    assert reply.text == "Use Fix it, then Add the invoice." and len(service.requests) == 1
+
+
+@pytest.mark.parametrize("value", ["0", "off", "no", "false"])
+def test_switched_off_on_this_computer_it_stays_off_after_an_update_and_sends_nothing(here, monkeypatch, value):
+    """A computer where someone switched it off, in this version or an earlier one, keeps it off."""
+    monkeypatch.delenv(helpbot.ASSISTANT_SWITCH)
+    (here / "settings").mkdir()
+    (here / "settings" / ".env").write_text(f"{helpbot.ASSISTANT_SWITCH}={value}\n", encoding="utf-8")
     service = Service(_text("never sent"))
-    ready = helpbot.readiness()
-    assert not ready.ready and ready.can_turn_on
+    ready = helpbot.readiness()                                 # reads this computer's settings file
+    assert not ready.ready and ready.can_turn_on and "switched off" in ready.why
     with pytest.raises(helpbot.Paused, match="switched off"):
         _ask(service, "How do I add an invoice?")
     assert service.requests == []
 
-    path = helpbot.save_assistant_switch(True)
+    path = helpbot.save_assistant_switch(True)                  # its window's button, or Set up
     assert path == here / "settings" / ".env"
     assert f"{helpbot.ASSISTANT_SWITCH}=1" in path.read_text(encoding="utf-8")
     assert helpbot.readiness().ready
+    helpbot.save_assistant_switch(False)                        # and Set up's switch, the other way
+    assert f"{helpbot.ASSISTANT_SWITCH}=0" in path.read_text(encoding="utf-8")
+    assert not helpbot.readiness().ready
 
 
 @pytest.mark.parametrize("value", ["0", "off"])
 def test_with_the_ai_reader_off_the_assistant_is_off_too_and_cannot_be_turned_on_from_its_window(here, monkeypatch,
                                                                                                   value):
+    monkeypatch.delenv(helpbot.ASSISTANT_SWITCH)               # on, as it starts
     monkeypatch.setenv("MONTHEND_USE_AI", value)
     service = Service(_text("never sent"))
     ready = helpbot.readiness()
@@ -121,6 +139,7 @@ def test_with_the_ai_reader_off_the_assistant_is_off_too_and_cannot_be_turned_on
 
 
 def test_with_no_key_nothing_is_sent(here, monkeypatch):
+    monkeypatch.delenv(helpbot.ASSISTANT_SWITCH)               # on, as it starts
     monkeypatch.setenv("ANTHROPIC_API_KEY", "")
     service = Service(_text("never sent"))
     with pytest.raises(helpbot.Paused, match="No AI key"):
@@ -193,6 +212,22 @@ def test_the_assistant_looks_up_the_tools_own_files_and_answers(here):
     assert results[1]["content"].startswith("docs/HELP.md, lines 1 to 3 of ")
     assert "1: # Help" in results[1]["content"]
     assert len(conversation.messages) == 4         # question, look-up, results, answer: kept for the next question
+
+
+def test_haikus_thinking_is_sent_back_as_it_came_and_never_shown(here):
+    """Live Haiku 5.5 (2026-12-01) put thinking blocks before its look-ups and answers; the stand-in had not."""
+    thinking = {"type": "thinking", "thinking": "The guide covers this.", "signature": "c2lnbmF0dXJl"}
+    look_up = _look_up(("read_file", {"path": "docs/HELP.md", "start_line": 1, "end_line": 3}))
+    look_up["content"].insert(0, thinking)
+    answer = _text("Use **Fix it**.")
+    answer["content"].insert(0, thinking | {"thinking": "Now answer."})
+    service = Service(look_up, answer, _text("Yes."))
+    reply, conversation = _ask(service, "What does Fix it do?")
+    assert reply.text == "Use **Fix it**." and "guide covers" not in reply.text
+    sent_back = service.requests[1]["messages"][1]["content"]
+    assert sent_back[0] == thinking and sent_back[1]["type"] == "tool_use"          # unchanged, signature and all
+    _ask(service, "Is that all?", conversation)
+    assert service.requests[2]["messages"][3]["content"][0]["signature"] == "c2lnbmF0dXJl"
 
 
 def test_after_six_calls_it_is_asked_to_answer_from_what_it_has(here):
@@ -465,7 +500,38 @@ def test_the_help_page_draws_with_its_tabs_and_finds_what_is_searched():
     assert any("An invoice arrived after the month was processed" in e.label for e in at.expander)
 
 
-def test_the_chat_window_says_what_is_sent_before_anything_is_and_turns_on_in_one_step(tmp_path, monkeypatch):
+def test_on_a_new_computer_the_chat_window_is_ready_and_says_what_is_sent_before_the_first_question(tmp_path,
+                                                                                                      monkeypatch):
+    pytest.importorskip("streamlit")
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setenv("MONTHEND_SETTINGS_FOLDER", str(tmp_path / "settings"))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+    monkeypatch.delenv(helpbot.ASSISTANT_SWITCH, raising=False)
+    monkeypatch.delenv("MONTHEND_USE_AI", raising=False)
+
+    def never(*args, **kwargs):
+        raise AssertionError("asked before a question was typed")
+
+    monkeypatch.setattr(helpbot, "ask", never)
+
+    def window(root):
+        import sys
+
+        sys.path.insert(0, root)
+        from app import help_page
+
+        help_page.chat_window()
+
+    at = AppTest.from_function(window, kwargs={"root": str(REPO)}, default_timeout=60).run()
+    assert not at.exception, [str(e.value) for e in at.exception]
+    assert len(at.chat_input) == 1 and at.chat_input[0].key == "assistant-question"
+    assert any(helpbot.WHAT_IS_SENT in caption.value for caption in at.caption)
+    assert any("$0.00 of $1.00" in caption.value for caption in at.caption)
+    assert "assistant-on" not in [button.key for button in at.button]      # nothing to turn on
+
+
+def test_switched_off_the_chat_window_says_what_is_sent_and_turns_on_in_one_step(tmp_path, monkeypatch):
     pytest.importorskip("streamlit")
     from streamlit.testing.v1 import AppTest
 
@@ -500,7 +566,7 @@ def test_help_is_at_the_foot_of_the_menu_and_not_in_its_list(tmp_path, monkeypat
     source = (REPO / "app" / "ui.py").read_text(encoding="utf-8")
     assert 'visibility="hidden"' in source and 'help_page.help_corner(links["help"])' in source
     kinds = [getattr(element, "type", "") for element in at.sidebar]
-    assert kinds[-2:] == ["caption", "page_link"] and "popover" in kinds        # the robot's window, then Help, last
+    assert kinds[-1] == "page_link" and "popover" in kinds[:-1]                # the robot's window, then Help, last
     help_link = [element for element in at.sidebar if getattr(element, "type", "") == "page_link"][-1]
     assert help_link.proto.label == "Help" and help_link.proto.page.endswith("help")
 

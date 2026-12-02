@@ -9,8 +9,8 @@ it is asked, and nothing from them is put in what is sent.
 Three things must hold before anything is sent:
 
 - the AI reader is switched on (``MONTHEND_USE_AI``): off means no AI is used at all, this included;
-- the assistant is switched on (``MONTHEND_USE_HELP_ASSISTANT``), which it is not until someone
-  turns it on on this computer;
+- the assistant is switched on (``MONTHEND_USE_HELP_ASSISTANT``): it is, unless someone has
+  switched it off on this computer;
 - an AI key is saved.
 
 Spending is capped at $1.00 a day on this computer. Before each call to the AI service, the
@@ -37,7 +37,7 @@ from .settings import (MEMORY_NAME, OLD_MEMORY, PROJECT_ROOT, default_workspace,
                        write_private, writing)
 
 MODEL = "claude-haiku-5-5"
-ASSISTANT_SWITCH = "MONTHEND_USE_HELP_ASSISTANT"     # 1 turns the assistant on; off unless set
+ASSISTANT_SWITCH = "MONTHEND_USE_HELP_ASSISTANT"     # 0 switches the assistant off; on unless set
 DAILY_LIMIT = Decimal("1.00")                         # dollars a day, on this computer
 SPEND_FILE = "help_assistant_spend.json"              # in this computer's settings folder
 
@@ -137,8 +137,8 @@ class Reply:
 
 
 def assistant_switched_on() -> bool:
-    """The assistant's own switch: off unless it has been turned on on this computer."""
-    return os.environ.get(ASSISTANT_SWITCH, "0").strip().lower() in {"1", "true", "yes", "on"}
+    """The assistant's own switch: on unless it has been switched off on this computer (the user's call, 2026-12-01)."""
+    return switched_on(ASSISTANT_SWITCH)
 
 
 def save_assistant_switch(on: bool) -> Path:
