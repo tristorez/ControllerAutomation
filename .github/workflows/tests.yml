@@ -3,11 +3,9 @@
 name: tests
 
 on:
-  push:
-    # Not on main. main only ever moves to a commit whose run on build has already passed, so a run
-    # there would test the same files a second time.
-    branches-ignore:
-      - main
+  # Started by hand only. The account's included minutes for a private repository are used up, and
+  # the user decided on 2026-12-01 to test and release locally: a push would only start a run that
+  # GitHub refuses. Put `push:` back here to have every push tested again.
   workflow_dispatch:
 
 jobs:

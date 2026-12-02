@@ -193,8 +193,8 @@ the month's files ─► intake ─► readers ─► self-checks ─► linking
 uv run --extra ocr pytest
 ```
 
-The tests run on Windows and on macOS on every push to the working branch
-(`.github/workflows/tests.yml`); `main` only ever moves to a commit that has already passed. They need
+`.github/workflows/tests.yml` runs the tests on Windows and on macOS when it is started by hand on
+GitHub (not on every push; it last passed on both systems at commit 773babf). They need
 no key and no network: the AI readings of September's scans are saved with the tests. The
 same run then builds that system's zip, unzips it into a folder named `Dana's month-end (é)`
 (on a Mac, with every file marked as downloaded), and starts the tool from it the way a
